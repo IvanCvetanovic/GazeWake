@@ -1,12 +1,16 @@
 """Make a SYNTHETIC test video (an animated canvas with a frame counter, nothing real) with headless Edge's MediaRecorder.
 
     python -I -B -X utf8 tools/make_synthetic_video.py --out "<folder>/clip.mp4" [--seconds 12] [--size 640x480] [--fps 30]
-        [--tone] [--burst-at 2.0,3.7 [--burst-seed 1] [--burst-decay-ms 30]] [--audio-edit empty_ms=500,media_time=2048] [--interleave-s 1.0]
+        [--tone] [--burst-at 2.0,3.7 [--burst-seed 1] [--burst-decay-ms 30]] [--audio-edit empty_ms=500,media_time=2048] [--interleave-s 1.0] [--style street]
 
 The page draws moving shapes and the running frame number, records the canvas for `--seconds` (real time) and posts the bytes back to this
 script, which writes them to --out (the container is chosen by what Edge supports: mp4/H.264 if possible, else webm; the file extension is
 corrected to match). Prints what was produced and, for mp4, its structure. The output is a test fixture: keep it OUT of the repository
 (.gitignore and the commit hook refuse video files).
+
+--style street        (default: pattern, the picture described above) draws a calm, stylised street instead, for pictures that people look at (tools/make_screenshots.py):
+                      flat colours, a sky with drifting clouds, four buildings (the second has a shop window under a striped awning), a pavement, a road, three
+                      people (dots) walking and a car; no frame counter. Nothing else changes: the recording, the container and the sidecar are made the same way.
 
 Options for trying code that reads the SOUND TRACK (all off by default; without them the output is what it always was, and so is the sidecar):
   --tone                a quiet tone and ONE loud clap-like burst (decaying noise, not seeded) 2 s after the page built its sound graph;
@@ -99,6 +103,31 @@ async function main(){
 }
 main().catch(e=>fetch(base+"fail",{method:"POST",body:String(e)}));
 </script>"""
+
+
+# Replaces the page's draw() when --style street is given (the default page above is not touched). Flat fills only: they compress to a small file with little noise.
+STREET_DRAW = """function draw(){
+  const t=frame/FPS, R=(c,x,y,w,h)=>{ g.fillStyle=c; g.fillRect(x,y,w,h); }, C=(c,x,y,r)=>{ g.fillStyle=c; g.beginPath(); g.arc(x,y,r,0,7); g.fill(); };
+  const gy=H*0.62, road=H*0.71;
+  R("#cfe3f1",0,0,W,gy);
+  for(let i=0;i<3;i++){ const cx=((W*(0.1+0.38*i)+t*(5+2*i))%(W+200))-100, cy=H*(0.07+0.05*i); C("#f5f9fc",cx,cy,18); C("#f5f9fc",cx+20,cy+4,14); C("#f5f9fc",cx-20,cy+4,13); }
+  const B=[[0,0.2,0.2,"#cdbb9f"],[0.2,0.46,0.3,"#b0604a"],[0.46,0.7,0.1,"#8ea2b6"],[0.7,1,0.24,"#d6c37d"]];
+  B.forEach(([a,b,top,col],n)=>{ R(col,W*a,H*top,W*(b-a),gy-H*top); R("#00000022",W*a,H*top,W*(b-a),5);
+    for(let r=0,y=H*top+14;y<gy-H*0.24;y+=40,r++) for(let k=0,x=W*a+14;x<W*b-30;x+=36,k++) R((r*3+k*2+n)%5==0?"#f2e4a9":"#9db9ce",x,y,20,26); });
+  R("#7b4030",W*0.2,gy-H*0.2,W*0.26,H*0.2); R("#f6e8ad",W*0.225,gy-H*0.17,W*0.21,H*0.145);
+  [["#d9534f",0.24],["#5b8fc7",0.29],["#8cbf6a",0.34],["#e0a030",0.39]].forEach(([c,x])=>{ R(c,W*x,gy-H*0.1,W*0.035,H*0.075); R("#b99b5a",W*(x-0.01),gy-H*0.025,W*0.055,H*0.01); });
+  for(let x=W*0.2,k=0;x<W*0.46;x+=14,k++) R(k%2?"#f5f0e6":"#c44a40",x,gy-H*0.215,Math.min(14,W*0.46-x),H*0.05);
+  R("#6b4a3a",W*0.76,gy-H*0.17,W*0.07,H*0.17); R("#e3c25a",W*0.815,gy-H*0.09,5,5);
+  R("#b9b3aa",0,gy,W,road-gy); R("#9e9890",0,gy,W,3); R("#5a5f67",0,road,W,H-road);
+  for(let x=-((t*60)%90);x<W;x+=90) R("#e9e9e9",x,H*0.87,50,5);
+  [[0.49,"#6b9b5e"],[0.9,"#78a867"]].forEach(([x,c])=>{ R("#6e5442",W*x-4,gy-H*0.08,8,H*0.1); C(c,W*x,gy-H*0.12,26); C(c,W*x-14,gy-H*0.09,18); C(c,W*x+14,gy-H*0.09,18); });
+  [[30,"#d98a3d",0.66,1],[-24,"#4a7fb5",0.69,1],[16,"#a05a9e",0.675,-1]].forEach(([v,c,fy,d],i)=>{
+    const x=((d>0?(W*(0.1+0.3*i)+t*v):(W*(0.8-0.2*i)-t*v))%(W+60)+W+60)%(W+60)-30, y=H*fy+2*Math.sin(t*5+i*2);
+    R(c,x-6,y-24,12,26); C("#e8c9a8",x,y-30,6); R("#37404a",x-5,y+2,4,9); R("#37404a",x+1,y+2,4,9); });
+  const cx=((t*75)%(W+240))-120, cy=H*0.775; R("#3a6f9f",cx,cy,110,34); R("#3a6f9f",cx+22,cy-22,62,24); R("#cfe3f1",cx+28,cy-18,24,17); R("#cfe3f1",cx+56,cy-18,22,17); C("#262a30",cx+24,cy+34,11); C("#262a30",cx+86,cy+34,11);
+  frame++;
+}
+"""
 
 
 def seeded_noise(seed: int, count: int) -> list[float]:
@@ -206,6 +235,7 @@ def main() -> int:
     ap.add_argument("--burst-decay-ms", type=float, default=30.0, help="decay constant of the bursts of --burst-at in ms (default 30)")
     ap.add_argument("--audio-edit", default=None, help="an edit list on the sound track, for example empty_ms=500,media_time=2048")
     ap.add_argument("--interleave-s", type=float, default=None, help="chunks of about this many seconds, picture and sound alternating (default: one chunk per track)")
+    ap.add_argument("--style", choices=("pattern", "street"), default="pattern", help="the picture: pattern (default: a test pattern with a frame counter) or street (a calm, stylised street)")
     ap.add_argument("--edge", default=next((p for p in EDGE_CANDIDATES if os.path.exists(p)), None))
     a = ap.parse_args()
     try:
@@ -223,6 +253,8 @@ def main() -> int:
     w, h = (int(x) for x in a.size.lower().split("x"))
     srv = Collector(("127.0.0.1", 0), H)
     srv.page = PAGE % {"w": w, "h": h, "fps": a.fps, "seconds": a.seconds, "tone": 1 if a.tone else 0, "bursts": json.dumps(bursts), "seed": a.burst_seed, "decay": repr(a.burst_decay_ms)}
+    if a.style == "street":
+        srv.page = srv.page.replace("function draw(){", STREET_DRAW + "function draw_pattern(){", 1)       # the later draw() of the page is the street (only here; the default page is unchanged)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     profile = tempfile.mkdtemp(prefix="gazewake_gen_")
     url = f"http://127.0.0.1:{srv.server_address[1]}/t/{srv.token}/"

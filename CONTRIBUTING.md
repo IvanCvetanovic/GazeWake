@@ -1,6 +1,6 @@
 # Contributing to GazeWake
 
-Thank you for looking. GazeWake is a **preview** that has been built and tested on made-up data only (see the status table in [README.md](README.md)). Reports and changes are welcome, under three rules that come first.
+Thank you for looking. GazeWake has been built and tested on made-up data only (see the status table in [README.md](README.md)). Reports and changes are welcome, under three rules that come first.
 
 ## 1. Never attach or paste real data
 
@@ -17,7 +17,7 @@ When you report a problem, **make it happen again on made-up data** (the tests a
 
 ## 2. Test data is made up
 
-- Tests build their data when they run (tables, tiny videos, sounds, streams, fake programs). Do not commit a recording, a table of more than a few lines, or a picture.
+- Tests build their data when they run (tables, tiny videos, sounds, streams, fake programs). Do not commit a recording, a table of more than a few lines, or a picture (the one exception is a screenshot of made-up demo data that a maintainer has looked at and listed, see "Screenshots of the demo data" below).
 - A value that merely **looks** like an identifier or a coordinate in a fixture can be marked with the word `synthetic-ok` on the same line, so that the data check lets it pass. Use the marker only for values you made up. Never use it to get a real value through.
 - Do not work around the data check (no `git add -f`, no `--no-verify`).
 
@@ -39,7 +39,17 @@ You need Windows 11 and Python 3.11 or newer (the program and its tests run on 3
 git config core.hooksPath .githooks
 ```
 
-(or `python -I -B -X utf8 tools/check_staged.py --install-hook`). From then on `tools/check_staged.py` runs before every commit and refuses recordings, tables of numbers, binary files, user-folder paths, UUIDs, participant ids and similar. `python -I -B -X utf8 tools/check_staged.py --scan FOLDER` checks a folder without git. The hook can also read a private word list, `tools/local_blocklist.txt`, with names and places that must never be published; that file is never committed (the hook refuses to stage it) and you make it yourself on your own PC.
+(or `python -I -B -X utf8 tools/check_staged.py --install-hook`). From then on `tools/check_staged.py` runs before every commit and refuses recordings, tables of numbers, binary files (except the listed screenshots below), user-folder paths, UUIDs, participant ids and similar. `python -I -B -X utf8 tools/check_staged.py --scan FOLDER` checks a folder without git. The hook can also read a private word list, `tools/local_blocklist.txt`, with names and places that must never be published; that file is never committed (the hook refuses to stage it) and you make it yourself on your own PC.
+
+## Screenshots of the demo data
+
+The README shows a few screenshots. Each one shows **made-up demo data only** (what the synthetic builders of `tests/` and `tools/` make, never a recording) and only the page, with no window frame, path or user name. A maintainer adds or changes them like this:
+
+1. `python -I -B -X utf8 tools/make_screenshots.py` draws the pictures with headless Edge from made-up data, into a folder that git ignores.
+2. **Look at every picture yourself.** No real name, place, path, user name or anything from a real recording may be in it. A hash only proves that a picture did not change after somebody looked at it; it does not prove that the picture is harmless.
+3. `python -I -B -X utf8 tools/make_screenshots.py --publish` copies the pictures you looked at into `assets/screenshots/` and writes `assets/screenshots/MANIFEST.txt`: a text file with one line per picture, `<sha256 of the file>  <file name>  <width>x<height>  <bytes>`, under a header that says that each picture shows made-up demo data only, was made by that tool and was looked at by the maintainer. Commit the pictures and the manifest together.
+
+The data check (`tools/check_staged.py`, rule 4) accepts a binary file in this one case only: a PNG that lies directly in `assets/screenshots/` (a plain name such as `main_view.png`, no subfolder), is at most 3000 pixels wide and high and at most 300 KB, holds picture data only (no text, comment or other metadata chunk, no chunk with more in it than its type holds, nothing after the end of the file), and whose sha256, size and dimensions are in the manifest **as the commit has it** (the staged version counts, never the file on your disk; with `--scan` the manifest inside the scanned folder counts). A picture that is not listed, was changed by one byte, lies in another folder, carries metadata, is any other kind of binary file, or is a symbolic link is refused. The release zip holds no picture. Please do not add a screenshot to an issue or a pull request, and never one of a real recording (rule 1).
 
 ## Running the tests
 

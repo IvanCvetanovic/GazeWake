@@ -1,12 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 570" width="1000" height="570" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 530" width="1000" height="530" role="img" aria-labelledby="t d">
   <title id="t">How GazeWake fits together</title>
   <desc id="d">A recording (a Pupil Labs Neon zip file that stays packed, with an optional GPS track, sensor database and signals file) is read by the GazeWake server on your own PC, which listens on 127.0.0.1 only. Your browser shows the video with the gaze point, the map, lanes for signals and eye movements, your notes and the analysis tabs. Four optional features (Stimulus, Live, Voice and Face) are drawn as dashed boxes: they are off unless the owner of the PC switches them on. GazeWake itself uploads nothing.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b3358"/><stop offset="1" stop-color="#0a1322"/></linearGradient>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9 Z" fill="#3ccad6"/></marker>
   </defs>
-  <rect width="1000" height="570" rx="24" fill="url(#bg)"/>
-  <rect x="1" y="1" width="998" height="568" rx="23" fill="none" stroke="#4d7ab8" stroke-width="2"/>
+  <rect width="1000" height="530" rx="24" fill="url(#bg)"/>
+  <rect x="1" y="1" width="998" height="528" rx="23" fill="none" stroke="#4d7ab8" stroke-width="2"/>
 
   <!-- the three parts, the arrows, the strip of analysis tabs and the four optional features -->
   <g fill="#17294a" stroke-width="2">
@@ -75,7 +75,6 @@
       <text x="287" y="452">off unless switched on</text>
       <text x="530" y="452">off unless switched on</text>
       <text x="773" y="452">off unless switched on</text>
-      <text x="500" y="540" text-anchor="middle">Preview: built and tested on made-up data only, not validated on real recordings</text>
     </g>
   </g>
 </svg>

@@ -1,6 +1,6 @@
 # GazeWake - a guide for the first people who try it
 
-This is a **preview**. GazeWake was built and tested on made-up data only. The structure of real eye-tracker exports was looked at, but no number has been validated on real recordings or compared with the numbers of another program, and how it behaves on your PC is not yet known. If something does not work or looks wrong, please tell the person who gave you this folder.
+GazeWake was built and tested on made-up data only. The structure of real eye-tracker exports was looked at, but no number has been validated on real recordings or compared with the numbers of another program, and how it behaves on your PC is not yet known. If something does not work or looks wrong, please tell the person who gave you this folder.
 
 ## What it is
 GazeWake replays a walk you recorded already: the eye tracker's video with a circle where the person looked, a map of the route, and lines for heart rate, air temperature and more, on one time line. It uploads **nothing**, and everything stays on this PC. Only an optional part for live sensors, switched off unless the person who gave you this folder switches it on, opens connections of its own, and the first of them go only to devices that were configured on the local network. (An optional Face part can start a program that the person who gave you this folder installed; GazeWake cannot stop such a program from reading other files or using the network.)

@@ -1,0 +1,9 @@
+# Pictures that may be committed (rule 4 of tools/check_staged.py). Each picture shows MADE-UP demo data only, was made by tools/make_screenshots.py
+# and was looked at by the maintainer before it was listed. Change a picture and its line has to be written again, after somebody has looked at it again.
+# One line per picture: <sha256 hex of the file>  <file name>  <width>x<height>  <bytes>
+6d04be420d9027f9d28ff340dbcf11348fd9f1828a51c3dfbb90c86a327f97d5  areas.png  1440x895  155222
+769eb76c97a196d8cd8d2bf4d56aa42ee3fabdf36357fa2565b044df46c2b6c8  compare.png  1440x900  56519
+2b2df2c5df43aa28c6648cfc24045eeb7e933b9e865b3465ed1b7b497a0c2691  gaze-heatmap.png  1440x885  210248
+4e03c23601f9af93531ece6a117869aada1243e1141f2e6be3467c66da161933  metrics.png  1440x895  154980
+69549fce975d71bcf8d10047db670d3e361e855e2bb2922462e6164182959c47  statistics.png  1440x890  163727
+800e6962398d7a50863123585b091fc6f2d33397c73a2a65d721397fc88f13f5  viewer.png  1440x894  160311

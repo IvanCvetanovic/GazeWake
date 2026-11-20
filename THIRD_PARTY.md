@@ -61,4 +61,4 @@ The test also checks that this text is the text of `gazewake/web/vendor/leaflet/
 
 ## Names
 
-Pupil Labs, Neon, OpenStreetMap, Leaflet, Windows, Microsoft Edge, Chrome and Python are names of other people's products, used here only to say what GazeWake reads or works with. GazeWake is not affiliated with, endorsed by or sponsored by any of them.
+Pupil Labs, Neon, OpenStreetMap, Leaflet, Windows, Microsoft Edge, Chrome and Python are names of other people's products, used here only to say what GazeWake reads or works with.

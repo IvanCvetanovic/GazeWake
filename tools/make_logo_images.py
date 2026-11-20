@@ -2,11 +2,12 @@
 
     python -I -B -X utf8 tools/make_logo_images.py [--out FOLDER] [--svg FILE] [--edge PATH] [--lock-dir FOLDER] [--min-free-gb 3] [--keep-raw FOLDER]
 
-Writes into assets/build/ (or --out). That folder is git-ignored on purpose: a PNG or an ICO is a binary file, the commit hook (tools/check_staged.py, rule 4) refuses
-binary files, and the README shows only the SVG. The pictures are for people to look at and to upload by hand (the social preview of a repository, a favicon):
+Writes into assets/build/ (or --out). That folder is git-ignored on purpose: a PNG or an ICO is a binary file, and the commit hook (tools/check_staged.py, rule 4) refuses
+binary files; the one exception it makes, a hash-listed PNG of made-up demo data in assets/screenshots/, is not for these pictures, and the README shows the logo as the
+SVG. The pictures are for people to look at and to upload by hand (the social preview of a repository, a favicon):
     logo_1024.png  logo_512.png  logo_256.png  logo_128.png   the logo with transparent corners
     favicon.ico                                                PNG pictures of 16, 32, 48 and 256 pixels in one ICO file
-    social_preview.png                                         1280 x 640: the logo on the dark-blue background, the name and a one-line tagline
+    social_preview.png                                         1280 x 640: the logo on the dark-blue background, the name and a one-line tagline (nothing else)
 Nothing is read but the SVG, nothing is written but those six files, and no network is used: the page is a data: address that is built here from the text of the
 SVG, and Edge runs with a throw-away profile (tools/cdp.py). The run checks what it made (the sizes, the transparent corners, the opaque middle, the entries of the
 ICO) before it writes anything; it stops with a sentence and writes nothing when a check fails.
@@ -32,7 +33,6 @@ SOCIAL = (1280, 640)
 PAGE = 1100                                            # Edge's window while a logo is drawn (the logo sits in its top-left corner and is cut out): a small window is not reliable
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 TAGLINE = "A free, local viewer for recorded walks"                  # one line, in plain words
-FOOTER = "Preview, not validated on real recordings"
 
 
 class LogoError(Exception):
@@ -182,9 +182,8 @@ def social_page(svg: str) -> str:
             "display:flex;align-items:center;gap:56px;padding:0 96px;box-sizing:border-box}"
             "#mark{flex:none;width:320px;height:320px}#mark svg{display:block;width:100%;height:100%}"
             "h1{margin:0;font-size:96px;font-weight:700;letter-spacing:-1px;line-height:1}"
-            "#tag{font-size:36px;margin-top:24px;color:#b9c7dd;line-height:1.35;white-space:nowrap}"
-            "#foot{font-size:24px;margin-top:28px;color:#ff9a4d;white-space:nowrap}</style>"
-            f"<div id=\"mark\">{logo_markup(svg)}</div><div><h1>GazeWake</h1><div id=\"tag\">{TAGLINE}</div><div id=\"foot\">{FOOTER}</div></div>")
+            "#tag{font-size:36px;margin-top:24px;color:#b9c7dd;line-height:1.35;white-space:nowrap}</style>"
+            f"<div id=\"mark\">{logo_markup(svg)}</div><div><h1>GazeWake</h1><div id=\"tag\">{TAGLINE}</div></div>")
 
 
 # ---------------------------------------------------------------------------------------------------------------- the machine
@@ -249,10 +248,10 @@ def render(svg: str, edge_path: str | None, keep_raw: Path | None = None) -> tup
             page.call("Emulation.setDefaultBackgroundColorOverride", {"color": {"r": 0, "g": 0, "b": 0, "a": 0}})
             drawn = {size: capture(page, logo_page(svg, size), size, size, (PAGE, PAGE)) for size in sorted({*LOGO_SIZES, *ICON_SIZES})}
             social = capture(page, social_page(svg), SOCIAL[0], SOCIAL[1], SOCIAL)
-            lines = page.evaluate("[...document.querySelectorAll('h1,#tag,#foot')].map((e) => { const r = e.getBoundingClientRect(); "
+            lines = page.evaluate("[...document.querySelectorAll('h1,#tag')].map((e) => { const r = e.getBoundingClientRect(); "
                                   "return [r.height / parseFloat(getComputedStyle(e).fontSize), r.right]; })")
             if any(height > 1.8 or right > SOCIAL[0] - 40 for height, right in lines):
-                raise LogoError("a text on the social preview wraps or runs out of the picture (name, tagline, footer: " + ", ".join(f"{h:.1f} lines high, right edge {r:.0f}" for h, r in lines) + ")")
+                raise LogoError("a text on the social preview wraps or runs out of the picture (name, tagline: " + ", ".join(f"{h:.1f} lines high, right edge {r:.0f}" for h, r in lines) + ")")
     except cdp.CdpError as e:
         raise LogoError(f"Edge could not draw the pictures ({e}). Nothing was made.") from None
     if keep_raw is not None:

@@ -8,7 +8,7 @@ Private vulnerability reporting is a setting that the maintainer of the reposito
 
 In your report, please give: what you found, the steps to see it happen, which version or commit you used, and what you think an attacker could do. **Reproduce it on made-up data. Never send or attach a recording, a screenshot of real video, real identifiers or real coordinates**, not even to us; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-GazeWake is a preview and has no release schedule. Only the newest state of the repository is supported, and fixes go into it. Nothing here is a promise of how quickly a report is answered.
+GazeWake has no release schedule. Only the newest state of the repository is supported, and fixes go into it. Nothing here is a promise of how quickly a report is answered.
 
 ## How GazeWake is meant to be safe (the threat model)
 

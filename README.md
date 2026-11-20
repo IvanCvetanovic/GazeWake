@@ -10,25 +10,19 @@
 
 <a href="../../issues/new/choose" title="Open an issue: the template asks for what a fix needs. Never attach a recording."><img alt="Report a problem" height="56" src="https://img.shields.io/badge/Report%20a-Problem-FFB066?style=for-the-badge&labelColor=21406B&logo=github&logoColor=white"></a>&nbsp;&nbsp;<a href="https://paypal.me/IvanCvetanovic" title="Optional: GazeWake is free"><img alt="Donate with PayPal (optional, GazeWake is free)" height="56" src="https://img.shields.io/badge/Donate%20with-PayPal-0070BA?style=for-the-badge&labelColor=21406B&logo=paypal&logoColor=white"></a>
 
-[![Licence: MIT](https://img.shields.io/badge/licence-MIT-C8500F?labelColor=21406B)](LICENSE) ![Python 3.11 or newer](https://img.shields.io/badge/python-3.11%2B-12808B?labelColor=21406B&logo=python&logoColor=white) ![Windows 11](https://img.shields.io/badge/platform-Windows%2011-12808B?labelColor=21406B) ![Required dependencies: none, the Python standard library only](https://img.shields.io/badge/required%20dependencies-none%20%28standard%20library%29-12808B?labelColor=21406B) ![Status: preview](https://img.shields.io/badge/status-preview-C8500F?labelColor=21406B)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-C8500F?labelColor=21406B)](LICENSE) ![Python 3.11 or newer](https://img.shields.io/badge/python-3.11%2B-12808B?labelColor=21406B&logo=python&logoColor=white) ![Windows 11](https://img.shields.io/badge/platform-Windows%2011-12808B?labelColor=21406B) ![Required dependencies: none, the Python standard library only](https://img.shields.io/badge/required%20dependencies-none%20%28standard%20library%29-12808B?labelColor=21406B)
 
 </div>
 
-## Preview
-
-> **Preview. Not validated on real recordings.**
->
-> - Every feature was built and tested on made-up data: generated tables, a short generated video, simulated streams and a fake program.
-> - Real eye-tracker exports were used only to read the file layout, the timing and a few aggregate counts (for example how large a share of the gaze rows carries a blink id), never their content. The documents quote those few aggregate numbers; no recording, picture or data row is in this repository.
-> - Nobody has checked on a real recording that the gaze marks sit on the right things, and the numbers were not compared with the manufacturer's cloud software or with commercial analysis platforms. Do not rely on a number from GazeWake for a decision or a publication without checking it yourself.
->
-> **Not affiliated.** GazeWake is an independent project. It is not affiliated with, endorsed by or sponsored by Pupil Labs, and not with any commercial vendor. "Pupil Labs" and "Neon" are names of their owners, used only to say which files GazeWake reads.
-
 GazeWake was built for a research group that records walks (eye tracker, wristband, phone GPS, air sensors) and is meant to be useful for similar studies. It is free and licensed under the [MIT licence](LICENSE).
+
+<p align="center">
+  <a href="assets/screenshots/viewer.png" title="Open the full-size picture"><img src="assets/screenshots/viewer.png" width="900" alt="The GazeWake viewer showing made-up demo data: a drawn street scene with a circle where the person looked, a map of a looped walking route, lines for air temperature and heart rate under the video, lanes for fixations, saccades and blinks, and two notes on the timeline."></a>
+</p>
 
 ## Contents
 
-- [Preview](#preview)
+- [See it in action](#see-it-in-action)
 - [How it fits together](#how-it-fits-together)
 - [What it gives you](#what-it-gives-you)
 - [Install and start](#install-and-start)
@@ -40,6 +34,44 @@ GazeWake was built for a research group that records walks (eye tracker, wristba
 - [Support](#support)
 - [Credits](#credits)
 - [Licence](#licence)
+
+## See it in action
+
+All screenshots show made-up demo data (no real recording, person or place).
+
+<table>
+  <tr>
+    <td align="center" valign="top">
+      <a href="assets/screenshots/metrics.png" title="Open the full-size picture"><img src="assets/screenshots/metrics.png" width="440" alt="The Metrics tab of the analysis panel: a list of stretches to look at (the walk, the whole recording and two notes) and a table of eye-movement numbers for the chosen stretch, such as fixations, saccades, blinks and pupil size."></a><br>
+      <b>Metrics</b><br>
+      Pick the walk, the whole recording or one of your own notes, and read the eye-movement numbers for that stretch.
+    </td>
+    <td align="center" valign="top">
+      <a href="assets/screenshots/gaze-heatmap.png" title="Open the full-size picture"><img src="assets/screenshots/gaze-heatmap.png" width="440" alt="The Gaze tab: a heat map of where the eyes went in the camera's field of view, with dots for the fixations, next to the video, the map and the timeline."></a><br>
+      <b>Gaze heat map</b><br>
+      Where the eyes went in the camera's field of view, with the fixations as dots. The camera turns with the head, so this is not a position on the street.
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <a href="assets/screenshots/areas.png" title="Open the full-size picture"><img src="assets/screenshots/areas.png" width="440" alt="The Areas tab: an area outlined on the video around a shop window, and a table of numbers for it, such as the time it was in view and the gaze points and fixations inside it."></a><br>
+      <b>Areas of interest</b><br>
+      Outline an area on the video; GazeWake counts the gaze points and fixations inside it. The counts rest on a match of gaze to picture that nobody has checked on a real recording yet.
+    </td>
+    <td align="center" valign="top">
+      <a href="assets/screenshots/statistics.png" title="Open the full-size picture"><img src="assets/screenshots/statistics.png" width="440" alt="The Statistics tab: one table of descriptive eye and route numbers for the chosen stretch, with a note under it that says how missing values and quartiles are worked out."></a><br>
+      <b>Statistics</b><br>
+      One table of descriptive eye and route numbers for the stretch, with a note under it on how each kind of number is worked out.
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <a href="assets/screenshots/compare.png" title="Open the full-size picture"><img src="assets/screenshots/compare.png" width="660" alt="The page that compares all walks: one map with the route of each of three walks, coloured by air temperature, and a table with one row per walk that shows duration, distance, speed, air temperature and fixations per minute."></a><br>
+      <b>Compare all walks</b><br>
+      Every walk on one map, coloured by a signal (here the air temperature), and a table with one row per walk that you can sort, with a link that opens the walk in the viewer.
+    </td>
+  </tr>
+</table>
 
 ## How it fits together
 
@@ -108,7 +140,7 @@ A browser is needed. The project's browser tests drive Microsoft Edge only. The 
 | `--annotations-dir FOLDER` | Where your notes are saved. |
 | `--version`, `--doctor` | The version, and a check of the PC in plain words. |
 
-To give GazeWake to somebody who only wants to use it, `python -I -B -X utf8 tools/make_release.py` builds a small zip (the program and three guides) in `dist/`. Links in this README to files outside that zip work in the repository only.
+To give GazeWake to somebody who only wants to use it, `python -I -B -X utf8 tools/make_release.py` builds a small zip (the program and three guides) in `dist/`. Links and pictures in this README that lead to files outside that zip work in the repository only.
 
 ### Try it without a recording
 
@@ -118,12 +150,14 @@ To give GazeWake to somebody who only wants to use it, `python -I -B -X utf8 too
 
 - **Local only.** The server listens on `127.0.0.1` only, every address contains a random secret that changes with each start, and nothing is uploaded. Your notes, time shifts, areas and answers are saved on your PC, by default in `%LOCALAPPDATA%\GazeWake`. Files that you download (CSV tables) go to your browser's download folder and can hold real times and heart rates: treat them as personal data.
 - **What can leave the PC.** (1) The map background is **off** until you switch it on (the browser then remembers your choice); then your browser asks `tile.openstreetmap.org` for map pictures, so OpenStreetMap learns which area you look at. (2) The optional Live part, when switched on, opens connections of its own, at first only to devices that the owner configured on the local network (a host written as a name is looked up through the PC's name service; optional packages that the owner installs for it, which GazeWake does not ship, open their own sockets and may listen on the local network to find devices). (3) A program that the owner installs for the optional Face part is separate from GazeWake, which cannot stop it from reading other files or using the network.
-- **Recordings are personal data.** They show the faces of passers-by, positions and heart rates. **They must never enter this repository**: not in code, tests, issues, pull requests, screenshots or notes. Tests use made-up data only. `.gitignore` and a commit hook (`tools/check_staged.py`) block the obvious mistakes; switch the hook on once after cloning with `git config core.hooksPath .githooks`.
+- **Recordings are personal data.** They show the faces of passers-by, positions and heart rates. **They must never enter this repository**: not in code, tests, issues, pull requests, screenshots or notes (the pictures in this repository show made-up data only). Tests use made-up data only. `.gitignore` and a commit hook (`tools/check_staged.py`) block the obvious mistakes; switch the hook on once after cloning with `git config core.hooksPath .githooks`.
 - **Consent is yours to settle.** GazeWake cannot check consent: the consent rules of your own study and the law that applies to you decide who may see or analyse a recording. See [docs/DATA_POLICY.md](docs/DATA_POLICY.md).
 
 ## Status of each feature
 
-"Made-up data" means data written by the tests (generated tables, generated or byte-built video and sound, simulated streams, a fake program), with expectations worked out by hand or by an independent second implementation. No row below has been confirmed on a real recording.
+Everything was built and tested on made-up data and is not validated on real recordings. "Made-up data" means data written by the tests (generated tables, generated or byte-built video and sound, simulated streams, a fake program), with expectations worked out by hand or by an independent second implementation. No row below has been confirmed on a real recording: nobody has checked on a real recording that the gaze marks sit on the right things, and the numbers were not compared with the manufacturer's cloud software or with commercial analysis platforms. Do not rely on a number from GazeWake for a decision or a publication without checking it yourself.
+
+Real eye-tracker exports were used only to read the file layout, the timing and a few aggregate counts (for example how large a share of the gaze rows carries a blink id), never their content. The documents quote those few aggregate numbers; no real recording, no picture from one and no data row of one is in this repository, and the screenshots in this README show made-up data only.
 
 | Feature | Built and tested on | Still needs |
 |---|---|---|
@@ -181,7 +215,7 @@ The *Sponsor* button on the repository page leads to the same address. Reports, 
 ## Credits
 
 - **Map.** [Leaflet](https://leafletjs.com) 1.9.4 (BSD-2-Clause) is copied into the repository, with its licence and hashes in [THIRD_PARTY.md](THIRD_PARTY.md). The optional map background shows pictures from OpenStreetMap, map data &copy; [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
-- **Pupil Labs.** Named only to say which files GazeWake reads (the export of the Neon eye tracker). GazeWake is not affiliated with Pupil Labs.
+- **Pupil Labs.** Pupil Labs and Neon are names of their owners, used to say which files GazeWake reads (the export of the Neon eye tracker).
 
 ## Licence
 

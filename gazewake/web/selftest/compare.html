@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GazeWake comparison self-test</title>
+<!-- Runs against the test server of tools/selftest_compare.py (made-up walks, the real server and the real routes). The page of the comparison is mounted
+     here, the checks run on it, and the result is posted to api/selftest. Add ?only=<part of a test name> to run only some checks. -->
+<link rel="stylesheet" href="../vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="../css/compare.css">
+</head>
+<body>
+<pre id="log">starting ...</pre>
+<div id="host"></div>
+<script type="module" src="compare.js"></script>
+</body>
+</html>

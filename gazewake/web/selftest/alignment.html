@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>GazeWake alignment self-test</title>
+<!-- Runs against the REAL server with a synthetic export (tools/selftest_alignment.py starts it). The page of the viewer (index.html) is fetched and built here,
+     with the Alignment tab as the only tool in the drawer; then the checks run on it and the result is posted to api/selftest.
+     ?only=<part of a test name> runs some checks only; ?scene=<name> builds one state of the tab and stops (for the screenshots of the driver). -->
+<link rel="stylesheet" href="../css/app.css">
+<link rel="stylesheet" href="../css/tracks.css">
+<link rel="stylesheet" href="../css/map.css">
+<link rel="stylesheet" href="../css/analysis.css">
+<style>
+  #log { position: fixed; left: 8px; bottom: 36px; z-index: 1000; width: 30vw; max-height: 20vh; margin: 0; padding: 6px 8px; overflow: auto;
+         background: rgba(0, 0, 0, 0.88); color: #8f8; font: 11px/1.3 Consolas, monospace; white-space: pre-wrap; }
+  body[data-scene] #log { display: none; }
+</style>
+</head>
+<body>
+<pre id="log">starting ...</pre>
+<script type="module" src="alignment.js"></script>
+</body>
+</html>

@@ -1,0 +1,131 @@
+/* The "Statistics" tab of the analysis drawer (js/statistics.js). Colours come from the variables of app.css (light, dark); the tables, the stretch list and the buttons
+   reuse the classes of metrics.css (mt-*, sg-*), which segments.js links before this file. The drawer is about 393 px wide in a small laptop window, so everything wraps:
+   the wide tables scroll inside their own boxes (which can be reached with the Tab key), never the whole tab. */
+
+.st-root { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.st-root [hidden] { display: none; }
+.st-root :is(p, li, label, legend, h3, h4, h5, .st-walkname) { overflow-wrap: anywhere; }
+
+.st-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.st-section + .st-section { padding-top: 16px; border-top: 2px solid var(--border); }
+.st-title { margin: 0; font-size: 15px; }
+.st-subtitle { margin: 0; font-size: 14px; }
+.st-subtitle:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
+.st-lead, .st-unavailable { margin: 0; }
+.st-hint { margin: 0; color: var(--muted); font-size: 12.5px; }
+.st-note { margin: 0; color: var(--warn); font-size: 13px; }
+.st-caveat { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); font-size: 13px; }
+.st-standing { margin: 0; padding: 4px 0 4px 26px; border-left: 3px solid var(--accent); font-size: 13px; }
+.st-standing li + li { margin-top: 3px; }
+
+/* ---------------------------------------------------------------- the choices */
+.st-fieldset { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.st-legend { padding: 0 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.st-choice { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.st-choice input { margin: 3px 0 0; flex: none; }
+.st-choice-text { display: flex; flex-direction: column; min-width: 0; }
+.st-choice-label { font-weight: 600; }
+
+.st-walks-box { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.st-labelrow { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-top: 4px; min-width: 0; }
+.st-labelrow .st-pairfield { width: 100%; }
+.st-eyenumbers { font-size: 12.5px; margin-top: 4px; }
+.st-walklist { margin: 0; padding: 0; list-style: none; max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); }
+.st-walklist:empty { display: none; }
+.st-walk { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; padding: 5px 8px; border-bottom: 1px solid var(--panel-2); min-width: 0; }
+.st-walk:last-child { border-bottom: none; }
+.st-walkname { flex: 1 1 10em; min-width: 0; font-weight: 600; }
+.st-select {
+  flex: 0 1 10em; min-width: 0; min-height: 28px; padding: 3px 6px; font: inherit; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 4px;
+}
+.st-pairlist { margin: 0 0 8px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.st-pair { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); min-width: 0; }
+.st-pairhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.st-pairno { font-weight: 600; }
+.st-pairfield { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.st-pairlabel { flex: 0 0 8em; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.st-pairfield .st-select { flex: 1 1 12em; }
+.st-counts { margin: 0; font-weight: 600; }
+
+.st-varlist { max-height: 240px; overflow: auto; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); padding: 6px 8px; }
+.st-varlist:empty { display: none; }
+.st-vargroup { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.st-vargroup-title { font-size: 12px; font-weight: 600; color: var(--muted); }
+.st-var { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.st-var input { margin: 3px 0 0; flex: none; }
+
+.st-walks-box > .mt-button, .st-vars > .mt-button { align-self: flex-start; }
+.st-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.st-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.st-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.92); }
+.st-primary:disabled { background: var(--panel); color: var(--muted); border-style: dashed; border-color: var(--border); }
+.st-todo { margin: 0; color: var(--muted); font-size: 13px; }
+.st-status { margin: 0; min-height: 1.3em; color: var(--muted); }
+.st-status[data-state="error"], .st-error { color: var(--error); }
+.st-error { margin: 0; }
+.st-progress { width: 100%; height: 10px; accent-color: var(--accent); }
+
+/* ---------------------------------------------------------------- this walk */
+.st-walk-result { min-width: 0; }
+.st-scroll { overflow-x: auto; max-width: 100%; }
+.st-scroll:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+.st-table th, .st-table td { white-space: nowrap; }
+.st-table .mt-signalname { white-space: normal; }
+.st-walk-notes .mt-notes { margin-top: 0; }
+
+/* ---------------------------------------------------------------- the result of a comparison */
+.st-results { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.st-results[data-stale="true"] .st-card, .st-results[data-stale="true"] .st-method { opacity: 0.55; }
+.st-warnings { padding: 8px 10px; border: 2px solid var(--warn); border-radius: 4px; }
+.st-warnings-title { margin: 0 0 4px; font-weight: 600; color: var(--warn); }
+.st-warnings ul, .st-method ul, .st-shared ul, .st-read ul, .st-failed ul, .st-card-notes { margin: 0; padding-left: 18px; font-size: 13px; }
+.st-method, .st-shared, .st-read, .st-failed { min-width: 0; }
+.st-method-title { margin: 0 0 3px; font-weight: 600; font-size: 13px; }
+.st-card { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 4px; background: var(--panel); min-width: 0; }
+.st-card[data-tier="values_only"] { border-left-style: dotted; }
+.st-card[data-tier="size_only"] { border-left-style: solid; }
+.st-card[data-tier="exploratory_p"] { border-left-style: double; border-left-width: 6px; }
+.st-card[data-state="error"] { border-left-color: var(--error); }
+.st-card-title { margin: 0; font-size: 14px; }
+.st-tier { margin: 0; }
+.st-tier strong { display: block; }
+.st-groups, .st-numbers { font-size: 12.5px; }
+.st-groups th[scope="row"] { min-width: 6.5em; font-weight: 600; }
+.st-numbers th { font-weight: 500; width: 55%; }
+.st-card-notes { color: var(--muted); }
+.st-values { border-top: 1px solid var(--panel-2); padding-top: 4px; }
+.st-values summary { cursor: pointer; font-weight: 600; font-size: 12.5px; }
+.st-valuetable { font-size: 12.5px; margin-top: 4px; }
+.st-valuetable th[scope="row"] { font-weight: 500; min-width: 9em; }
+.st-walknotes { color: var(--muted); }
+
+.st-root :is(button, select, input, a):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ---------------------------------------------------------------- the downloads */
+.st-files { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.st-filelist { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.st-file { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.st-failed { padding: 6px 10px; border: 1px solid var(--warn); border-radius: 4px; }
+
+/* the "Work out" button of the skin conductance section: switched off with aria-disabled (a disabled button that holds the focus drops it to the page) */
+.st-physio-work[aria-disabled="true"] { color: var(--muted); cursor: default; border-style: dashed; }
+.st-physio-work[aria-disabled="true"]:hover { background: transparent; }
+.st-physio-which { margin: 0 0 4px; font-weight: 600; }
+
+@media (forced-colors: active) {
+  .st-caveat, .st-standing { border-left-color: CanvasText; }
+  .st-note, .st-todo, .st-warnings-title { color: CanvasText; }
+  .st-section + .st-section { border-top-color: CanvasText; }
+  .st-fieldset, .st-walklist, .st-pair, .st-varlist, .st-failed, .st-select { border-color: CanvasText; }
+  .st-select { border-color: ButtonText; }
+  .st-warnings { border: 2px solid Mark; }
+  .st-values { border-top-color: CanvasText; }
+  .st-card { border-color: CanvasText; border-left-color: CanvasText; }
+  .st-card[data-state="error"] { border-left-color: Mark; }
+  .st-status[data-state="error"], .st-error { color: CanvasText; border: 1px solid Mark; padding: 2px 4px; }
+  .st-primary { background: ButtonFace; color: ButtonText; border: 2px solid ButtonText; }
+  .st-primary:disabled { color: GrayText; border-color: GrayText; }
+  .st-results[data-stale="true"] .st-card, .st-results[data-stale="true"] .st-method { opacity: 1; border-style: dashed; }
+  .st-progress { accent-color: Highlight; }
+}

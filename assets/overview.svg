@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 570" width="1000" height="570" role="img" aria-labelledby="t d">
+  <title id="t">How GazeWake fits together</title>
+  <desc id="d">A recording (a Pupil Labs Neon zip file that stays packed, with an optional GPS track, sensor database and signals file) is read by the GazeWake server on your own PC, which listens on 127.0.0.1 only. Your browser shows the video with the gaze point, the map, lanes for signals and eye movements, your notes and the analysis tabs. Four optional features (Stimulus, Live, Voice and Face) are drawn as dashed boxes: they are off unless the owner of the PC switches them on. GazeWake itself uploads nothing.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b3358"/><stop offset="1" stop-color="#0a1322"/></linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9 Z" fill="#3ccad6"/></marker>
+  </defs>
+  <rect width="1000" height="570" rx="24" fill="url(#bg)"/>
+  <rect x="1" y="1" width="998" height="568" rx="23" fill="none" stroke="#4d7ab8" stroke-width="2"/>
+
+  <!-- the three parts, the arrows, the strip of analysis tabs and the four optional features -->
+  <g fill="#17294a" stroke-width="2">
+    <rect x="24" y="92" width="280" height="150" rx="14" stroke="#ff9a4d"/>
+    <rect x="360" y="92" width="280" height="150" rx="14" stroke="#3ccad6"/>
+    <rect x="696" y="92" width="280" height="150" rx="14" stroke="#fff1e0"/>
+    <rect x="24" y="262" width="952" height="44" rx="12" stroke="#3ccad6" stroke-opacity="0.55" stroke-width="1.5"/>
+  </g>
+  <g stroke-width="3" fill="none">
+    <path d="M308 167 H356" stroke="#3ccad6" marker-end="url(#arrow)"/>
+    <path d="M644 167 H692" stroke="#3ccad6" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  </g>
+  <g fill="none" stroke="#ffb066" stroke-width="2" stroke-dasharray="8 6">
+    <rect x="24" y="360" width="223" height="104" rx="14"/>
+    <rect x="267" y="360" width="223" height="104" rx="14"/>
+    <rect x="510" y="360" width="223" height="104" rx="14"/>
+    <rect x="753" y="360" width="223" height="104" rx="14"/>
+  </g>
+
+  <g font-family="'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif">
+    <text x="24" y="44" font-size="24" font-weight="700" fill="#fff1e0">How GazeWake fits together</text>
+    <text x="24" y="68" font-size="14" fill="#a9bbd6">Everything runs on your own PC. GazeWake itself uploads nothing.</text>
+
+    <g font-size="20" font-weight="700">
+      <text x="44" y="124" fill="#ff9a4d">Your recording</text>
+      <text x="380" y="124" fill="#3ccad6">GazeWake</text>
+      <text x="716" y="124" fill="#fff1e0">Your browser</text>
+      <text x="44" y="390" fill="#fff1e0">Stimulus</text>
+      <text x="287" y="390" fill="#fff1e0">Live</text>
+      <text x="530" y="390" fill="#fff1e0">Voice</text>
+      <text x="773" y="390" fill="#fff1e0">Face</text>
+    </g>
+
+    <g font-size="14" fill="#d5e0f1">
+      <text x="44" y="154">Pupil Labs Neon zip file</text>
+      <text x="44" y="176">stays packed, never changed</text>
+      <text x="380" y="154">a local server on your PC</text>
+      <text x="380" y="176">Python standard library only</text>
+      <text x="716" y="154">video with the gaze point</text>
+      <text x="716" y="176">map with the walked route</text>
+      <text x="716" y="198">lanes for signals and eyes</text>
+      <text x="500" y="289" text-anchor="middle">Analysis tabs: metrics, heat map, alignment, areas of interest, Clap, Statistics, Survey, and a page that compares all walks</text>
+      <text x="500" y="500" text-anchor="middle">Notes, time shifts, areas and answers are saved on your PC. The map background is off until you switch it on.</text>
+    </g>
+
+    <g font-size="13" fill="#c3d1e6">
+      <text x="44" y="204">optional: GPS track, sensor</text>
+      <text x="44" y="222">database, signals file</text>
+      <text x="380" y="204">listens on 127.0.0.1 only,</text>
+      <text x="380" y="222">random secret in each start</text>
+      <text x="716" y="226">your notes, saved on your PC</text>
+      <text x="44" y="414">shows texts, colours,</text>
+      <text x="44" y="432">pictures and videos</text>
+      <text x="287" y="414">shows and records the</text>
+      <text x="287" y="432">numbers of a sensor</text>
+      <text x="530" y="414">three numbers from one</text>
+      <text x="530" y="432">separate audio file</text>
+      <text x="773" y="414">facial-movement numbers</text>
+      <text x="773" y="432">from a table or program</text>
+    </g>
+
+    <text x="24" y="346" font-size="14" font-weight="600" fill="#ffb066">Four optional features: all OFF unless the owner of the PC switches them on</text>
+
+    <g font-size="13" font-style="italic" fill="#ffb066">
+      <text x="44" y="452">off unless switched on</text>
+      <text x="287" y="452">off unless switched on</text>
+      <text x="530" y="452">off unless switched on</text>
+      <text x="773" y="452">off unless switched on</text>
+      <text x="500" y="540" text-anchor="middle">Preview: built and tested on made-up data only, not validated on real recordings</text>
+    </g>
+  </g>
+</svg>

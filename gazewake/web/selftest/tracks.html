@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GazeWake - tracks check</title>
+<link rel="stylesheet" href="../css/tracks.css">
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--page-bg, #f9f9f7); color: var(--page-fg, #0b0b0b); display: flex; flex-direction: column; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) body { --page-bg: #0d0d0d; --page-fg: #f0efec; color-scheme: dark; } }
+  :root[data-theme="dark"] body { --page-bg: #0d0d0d; --page-fg: #f0efec; color-scheme: dark; }
+  #bar { padding: 4px 12px; font-size: 12px; display: flex; gap: 16px; align-items: center; flex: none; }
+  #status { flex: none; min-height: 18px; padding: 2px 12px; font-size: 12px; }
+  #tracks-host { flex: 1 1 auto; min-height: 0; }
+  #lanes-host { flex: none; }
+  #log { flex: none; margin: 0; padding: 4px 12px; font-size: 11px; max-height: 5em; overflow: auto; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="bar"><strong>GazeWake - tracks, lanes and annotations (made-up data)</strong><span id="info"></span></div>
+<div id="tracks-host"></div>
+<div id="lanes-host"></div>
+<div id="status" role="status"></div>
+<pre id="log"></pre>
+<script type="module" src="tracks.js"></script>
+</body>
+</html>

@@ -1,0 +1,129 @@
+/* The presenter page (stimulus/present.html). Plain, high contrast, no external fonts or files. Light by default, dark when the system asks for it, and the system
+   colours when it forces colours (Windows high contrast). The stage (the screen the person looks at) is not themed: its colours are the study's. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --panel: #f3f3f1;
+  --panel-2: #e2e2de;
+  --fg: #111111;
+  --muted: #484848;
+  --border: #6e6e6e;
+  --accent: #0b4fb3;
+  --accent-fg: #ffffff;
+  --focus: #c25e00;
+  --warn: #7a4b00;
+  --error: #a8001c;
+  --stage-blank: #101010;
+  --stage-text: #f2f2f2;
+  --font: "Segoe UI", system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121212;
+    --panel: #1d1d1d;
+    --panel-2: #2c2c2c;
+    --fg: #f2f2f2;
+    --muted: #c4c4c4;
+    --border: #8f8f8f;
+    --accent: #8ab4f8;
+    --accent-fg: #0b1220;
+    --focus: #ffd24d;
+    --warn: #ffcb6b;
+    --error: #ff9a9a;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body { margin: 0; min-height: 100%; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.45 var(--font); }
+body[data-state="running"], body[data-state="check"] { background: var(--stage-blank); overflow: hidden; }
+
+.pr-root { max-width: 62rem; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+body[data-state="running"] .pr-root, body[data-state="check"] .pr-root { display: none; }
+.pr-h1 { margin: 0; font-size: 22px; }
+.pr-h2 { margin: 0 0 8px; font-size: 17px; }
+.pr-h3 { margin: 14px 0 6px; font-size: 15px; }
+.pr-lead, .pr-p, .pr-hint { margin: 0; overflow-wrap: anywhere; }
+.pr-hint { color: var(--muted); font-size: 13px; margin-top: 6px; }
+.pr-warning { padding: 6px 0 6px 10px; border-left: 3px solid var(--warn); }
+.pr-status { margin: 0; min-height: 1.4em; font-weight: 600; overflow-wrap: anywhere; }
+.pr-status[data-kind="error"], .pr-problems { color: var(--error); }
+.pr-status[data-kind="warn"] { color: var(--warn); }
+.pr-problems { margin: 0; white-space: pre-line; }
+.pr-ready { margin: 6px 0; color: var(--muted); }
+
+.pr-section { padding: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.pr-box { margin: 8px 0; padding: 10px; border: 2px solid var(--warn); border-radius: 6px; background: var(--bg); }
+
+.pr-fields { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; }
+.pr-field { display: flex; flex-direction: column; gap: 3px; font-size: 13px; min-width: 0; }
+.pr-check { flex-direction: row; align-items: center; gap: 6px; font-size: 14px; }
+.pr-input {
+  min-height: 30px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; min-width: 0; max-width: 100%;
+}
+.pr-input[aria-invalid="true"] { border-color: var(--error); border-width: 2px; }
+.pr-wide { width: 18rem; }
+.pr-num { width: 8.5rem; }
+.pr-textarea { width: 100%; resize: vertical; font-family: "Cascadia Mono", Consolas, monospace; }
+
+.pr-btn {
+  display: inline-flex; align-items: center; min-height: 32px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg);
+  font: inherit; cursor: pointer; text-decoration: none;
+}
+.pr-btn:hover:not(:disabled) { background: var(--panel-2); }
+.pr-btn:disabled { color: var(--muted); cursor: default; border-style: dashed; }
+.pr-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.pr-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.92); }
+.pr-primary:disabled { background: var(--panel); color: var(--muted); }
+.pr-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 0; }
+.pr-filebtn { position: relative; overflow: hidden; }
+.pr-hiddeninput { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.pr-link { color: var(--accent); }
+.pr-btn:focus-within, .pr-btn:focus-visible, .pr-input:focus-visible, .pr-details summary:focus-visible, .pr-tablewrap:focus-visible, input[type="checkbox"]:focus-visible {
+  outline: 3px solid var(--focus); outline-offset: 2px;
+}
+.pr-details { margin-top: 8px; }
+.pr-details summary { cursor: pointer; }
+
+.pr-tablewrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); }
+.pr-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.pr-table th, .pr-table td { padding: 4px 6px; border-bottom: 1px solid var(--panel-2); text-align: left; vertical-align: top; white-space: nowrap; }
+.pr-table td .pr-input { min-height: 28px; }
+.pr-table .pr-cell-name { width: 6rem; }
+.pr-table .pr-cell-what { width: 14rem; }
+.pr-table .pr-cell-ms { width: 6.5rem; }
+.pr-table .pr-cell-group { width: 6rem; }
+.pr-table .pr-cell-blank { width: 6rem; }
+.pr-table input[type="color"] { padding: 0; width: 3rem; height: 28px; }
+.pr-rowbtns { display: flex; gap: 4px; }
+.pr-small { min-height: 26px; padding: 1px 8px; font-size: 12px; }
+.pr-list { margin: 6px 0 0; padding-left: 20px; }
+.pr-list li { overflow-wrap: anywhere; }
+.pr-list .pr-miss { color: var(--error); }
+
+/* the stage: the whole window, over everything, for the person looking at the screen */
+.pr-stage {
+  position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; overflow: hidden;
+  background: var(--stage-blank); color: var(--stage-text); cursor: none; font-family: var(--font);
+}
+.pr-stage-text { max-width: 90vw; padding: 0 5vw; text-align: center; font-size: clamp(24px, 6vw, 96px); line-height: 1.25; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pr-stage-cross { font-size: clamp(40px, 10vw, 160px); line-height: 1; }
+.pr-stage-pause { max-width: 40rem; padding: 24px; text-align: center; font-size: 22px; background: #202020; color: #f2f2f2; border: 2px solid #f2f2f2; }
+.pr-stage-img, .pr-stage-video { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; background: transparent; }
+
+.pr-stage, .pr-stage * { forced-color-adjust: none; }                  /* the study's colours stay the study's colours in Windows high contrast */
+
+@media (forced-colors: active) {
+  .pr-section, .pr-box, .pr-tablewrap, .pr-input, .pr-btn { border-color: CanvasText; }
+  .pr-primary { background: ButtonFace; color: ButtonText; border: 2px solid ButtonText; }
+  .pr-btn:focus-within, .pr-btn:focus-visible, .pr-input:focus-visible { outline-color: Highlight; }
+}
+
+@media (max-width: 520px) {
+  .pr-root { padding: 12px; }
+  .pr-wide { width: 100%; }
+}

@@ -1,0 +1,171 @@
+/* The "Live" tab of the analysis drawer (js/live.js). Colours come from the variables of app.css (light, dark, forced colours) and, for the charts, from the --lv-* variables below:
+   the validated palette of the signal tracks (blue, orange, aqua, yellow, magenta, green, violet, red), stepped for the dark surface, and system colours in the high-contrast mode, where
+   the lines are told apart by their dashes instead (js/live.js DASHES). The drawer is about 393 px wide in a small laptop window, so everything wraps; the tables and the lists scroll
+   inside their own boxes, which can be reached with the Tab key, never the whole tab. */
+
+.lv-root {
+  display: flex; flex-direction: column; gap: 18px; min-width: 0;
+  color-scheme: light;
+  --lv-surface: #fcfcfb;
+  --lv-ink: #0b0b0b;
+  --lv-ink2: #52514e;
+  --lv-muted: #66655f;
+  --lv-grid: #e8e7e1;
+  --lv-axis: #c3c2b7;
+  --lv-gap-fill: rgba(179, 38, 30, 0.14);
+  --lv-gap-edge: #b3261e;
+  --lv-guide: rgba(0, 0, 0, 0.45);
+  --lv-s1: #2a78d6; --lv-s2: #eb6834; --lv-s3: #1baf7a; --lv-s4: #eda100;
+  --lv-s5: #e87ba4; --lv-s6: #008300; --lv-s7: #6250d6; --lv-s8: #e34948;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .lv-root {
+    color-scheme: dark;
+    --lv-surface: #1a1a19;
+    --lv-ink: #f0efec;
+    --lv-ink2: #c3c2b7;
+    --lv-muted: #a3a29a;
+    --lv-grid: #2c2c2a;
+    --lv-axis: #4a4a46;
+    --lv-gap-fill: rgba(242, 184, 181, 0.16);
+    --lv-gap-edge: #f2b8b5;
+    --lv-guide: rgba(255, 255, 255, 0.5);
+    --lv-s1: #3987e5; --lv-s2: #d95926; --lv-s3: #199e70; --lv-s4: #c98500;
+    --lv-s5: #d55181; --lv-s6: #008300; --lv-s7: #9085e9; --lv-s8: #e66767;
+  }
+}
+:root[data-theme="dark"] .lv-root {
+  color-scheme: dark;
+  --lv-surface: #1a1a19;
+  --lv-ink: #f0efec;
+  --lv-ink2: #c3c2b7;
+  --lv-muted: #a3a29a;
+  --lv-grid: #2c2c2a;
+  --lv-axis: #4a4a46;
+  --lv-gap-fill: rgba(242, 184, 181, 0.16);
+  --lv-gap-edge: #f2b8b5;
+  --lv-guide: rgba(255, 255, 255, 0.5);
+  --lv-s1: #3987e5; --lv-s2: #d95926; --lv-s3: #199e70; --lv-s4: #c98500;
+  --lv-s5: #d55181; --lv-s6: #008300; --lv-s7: #9085e9; --lv-s8: #e66767;
+}
+
+.lv-root [hidden] { display: none; }
+.lv-root :is(p, li, label, legend, h3, h4, summary, dt, dd, th, td, caption) { overflow-wrap: anywhere; }
+.lv-probe { position: absolute; width: 0; height: 0; visibility: hidden; pointer-events: none; }
+.lv-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+.lv-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.lv-section + .lv-section { padding-top: 14px; border-top: 2px solid var(--border); }
+.lv-title { margin: 0; font-size: 15px; }
+.lv-subtitle { margin: 0; font-size: 14px; }
+.lv-lead, .lv-unavailable, .lv-p { margin: 0; }
+.lv-hint { margin: 0; color: var(--muted); font-size: 12.5px; }
+.lv-note { margin: 0; color: var(--warn); font-size: 13px; }
+.lv-caveat { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); font-size: 13px; }
+.lv-problem { margin: 0; padding: 6px 8px; border: 2px solid var(--warn); border-radius: 4px; font-size: 13px; }
+.lv-notes { margin: 0; padding-left: 18px; font-size: 13px; }
+
+/* the state line and the banner stick to the top of the tab: a card far down stays answered, and the banner is never out of sight */
+.lv-statusbox {
+  position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 4px; padding: 4px 0;
+  background: var(--bg); border-bottom: 1px solid var(--panel-2);
+}
+.lv-statusrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 24px; }
+.lv-status { margin: 0; flex: 1 1 auto; font-weight: 600; }
+.lv-status[data-state="ready"] { color: var(--fg); }
+.lv-status[data-state="loading"] { color: var(--muted); font-weight: 400; }
+.lv-status[data-state="error"] { color: var(--error); }
+.lv-banner { margin: 0; padding: 4px 8px; border: 2px solid var(--warn); border-radius: 4px; font-size: 12.5px; line-height: 1.3; background: var(--panel); }
+.lv-root :is(input, select, textarea, button, summary, label, a, .lv-title, .lv-cardtitle) { scroll-margin-top: 96px; }
+
+/* ---------------------------------------------------------------- buttons and fields */
+.lv-btn {
+  min-height: 30px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); cursor: pointer; font: inherit;
+}
+.lv-btn:hover:not(:disabled) { background: var(--panel-2); }
+.lv-btn:active:not(:disabled) { border-color: var(--accent); }
+.lv-btn:disabled { color: var(--muted); cursor: default; border-style: dashed; }
+.lv-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.lv-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.92); }
+.lv-primary:disabled { background: var(--panel); color: var(--muted); border-style: dashed; border-color: var(--border); }
+.lv-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.lv-section > .lv-btn { align-self: flex-start; }
+.lv-select, .lv-input {
+  min-height: 30px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; min-width: 0; max-width: 100%;
+}
+.lv-input { width: 100%; }
+.lv-input:disabled { color: var(--muted); border-style: dashed; }
+.lv-root :is(button, select, input, textarea, summary, a):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.lv-label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.lv-field { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.lv-fieldset { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; min-width: 0; }
+.lv-legend { padding: 0 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.lv-picks { display: flex; flex-direction: column; gap: 4px; max-height: 12em; overflow: auto; }
+.lv-choice { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.lv-choice input { margin: 3px 0 0; flex: none; }
+.lv-choice input:disabled + span { color: var(--muted); }
+
+/* ---------------------------------------------------------------- the empty state and the notes about live.json */
+.lv-empty { padding: 10px; border: 1px dashed var(--border); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+.lv-empty-title { margin: 0; font-weight: 600; }
+.lv-problems { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.lv-servernotes { display: flex; flex-direction: column; gap: 4px; }
+
+/* ---------------------------------------------------------------- the cards */
+.lv-cards { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.lv-card, .lv-session {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel);
+}
+.lv-cardhead { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; justify-content: space-between; }
+.lv-cardtitle { margin: 0; font-size: 14.5px; min-width: 0; }
+.lv-badge { flex: none; padding: 1px 8px; border: 2px solid var(--border); border-radius: 10px; font-size: 12px; font-weight: 600; }
+.lv-badge[data-badge="unverified"] { border-color: var(--warn); color: var(--warn); }
+.lv-badge[data-badge="made-up"] { border-style: dashed; color: var(--fg); }
+.lv-state { margin: 0; display: flex; gap: 6px; align-items: baseline; font-weight: 600; }
+.lv-dot { flex: none; width: 1.1em; text-align: center; }
+.lv-dot[data-tone="ok"] { color: var(--accent); }
+.lv-dot[data-tone="warn"] { color: var(--warn); }
+.lv-dot[data-tone="off"], .lv-dot[data-tone="busy"] { color: var(--muted); }
+.lv-statetext { min-width: 0; }
+.lv-facts { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; font-size: 13px; }
+.lv-facts dt { color: var(--muted); }
+.lv-facts dd { margin: 0; }
+.lv-picker, .lv-more { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.lv-picker > summary, .lv-more > summary { cursor: pointer; padding: 5px 10px; font-weight: 600; }
+.lv-pickerbody { display: flex; flex-direction: column; gap: 8px; padding: 4px 10px 10px; }
+
+.lv-chartbox { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lv-canvas { display: block; max-width: 100%; outline: 1px solid var(--border); outline-offset: -1px; background: var(--lv-surface); }
+.lv-readout { margin: 0; min-height: 1.3em; font-size: 12.5px; color: var(--muted); }
+
+.lv-latest { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.lv-latest caption { text-align: left; font-weight: 600; color: var(--muted); padding-bottom: 2px; }
+.lv-latest th, .lv-latest td { padding: 2px 6px; border-bottom: 1px solid var(--panel-2); text-align: left; }
+.lv-latest td:nth-child(2) { font-family: var(--mono); }
+
+/* ---------------------------------------------------------------- the record panel and the sessions */
+.lv-recstate { margin: 0; font-weight: 600; }
+.lv-recfacts { margin: 0; padding-left: 18px; font-size: 13px; }
+.lv-sessions { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.lv-session[data-session] .lv-state[data-state="interrupted"] .lv-statetext { color: var(--warn); }
+
+@media (forced-colors: active) {
+  .lv-root {
+    --lv-surface: Canvas; --lv-ink: CanvasText; --lv-ink2: CanvasText; --lv-muted: GrayText; --lv-grid: GrayText; --lv-axis: CanvasText;
+    --lv-gap-fill: Canvas; --lv-gap-edge: Mark; --lv-guide: CanvasText;
+    --lv-s1: CanvasText; --lv-s2: CanvasText; --lv-s3: CanvasText; --lv-s4: CanvasText; --lv-s5: CanvasText; --lv-s6: CanvasText; --lv-s7: CanvasText; --lv-s8: CanvasText;
+  }
+  .lv-caveat { border-left-color: CanvasText; }
+  .lv-note, .lv-badge[data-badge="unverified"] { color: CanvasText; }
+  .lv-section + .lv-section { border-top-color: CanvasText; }
+  .lv-card, .lv-session, .lv-empty, .lv-problems, .lv-fieldset, .lv-picker, .lv-more { border-color: CanvasText; }
+  .lv-canvas { outline-color: CanvasText; }
+  .lv-banner, .lv-problem { border: 2px solid Mark; }
+  .lv-badge { border-color: CanvasText; }
+  .lv-btn, .lv-select, .lv-input { border-color: ButtonText; }
+  .lv-primary { background: ButtonFace; color: ButtonText; border: 2px solid ButtonText; }
+  .lv-primary:disabled, .lv-btn:disabled { color: GrayText; border-color: GrayText; }
+  .lv-status[data-state="error"] { color: CanvasText; border: 1px solid Mark; padding: 2px 4px; }
+  .lv-dot { color: CanvasText; }
+  .lv-canvas { forced-color-adjust: none; }
+}

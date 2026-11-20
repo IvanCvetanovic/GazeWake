@@ -1,0 +1,594 @@
+/* GazeWake layout, theme and transport bar. Plain, high contrast, no external fonts. Light by default, dark when the system asks for it.
+   The colour variables below are shared on purpose: the panels' own style sheets may use them (tracks.css, map.css). */
+
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --panel: #f3f3f1;
+  --panel-2: #e2e2de;
+  --fg: #111111;
+  --muted: #484848;
+  --border: #6e6e6e;
+  --accent: #0b4fb3;
+  --accent-fg: #ffffff;
+  --playhead: #c8001a;
+  --focus: #c25e00;
+  --warn: #7a4b00;
+  --error: #a8001c;
+  --sb-w: 300px;
+  /* The page is as high as the window, but never lower than this: the track panel (axis, one signal, all lanes and the annotation lane) must stay
+     whole. In a lower window the PAGE scrolls (the scroll bar is visible) instead of cutting the lanes off. */
+  --tracks-min-h: 288px;
+  --video-min-h: 150px;
+  --app-min-h: 580px;
+  /* The signal panel would like room for every signal that is switched on (main.js sets --tracks-rows): the axis, the lanes with the annotation lane
+     (--tracks-fixed-h) and one 56 px row per signal; it never takes more than 58 % of the height, and never less than --tracks-min-h. */
+  --tracks-rows: 1;
+  --tracks-fixed-h: 231px;
+  /* In a low window the video and the map come first: the signal panel takes more than its minimum only while the row above keeps this much (the map
+     view needs at least 120 px, its toolbar and footer about 90 more). */
+  --toprow-want-h: 218px;
+  --font: "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121212;
+    --panel: #1d1d1d;
+    --panel-2: #2c2c2c;
+    --fg: #f2f2f2;
+    --muted: #c4c4c4;
+    --border: #8f8f8f;
+    --accent: #8ab4f8;
+    --accent-fg: #0b1220;
+    --playhead: #ff5a5a;
+    --focus: #ffd24d;
+    --warn: #ffcb6b;
+    --error: #ff9a9a;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.4 var(--font);
+  overflow: auto;              /* only a window lower than the page's minimum height scrolls (see .app) */
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+button, select {
+  font: inherit;
+  color: inherit;
+}
+
+.skip-link {
+  position: absolute;
+  left: 8px;
+  top: -60px;
+  z-index: 200;
+  padding: 8px 12px;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.skip-link:focus { top: 8px; }
+
+.noscript { margin: 24px; font-size: 16px; }
+
+/* ---------------------------------------------------------------- page grid */
+
+.app {
+  height: 100vh;
+  min-height: var(--app-min-h);
+  display: grid;
+  grid-template-columns: var(--sb-w) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "side main"
+    "side transport"
+    "side status";
+}
+.app:has(#sidebar[data-collapsed="true"]) { --sb-w: 46px; }
+
+.main {
+  --tracks-want-h: calc(var(--tracks-fixed-h) + var(--tracks-rows) * 56px);      /* here, not on :root: --tracks-rows is set on the page element */
+  grid-area: main;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  grid-template-rows: minmax(var(--video-min-h), 1fr) minmax(var(--tracks-min-h), min(var(--tracks-want-h), 58%, calc(100% - var(--toprow-want-h))));
+  gap: 6px;
+  padding: 6px;
+}
+
+@media (max-height: 720px) {
+  .main { gap: 4px; padding: 4px; }                          /* a low window: every pixel of height goes to the panels */
+}
+
+.panel {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.panel-tracks { grid-column: 1 / -1; }
+.panel-map { display: block; }
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.panel-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.panel-tools { display: flex; gap: 6px; }
+
+.tool {
+  padding: 2px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel-2);
+  cursor: pointer;
+}
+.tool[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+.tool:disabled { opacity: 0.5; cursor: default; }
+
+.panel-error {
+  margin: 0;
+  padding: 12px;
+  color: var(--error);
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------- video */
+
+.video-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #000;
+}
+.video-stage video.scene {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+.gaze-layer {
+  position: absolute;
+  pointer-events: none;
+}
+.gaze-hint, .video-msg {
+  position: absolute;
+  margin: 0;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.78);
+  pointer-events: none;
+}
+.gaze-hint {
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.video-msg {
+  left: 50%;
+  top: 50%;
+  max-width: 80%;
+  transform: translate(-50%, -50%);
+  padding: 8px 14px;
+  border-radius: 6px;
+  text-align: center;
+}
+.video-msg.is-error { background: var(--error); color: #fff; }
+.gaze-hint[hidden], .video-msg[hidden] { display: none; }
+
+/* ---------------------------------------------------------------- tracks, lanes, annotations share one scroll area */
+
+/* The signal tracks take the height that is left (they scroll inside, with the time axis kept on top); the lanes below them keep the height of
+   their content, so that the lanes and the annotation lane are always whole. Both are as wide as the panel: they share one time axis.
+   The panel's minimum height (--tracks-min-h) is the axis, one signal and every lane. */
+.panel-tracks > .host { min-width: 0; }
+.host-tracks {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 116px;
+}
+.host-lanes {
+  position: relative;
+  flex: none;
+}
+
+/* ---------------------------------------------------------------- transport bar */
+
+/* One wrapping row: the controls (playback, speed, sound), the readouts and the scrub bar. Wide: the controls and the readouts are one line and the scrub bar
+   is a line of its own; narrower: the readouts take the second line together with the scrub bar. Either way the bar is two lines (about 80 px) high, so that
+   the video, the map and the signals keep their room in a low window. The rules follow the width of the bar itself (the analysis drawer takes a third of the
+   window), not the window's. */
+.transport {
+  grid-area: transport;
+  container: transport / inline-size;
+  padding: 4px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+.tp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.tp-group { display: flex; gap: 3px; flex: none; }
+.tp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  cursor: pointer;
+}
+.tp-btn svg { fill: currentColor; flex: none; }
+.tp-btn:not(.tp-play):not(.tp-sound-btn) span { display: none; }      /* icons only: the names stay in the tooltips and for screen readers (wide bars show them, below) */
+.tp-btn:hover { border-color: var(--fg); }
+.tp-play {
+  min-width: 84px;
+  justify-content: center;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+.tp-sound-btn[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+/* the speed: one joined group of four small buttons */
+.tp-speed { display: inline-flex; align-items: center; flex: none; }
+.tp-speed-name { margin-right: 6px; font-size: 12px; color: var(--muted); }
+.tp-rate { position: relative; min-height: 32px; padding: 3px 7px; margin-left: -1px; border-radius: 0; }
+.tp-rate:first-of-type { margin-left: 0; border-radius: 6px 0 0 6px; }
+.tp-rate:last-of-type { border-radius: 0 6px 6px 0; }
+.tp-rate[aria-pressed="true"] { z-index: 1; }
+
+.tp-sound { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.tp-volume { width: 84px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.tp-volume:disabled { opacity: 0.45; cursor: default; }
+
+/* the readouts: the value in big type, its name above it, the second value (the total, the date) next to it */
+.tp-readout {
+  display: flex;
+  gap: 0 16px;
+  margin: 0 0 0 auto;
+  flex: none;
+}
+.tp-readout > div {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  align-items: baseline;
+  column-gap: 6px;
+}
+.tp-readout dt { grid-column: 1 / -1; font-size: 10.5px; line-height: 1.2; color: var(--muted); }
+.tp-readout dd {
+  margin: 0;
+  font: 600 14px/1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tp-readout dd.tp-sub {
+  font: 12px/1.2 var(--font);
+  color: var(--muted);
+}
+
+.scrub {
+  position: relative;
+  flex: 1 1 200px;
+  min-width: 200px;
+  height: 24px;
+  cursor: pointer;
+  touch-action: none;
+  border-radius: 4px;
+}
+.scrub-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 8px;
+  height: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.scrub-walk {
+  position: absolute;
+  top: 4px;
+  height: 16px;
+  left: calc(var(--w0, 0) * 100%);
+  width: calc((var(--w1, 0) - var(--w0, 0)) * 100%);
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+}
+.scrub-walk[hidden] { display: none; }
+.scrub-fill {
+  position: absolute;
+  left: 0;
+  top: 9px;
+  height: 6px;
+  width: calc(var(--p, 0) * 100%);
+  background: var(--playhead);
+  border-radius: 3px 0 0 3px;
+}
+.scrub-thumb {
+  position: absolute;
+  top: 0;
+  width: 4px;
+  height: 24px;
+  margin-left: -2px;
+  left: calc(var(--p, 0) * 100%);
+  background: var(--playhead);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--bg);
+}
+.scrub-tip {
+  position: absolute;
+  bottom: 28px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  background: var(--fg);
+  color: var(--bg);
+  font: 12px var(--mono);
+  white-space: pre;
+  border-radius: 4px;
+  pointer-events: none;
+}
+.scrub-tip[hidden] { display: none; }
+
+/* The bar is as wide as the main column. From about 960 px the controls and the readouts are one line and the scrub bar has a line of its own; the date
+   and the word "Speed" are left out until there is room for them (the side panel shows the date). Narrower: the readouts share the second line with the
+   scrub bar. From 1380 px the buttons carry their names. */
+@container transport (max-width: 1159px) {
+  .tp-speed-name, .tp-date { display: none; }
+  .tp-volume { width: 64px; }
+  .tp-row { column-gap: 8px; }
+  .tp-readout { gap: 0 12px; }
+  .tp-play { min-width: 74px; }
+  .tp-btn { padding: 3px 6px; }
+}
+@container transport (min-width: 940px) {
+  .scrub { flex-basis: 100%; }
+}
+@container transport (min-width: 1380px) {
+  .tp-btn:not(.tp-play):not(.tp-sound-btn) span { display: inline; }
+}
+
+/* One line high, so that a long message cannot take the room of the video, the map or the signals (the whole text is in the tooltip, and the side panel keeps
+   the messages). A warning or an error may use two lines: it stays until it is replaced, and it must be read. */
+.statusline {
+  grid-area: status;
+  min-height: 22px;
+  margin: 0;
+  padding: 2px 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+}
+.statusline[data-level="warn"], .statusline[data-level="error"] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+.statusline[data-level="warn"] { color: var(--warn); font-weight: 600; }
+.statusline[data-level="error"] { color: var(--error); font-weight: 600; }
+
+/* ---------------------------------------------------------------- side panel */
+
+.sidebar {
+  grid-area: side;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+.sb-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.sb-title { margin: 0; font-size: 15px; }
+.sb-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  cursor: pointer;
+}
+.sidebar[data-collapsed="true"] .sb-toggle svg { transform: scaleX(-1); }
+.sidebar[data-collapsed="true"] .sb-title,
+.sidebar[data-collapsed="true"] .sb-body { display: none; }
+
+.sb-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px 16px;
+}
+.sb-rec { margin: 0 0 8px; }
+.sb-when { font-size: 12px; color: var(--muted); }
+.sb-section { margin-top: 14px; }
+.sb-section h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sb-help-text { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+.sb-group {
+  min-width: 0;
+  margin: 6px 0;
+  padding: 2px 8px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.sb-group legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
+.sb-track {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 2px;
+  cursor: pointer;
+}
+.sb-track input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.sb-track small { margin-left: auto; color: var(--muted); }
+.sb-hot {
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  cursor: pointer;
+}
+.sb-hot:disabled { opacity: 0.55; cursor: default; }
+.sb-notes, .sb-status { margin: 0; padding-left: 18px; font-size: 12px; }
+.sb-notes li { margin-bottom: 4px; }
+.sb-keys {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+.sb-keys dt { font: 600 12px var(--mono); white-space: nowrap; }
+.sb-keys dd { margin: 0; }
+.sb-status { list-style: none; padding: 0; }
+.sb-status li {
+  margin-bottom: 3px;
+  padding: 2px 6px 2px 8px;
+  border-left: 4px solid var(--border);
+}
+.sb-status .level-warn { border-left-color: var(--warn); }
+.sb-status .level-error { border-left-color: var(--error); }
+
+/* ---------------------------------------------------------------- loading, error and choose-a-recording panel */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+}
+.overlay[hidden] { display: none; }
+.overlay-box {
+  width: min(560px, 100%);
+  padding: 22px 26px;
+  background: var(--panel);
+  border: 2px solid var(--border);
+  border-radius: 8px;
+}
+.overlay-box h1 { margin: 0 0 8px; font-size: 20px; }
+.overlay-box p { margin: 0 0 12px; font-size: 15px; }
+.overlay-list { margin: 0 0 12px; padding-left: 20px; font-size: 15px; }
+.overlay-list li { margin-bottom: 6px; }
+.overlay-list a { color: var(--accent); font-weight: 600; }
+.overlay-box button {
+  padding: 8px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+  cursor: pointer;
+}
+.overlay-list[hidden], .overlay-box button[hidden] { display: none; }
+.app[data-state="loading"],
+.app[data-state="choose"],
+.app[data-state="error"] { visibility: hidden; }
+
+/* ---------------------------------------------------------------- Windows high contrast ("forced colors")
+   The system replaces our colours by its own. What was shown by a colour only (a pressed button, the red position bar, a selected note) must then be
+   shown by a shape: a thick border, an underline, system colours that stay. */
+@media (forced-colors: active) {
+  .tool[aria-pressed="true"] {
+    border: 3px solid Highlight;
+    padding: 0 10px;
+    text-decoration: underline;
+  }
+  .tool[aria-pressed="false"] { border-style: dashed; }
+  .tp-sound-btn[aria-pressed="true"] {
+    border: 3px solid Highlight;
+    padding: 1px 6px;
+    text-decoration: underline;
+  }
+  .tp-sound-btn[aria-pressed="false"] { border-style: dashed; }
+  .tp-play { border: 3px solid ButtonText; padding: 2px 8px; }
+  .scrub-rail { border: 1px solid ButtonText; }
+  .scrub-walk { border: 2px dotted ButtonText; background: transparent; }
+  .scrub-fill, .scrub-thumb {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .scrub-thumb { box-shadow: 0 0 0 1px Canvas; }
+  .sb-status li { border-left-style: solid; }
+  .sb-status .level-warn { border-left-style: dashed; }
+  .sb-status .level-error { border-left-style: double; border-left-width: 6px; }
+  .statusline[data-level="warn"], .statusline[data-level="error"] { text-decoration: underline; }
+  .video-msg.is-error { border: 2px solid ButtonText; }
+  .overlay-box { border: 3px solid ButtonText; }
+  .overlay-box button { border: 2px solid ButtonText; }
+}

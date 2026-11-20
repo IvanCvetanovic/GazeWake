@@ -1,0 +1,70 @@
+# ---------------------------------------------------------------------------------------------
+# PERSONAL / RESEARCH DATA - NEVER COMMIT.  Whatever enters git history is practically impossible
+# to remove again once anybody can copy the repository. Use synthetic fixtures only.
+# ---------------------------------------------------------------------------------------------
+data/
+cache/
+tmp/
+Timeseries Data*/
+# video, audio, archives, GPS tracks, databases, array dumps
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.wav
+*.m4a
+*.zip
+*.7z
+*.gpx
+*.sqlite
+*.sqlite3
+*.db
+*.parquet
+*.npy
+*.npz
+# local settings, secrets, logs
+.env
+local_settings.json
+*.log
+
+# ---- Python ----
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+
+# ---- editors / OS ----
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# more formats that can carry personal data (added after the review)
+*.xlsx
+*.xls
+*.ods
+*.kml
+*.kmz
+*.geojson
+*.tcx
+*.fit
+*.pkl
+*.h5
+*.mat
+*.rar
+*.tgz
+*.lnk
+.env.*
+*.pem
+*.key
+
+# the owner's private word list for tools/check_staged.py (names and places that must never be published): it stays on one PC, and the check refuses to stage it
+local_blocklist*
+
+# the pictures made from assets/logo.svg by tools/make_logo_images.py (PNG and ICO are binary: never committed)
+assets/build/

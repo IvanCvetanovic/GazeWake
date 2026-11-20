@@ -1,0 +1,8 @@
+#!/bin/sh
+# Blocks commits that contain personal research data (see tools/check_staged.py). Enabled with:  git config core.hooksPath .githooks
+# The script also reads an optional private word list of this PC, tools/local_blocklist.txt (git-ignored, never committed; see the top of that script).
+root="$(git rev-parse --show-toplevel)" || exit 1
+if command -v python >/dev/null 2>&1; then PY=python; elif command -v py >/dev/null 2>&1; then PY="py -3"; else
+  echo "GazeWake data check: no Python found, so the commit cannot be checked. Commit refused to be safe."; exit 1
+fi
+exec $PY -I -B -X utf8 "$root/tools/check_staged.py"

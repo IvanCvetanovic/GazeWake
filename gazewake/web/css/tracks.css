@@ -1,0 +1,235 @@
+/* Signal tracks, event lanes and annotations (js/tracks.js, js/lanes.js, js/annotations.js).
+   Colours are CSS variables on .gw-panel; the dark values follow prefers-color-scheme (and an explicit data-theme on <html>). The canvas code reads these
+   variables, so the drawing changes with the theme. Series colours are the validated categorical palette (blue, orange, aqua, yellow, magenta, green, violet, red). */
+
+.gw-panel {
+  color-scheme: light;
+  --gw-surface: #fcfcfb;
+  --gw-surface-alt: #f5f4f0;
+  --gw-ink: #0b0b0b;
+  --gw-ink2: #52514e;
+  --gw-muted: #66655f;
+  --gw-grid: #e8e7e1;
+  --gw-axis: #c3c2b7;
+  --gw-walk: rgba(42, 120, 214, 0.09);
+  --gw-outside: rgba(0, 0, 0, 0.10);
+  --gw-playhead: #d7001f;
+  --gw-guide: rgba(0, 0, 0, 0.45);
+  --gw-select: rgba(98, 80, 214, 0.18);
+  --gw-select-edge: #6250d6;
+  --gw-s1: #2a78d6; --gw-s2: #eb6834; --gw-s3: #1baf7a; --gw-s4: #eda100;
+  --gw-s5: #e87ba4; --gw-s6: #008300; --gw-s7: #6250d6; --gw-s8: #e34948;
+  --gw-ann-bg: #5440c4;
+  --gw-ann-fg: #ffffff;
+  --gw-ann-sel: #0b0b0b;
+  --gw-focus: #1c5cab;
+  --gw-danger: #b3261e;
+  font: 12px/1.35 "Segoe UI", system-ui, sans-serif;
+  color: var(--gw-ink);
+  background: var(--gw-surface);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .gw-panel {
+    color-scheme: dark;
+    --gw-surface: #1a1a19;
+    --gw-surface-alt: #222221;
+    --gw-ink: #f0efec;
+    --gw-ink2: #c3c2b7;
+    --gw-muted: #a3a29a;
+    --gw-grid: #2c2c2a;
+    --gw-axis: #4a4a46;
+    --gw-walk: rgba(57, 135, 229, 0.15);
+    --gw-outside: rgba(255, 255, 255, 0.06);
+    --gw-playhead: #ff5a5f;
+    --gw-guide: rgba(255, 255, 255, 0.5);
+    --gw-select: rgba(144, 133, 233, 0.24);
+    --gw-select-edge: #9085e9;
+    --gw-s1: #3987e5; --gw-s2: #d95926; --gw-s3: #199e70; --gw-s4: #c98500;
+    --gw-s5: #d55181; --gw-s6: #008300; --gw-s7: #9085e9; --gw-s8: #e66767;
+    --gw-ann-bg: #9085e9;
+    --gw-ann-fg: #0d0d0d;
+    --gw-ann-sel: #f0efec;
+    --gw-focus: #86b6ef;
+    --gw-danger: #f2b8b5;
+  }
+}
+:root[data-theme="dark"] .gw-panel {
+  color-scheme: dark;
+  --gw-surface: #1a1a19;
+  --gw-surface-alt: #222221;
+  --gw-ink: #f0efec;
+  --gw-ink2: #c3c2b7;
+  --gw-muted: #a3a29a;
+  --gw-grid: #2c2c2a;
+  --gw-axis: #4a4a46;
+  --gw-walk: rgba(57, 135, 229, 0.15);
+  --gw-outside: rgba(255, 255, 255, 0.06);
+  --gw-playhead: #ff5a5f;
+  --gw-guide: rgba(255, 255, 255, 0.5);
+  --gw-select: rgba(144, 133, 233, 0.24);
+  --gw-select-edge: #9085e9;
+  --gw-s1: #3987e5; --gw-s2: #d95926; --gw-s3: #199e70; --gw-s4: #c98500;
+  --gw-s5: #d55181; --gw-s6: #008300; --gw-s7: #9085e9; --gw-s8: #e66767;
+  --gw-ann-bg: #9085e9;
+  --gw-ann-fg: #0d0d0d;
+  --gw-ann-sel: #f0efec;
+  --gw-focus: #86b6ef;
+  --gw-danger: #f2b8b5;
+}
+
+.gw-panel *, .gw-panel *::before, .gw-panel *::after { box-sizing: border-box; }
+.gw-panel button, .gw-panel input, .gw-panel textarea { font: inherit; color: inherit; }
+.gw-panel :focus-visible { outline: 2px solid var(--gw-focus); outline-offset: 1px; }
+.gw-plot, .gw-lane-plot, .gw-ann-plot { user-select: none; -webkit-user-select: none; }      /* dragging in a plot must not select text around it */
+
+/* ---------- small controls ---------- */
+.gw-btn {
+  border: 1px solid var(--gw-axis); background: var(--gw-surface-alt); border-radius: 4px;
+  padding: 0 8px; height: 24px; line-height: 22px; cursor: pointer; white-space: nowrap; font-size: 12px;
+}
+.gw-btn:hover { background: var(--gw-grid); }
+.gw-btn[disabled] { opacity: 0.5; cursor: default; }
+.gw-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; flex: none; }
+
+/* ---------- tracks ---------- */
+.gw-tracks { position: relative; height: 100%; min-height: 116px; display: flex; flex-direction: column; overflow: hidden; }
+.gw-scroll { flex: 1 1 auto; min-height: 0; position: relative; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
+.gw-sizer { position: relative; }
+.gw-top { position: sticky; top: 0; z-index: 3; height: var(--gw-axis-h); margin-bottom: calc(-1 * var(--gw-axis-h)); pointer-events: none; }
+.gw-toolbar {
+  pointer-events: auto; height: var(--gw-toolbar-h); display: flex; align-items: center; gap: 6px; padding: 0 6px 0 8px;
+  background: var(--gw-surface); border-bottom: 1px solid var(--gw-grid); overflow: hidden; white-space: nowrap;
+}
+.gw-follow { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; margin-right: 4px; }
+.gw-follow input { margin: 0; }
+.gw-hint { margin-left: auto; color: var(--gw-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+/* the toolbar is a size container: the hint is judged by the width the toolbar really has (the analysis drawer takes a third of the window) */
+.gw-toolbar { container: gwtools / inline-size; }
+.gw-hint-short { display: none; }
+@container gwtools (max-width: 800px) { .gw-hint-long { display: none; } .gw-hint-short { display: inline; } }
+@container gwtools (max-width: 590px) { .gw-hint { display: none; } }
+.gw-axiscap { pointer-events: auto; width: var(--gw-label-w); background: var(--gw-surface); padding: 0 8px; font-size: 10px; color: var(--gw-muted); text-align: right; }
+.gw-axiscap > div { height: 16px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+canvas.gw-plot { position: sticky; top: 0; z-index: 2; display: block; cursor: crosshair; touch-action: none; }
+.gw-heads { position: absolute; left: 0; width: var(--gw-label-w); z-index: 1; }
+.gw-head {
+  position: absolute; left: 0; right: 0; padding: 3px 8px 2px; border-bottom: 1px solid var(--gw-axis); overflow: hidden;
+  background: var(--gw-surface); display: flex; flex-direction: column; justify-content: space-between;
+}
+.gw-head:nth-child(even) { background: var(--gw-surface-alt); }
+.gw-head-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.gw-head-label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 0; }
+.gw-ylock {
+  flex: none; border: 1px solid var(--gw-axis); background: transparent; color: var(--gw-muted); border-radius: 9px;
+  font-size: 10px; line-height: 12px; padding: 0 6px; cursor: pointer;
+}
+.gw-ylock[aria-pressed="true"] { background: var(--gw-ink2); color: var(--gw-surface); border-color: var(--gw-ink2); }
+.gw-head-val { display: flex; align-items: baseline; gap: 4px; white-space: nowrap; overflow: hidden; }
+.gw-num { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.gw-num.is-empty { font-size: 12px; font-weight: 400; font-style: italic; color: var(--gw-muted); }
+.gw-unit { color: var(--gw-ink2); font-size: 11px; }
+.gw-head-range { font-size: 10px; color: var(--gw-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.gw-tip {
+  position: fixed; z-index: 70; max-width: 340px; padding: 6px 8px; border-radius: 6px; pointer-events: none;
+  background: var(--gw-surface); color: var(--gw-ink); border: 1px solid var(--gw-axis); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+}
+.gw-tip[hidden] { display: none; }
+.gw-tip-sub { color: var(--gw-ink2); font-size: 11px; margin-top: 2px; }
+.gw-tip-row { display: flex; align-items: center; gap: 6px; margin-top: 3px; white-space: nowrap; }
+.gw-tip-row.is-current { font-weight: 700; }
+.gw-tip-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.gw-tip-val { font-variant-numeric: tabular-nums; margin-left: 12px; }
+
+/* ---------- lanes ---------- */
+.gw-lanes { position: relative; padding-right: var(--gw-pad-r); overflow: hidden; border-top: 1px solid var(--gw-axis); }
+.gw-lane { display: grid; grid-template-columns: var(--gw-label-w) minmax(0, 1fr); height: var(--gw-lane-h); border-bottom: 1px solid var(--gw-grid); background: var(--gw-surface); }
+.gw-lane-head { display: flex; align-items: center; gap: 6px; padding: 0 8px; min-width: 0; white-space: nowrap; overflow: hidden; }
+.gw-lane-toggle { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; cursor: pointer; }
+.gw-lane-toggle input { margin: 0; flex: none; }
+.gw-lane-name { overflow: hidden; text-overflow: ellipsis; }
+.gw-lane-count { margin-left: auto; color: var(--gw-muted); font-variant-numeric: tabular-nums; flex: none; }
+.gw-lane-plot { position: relative; min-width: 0; overflow: hidden; }
+.gw-lane-plot canvas { display: block; cursor: crosshair; touch-action: none; }
+.gw-lane.is-off { height: 18px; }
+.gw-lane.is-off .gw-lane-plot canvas { display: none; }
+.gw-lane.is-off .gw-lane-name { color: var(--gw-muted); }
+.gw-lanes-line { position: absolute; top: 0; bottom: 0; pointer-events: none; z-index: 5; }
+.gw-lanes-playhead { width: 2px; background: var(--gw-playhead); }
+.gw-lanes-guide { width: 1px; background: var(--gw-guide); }
+.gw-lanes-sel { background: var(--gw-select); border-left: 1px solid var(--gw-select-edge); border-right: 1px solid var(--gw-select-edge); min-width: 2px; }
+
+/* ---------- annotations ---------- */
+/* The header column holds three rows: title with the save state, the "Labels" / "Try again" buttons, the two download buttons. Every button is 24 px high. */
+.gw-lane-ann { height: var(--gw-ann-h, 80px); }
+.gw-ann-head { flex-direction: column; align-items: stretch; justify-content: center; gap: 3px; padding: 3px 8px; }
+.gw-ann-title { display: flex; align-items: baseline; gap: 6px; font-weight: 600; min-width: 0; line-height: 18px; }
+.gw-ann-count { color: var(--gw-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.gw-ann-status { color: var(--gw-ink2); font-size: 11px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; text-align: right; }
+.gw-ann-status[data-state="error"], .gw-ann-status[data-state="stale"] { color: var(--gw-danger); font-weight: 600; }
+.gw-ann-actions { display: flex; gap: 4px; min-width: 0; }
+.gw-ann-actions .gw-btn[hidden] { display: none; }
+.gw-ann-buttons { display: flex; gap: 4px; min-width: 0; }
+.gw-ann-buttons .gw-btn, .gw-ann-actions .gw-btn { padding: 0 7px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gw-ann-plot { position: relative; min-width: 0; overflow: hidden; cursor: crosshair; touch-action: none; }
+.gw-ann {
+  position: absolute; height: 17px; display: flex; align-items: center; border-radius: 3px; font-size: 11px; line-height: 17px;
+  background: var(--gw-ann-bg); color: var(--gw-ann-fg); cursor: grab; user-select: none; touch-action: none; white-space: nowrap;
+}
+.gw-ann-interval { padding: 0 7px; }
+.gw-ann-point { background: transparent; color: var(--gw-ink); }
+.gw-ann-pin { width: 9px; height: 9px; margin-left: -4px; transform: rotate(45deg); background: var(--gw-ann-bg); border-radius: 2px; flex: none; }
+.gw-ann-point .gw-ann-text { padding-left: 6px; }
+.gw-ann.is-selected { outline: 2px solid var(--gw-ann-sel); outline-offset: 1px; z-index: 2; }
+.gw-ann.is-selected.gw-ann-point .gw-ann-pin { outline: 2px solid var(--gw-ann-sel); outline-offset: 1px; }
+.gw-ann.is-selected.gw-ann-point { outline: none; }
+.gw-ann.is-dragging { cursor: grabbing; }
+.gw-ann-text { overflow: hidden; text-overflow: ellipsis; pointer-events: none; min-width: 0; flex: 0 1 auto; }
+.gw-ann-text.is-empty { font-style: italic; opacity: 0.8; }
+.gw-ann-grip { position: absolute; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }
+.gw-ann-grip-l { left: 0; }
+.gw-ann-grip-r { right: 0; }
+.gw-ann-rubber { position: absolute; top: 2px; bottom: 2px; background: var(--gw-select); border: 1px dashed var(--gw-select-edge); pointer-events: none; }
+
+.gw-pop {
+  position: fixed; z-index: 80; width: 330px; max-width: calc(100vw - 16px); padding: 10px 12px 12px; border-radius: 8px;
+  background: var(--gw-surface); color: var(--gw-ink); border: 1px solid var(--gw-axis); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3);
+}
+.gw-pop[hidden] { display: none; }
+.gw-pop h3 { margin: 0 0 4px; font-size: 13px; }
+.gw-pop-time { color: var(--gw-ink2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.gw-pop label { display: block; margin-top: 8px; font-weight: 600; }
+.gw-pop input[type="text"], .gw-pop textarea {
+  display: block; width: 100%; margin-top: 3px; padding: 4px 6px; border: 1px solid var(--gw-axis); border-radius: 4px; background: var(--gw-surface-alt); color: var(--gw-ink);
+}
+.gw-pop textarea { resize: vertical; min-height: 54px; }
+.gw-pop-presets { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.gw-pop-presets .gw-btn { height: 24px; }
+.gw-pop-error { color: var(--gw-danger); margin-top: 6px; min-height: 0; }
+.gw-pop-buttons { display: flex; gap: 6px; margin-top: 10px; }
+.gw-pop-buttons .gw-btn { height: 28px; line-height: 26px; padding: 0 12px; font-size: 12px; }
+.gw-pop-buttons .gw-primary { background: var(--gw-ink); color: var(--gw-surface); border-color: var(--gw-ink); }
+.gw-pop-buttons .gw-danger { margin-left: auto; color: var(--gw-danger); }
+.gw-pop-grid { display: grid; grid-template-columns: 1.5em 1fr; gap: 4px 6px; align-items: center; margin-top: 8px; }
+.gw-pop-grid label { margin: 0; font-weight: 600; text-align: right; }
+.gw-pop-grid input { margin: 0; }
+
+/* ---------- Windows high contrast ("forced colors"): shapes instead of colours ---------- */
+@media (forced-colors: active) {
+  .gw-ylock { border-radius: 9px; }
+  .gw-ylock[aria-pressed="true"] { border: 3px solid Highlight; text-decoration: underline; }
+  .gw-btn { border: 1px solid ButtonText; }
+  .gw-ann { border: 1px solid ButtonText; }
+  .gw-ann-point { border-style: dotted; }
+  .gw-ann-pin { forced-color-adjust: none; background: Highlight; border: 1px solid ButtonText; }
+  .gw-ann.is-selected { outline: 3px solid Highlight; }
+  .gw-ann.is-selected.gw-ann-point .gw-ann-pin { outline: 3px solid Highlight; }
+  .gw-lanes-line { forced-color-adjust: none; }
+  .gw-lanes-playhead { background: Highlight; }
+  .gw-lanes-guide { background: CanvasText; }
+  .gw-lanes-sel { background: transparent; }
+  .gw-swatch { forced-color-adjust: none; border: 1px solid ButtonText; }
+  .gw-ann-rubber { border: 2px dashed Highlight; }
+  .gw-ann-status[data-state="error"], .gw-ann-status[data-state="stale"] { text-decoration: underline; }
+  .gw-pop, .gw-tip { border: 2px solid ButtonText; }
+}

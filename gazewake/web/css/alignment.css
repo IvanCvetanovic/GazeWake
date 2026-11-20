@@ -1,0 +1,53 @@
+/* The Alignment tab of the analysis drawer (js/alignment.js). Colours come from the variables of app.css (light, dark, forced colours). */
+
+.al { display: flex; flex-direction: column; gap: 10px; }
+.al-intro p { margin: 0 0 6px; color: var(--fg); }
+.al-intro p:last-child { margin-bottom: 0; color: var(--muted); }
+
+/* sticky: the state ("Saving ...", "Saved", "Not saved") stays in view at the top of the tab while a row far down the list is used */
+.al-statusbox {
+  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 28px;
+  margin: 0 -12px; padding: 4px 12px; background: var(--bg); border-bottom: 1px solid var(--panel-2);
+}
+.al-status { margin: 0; flex: 1 1 auto; font-weight: 600; }
+.al-status[data-state="saved"] { color: var(--fg); }
+.al-status[data-state="saving"], .al-status[data-state="loading"], .al-status[data-state="idle"] { color: var(--muted); font-weight: 400; }
+.al-status[data-state="error"], .al-status[data-state="conflict"], .al-status[data-state="stale"] { color: var(--error); }
+.al-retry { min-height: 28px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel-2); cursor: pointer; }
+
+.al-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.al-none { color: var(--muted); }
+.al-row { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.al-row[data-shifted="true"] { border-left: 4px solid var(--accent); }
+.al-row[data-unsaved="true"] { border-left: 4px dashed var(--warn); }                    /* asked for, but the server has not confirmed it: not kept yet */
+.al-row[data-unsaved="true"] .al-current { color: var(--warn); }
+
+.al-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.al-label { margin: 0; font-size: 14px; }
+.al-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.al-note { margin: 2px 0 4px; color: var(--muted); font-size: 12px; }
+.al-current { margin: 0 0 6px; font-weight: 600; }
+
+.al-nudges { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.al-nudge, .al-set, .al-reset {
+  min-width: 56px; min-height: 30px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--bg); color: var(--fg); cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.al-nudge:hover, .al-set:hover, .al-reset:hover, .al-retry:hover { background: var(--panel-2); }
+.al-nudge:active, .al-set:active, .al-reset:active { background: var(--panel-2); border-color: var(--accent); }
+
+.al-form { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.al-field-label { font-size: 12px; color: var(--muted); }
+.al-input { width: 96px; min-height: 30px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; }
+.al-input[aria-invalid="true"] { border-color: var(--error); border-width: 2px; }
+.al-hint { flex-basis: 100%; color: var(--muted); font-size: 11px; }
+.al-error { margin: 4px 0 0; color: var(--error); font-weight: 600; }
+.al-error[hidden] { display: none; }
+
+@media (forced-colors: active) {
+  .al-row { border: 1px solid CanvasText; }
+  .al-row[data-shifted="true"] { border-left: 4px solid Highlight; }
+  .al-row[data-unsaved="true"] { border-left: 4px dashed Highlight; }
+  .al-input[aria-invalid="true"] { border: 2px solid Mark; }
+  .al-nudge, .al-set, .al-reset, .al-retry { border: 1px solid ButtonText; }
+}

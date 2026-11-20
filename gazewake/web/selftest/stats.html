@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GazeWake Statistics tab self-test</title>
+<!-- Runs against the test server of tools/selftest_stats.py (the REAL server over made-up recordings). The page of the viewer (index.html) is fetched and built here, then the
+     checks of statistics_cases.js run (the tab against a fake server inside the page, so that every answer, delay and failure is under the check's control); the result is posted to
+     api/selftest. ?only=<part of a name> runs some checks, ?scene=<name> only opens the tab in a state to look at (screenshots, real key presses and mouse clicks).
+     The checks against the REAL routes are not on this page: tools/selftest_stats.py drives the real viewer page for those. No inline script or style: the page's policy forbids them. -->
+<link rel="stylesheet" href="../css/app.css">
+<link rel="stylesheet" href="../css/tracks.css">
+<link rel="stylesheet" href="../css/map.css">
+<link rel="stylesheet" href="../css/analysis.css">
+</head>
+<body>
+<pre id="log">starting ...</pre>
+<script type="module" src="stats.js"></script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+* text=auto eol=lf
+# shell hooks must keep Unix line ends or sh cannot run them; batch files must keep Windows line ends or cmd.exe misreads them
+.githooks/* text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf

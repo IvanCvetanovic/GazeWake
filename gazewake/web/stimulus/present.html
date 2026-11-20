@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GazeWake presenter</title>
+<link rel="icon" href="data:,">
+<!-- The presenter page: opened from the viewer's Stimulus tab in its own window (ideally on the screen the person looks at). It shows a study and writes a log of
+     what its screen callbacks did. It talks to GazeWake only through the local routes api/stimulus/... (js/api.js). Your pictures and videos stay in this browser:
+     they are chosen with the file dialog, shown from the file itself and never sent anywhere. No inline script or style: the content security policy forbids both. -->
+<link rel="stylesheet" href="../css/stimulus_present.css">
+</head>
+<body data-state="setup">
+<main id="setup" class="pr-root">
+  <h1 class="pr-h1">GazeWake presenter</h1>
+  <p class="pr-lead">This window shows your texts, colours, pictures and videos one after the other, and writes a log of what the page's screen callbacks did: callbacks logged, gaps flagged.
+    It does not measure when light left the screen, and the log says nothing about what a person saw.</p>
+  <p id="pr-status" class="pr-status" role="status" aria-live="polite"></p>
+
+  <section class="pr-section" aria-labelledby="pr-h-study">
+    <h2 id="pr-h-study" class="pr-h2">1. Your study</h2>
+    <div class="pr-fields">
+      <label class="pr-field">Title of the study <input id="pr-title" class="pr-input pr-wide" type="text" maxlength="80" autocomplete="off"></label>
+      <label class="pr-field">Label of this run (a participant code, not a name) <input id="pr-label" class="pr-input pr-wide" type="text" maxlength="60" autocomplete="off"></label>
+      <label class="pr-field">Order
+        <select id="pr-order" class="pr-input">
+          <option value="fixed">As written</option>
+          <option value="shuffle">Shuffled (same seed, same order)</option>
+          <option value="blocks">Shuffled inside each group</option>
+        </select></label>
+      <label class="pr-field">Seed <input id="pr-seed" class="pr-input pr-num" type="number" min="0" max="4294967295" step="1"></label>
+      <label class="pr-field">Blank time between items (ms) <input id="pr-blank" class="pr-input pr-num" type="number" min="0" max="60000" step="1"></label>
+      <label class="pr-field">Cross before each item (ms, 0 for none) <input id="pr-fixation" class="pr-input pr-num" type="number" min="0" max="5000" step="1"></label>
+      <label class="pr-field pr-check"><input id="pr-flash" type="checkbox"> White flash at the start and at the end</label>
+    </div>
+    <p class="pr-hint">The flash lasts four screen refreshes (about 70 ms at 60 Hz) and comes once at the start and once at the end, so that it can be found in a scene video later.
+      Tell the people taking part before they sit down, and do not use it with anyone who has told you that flashing light is a problem for them.</p>
+
+    <h3 class="pr-h3">Items</h3>
+    <div class="pr-tablewrap" tabindex="0" role="region" aria-label="The items of the study">
+      <table class="pr-table">
+        <thead><tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">What is shown</th><th scope="col">How long</th><th scope="col">Group</th><th scope="col">Blank after (ms)</th><th scope="col">Row</th></tr></thead>
+        <tbody id="pr-items"></tbody>
+      </table>
+    </div>
+    <div class="pr-actions">
+      <button id="pr-add-text" class="pr-btn" type="button">Add a text</button>
+      <button id="pr-add-colour" class="pr-btn" type="button">Add a colour</button>
+      <button id="pr-add-image" class="pr-btn" type="button">Add a picture</button>
+      <button id="pr-add-video" class="pr-btn" type="button">Add a video</button>
+    </div>
+
+    <h3 class="pr-h3">Picture and video files</h3>
+    <p class="pr-hint">Choose the files your items use. They are read from your disk by this browser window only. The study keeps just their names.</p>
+    <div class="pr-actions">
+      <label class="pr-btn pr-filebtn">Choose the files <input id="pr-files" class="pr-hiddeninput" type="file" multiple accept="image/*,video/*"></label>
+    </div>
+    <ul id="pr-filelist" class="pr-list" aria-label="Chosen files"></ul>
+
+    <h3 class="pr-h3">Study file</h3>
+    <div class="pr-actions">
+      <label class="pr-btn pr-filebtn">Open a study file <input id="pr-load" class="pr-hiddeninput" type="file" accept=".json,application/json"></label>
+      <button id="pr-save" class="pr-btn" type="button">Save the study as a file</button>
+    </div>
+    <details class="pr-details">
+      <summary>Paste a study instead</summary>
+      <textarea id="pr-paste" class="pr-input pr-textarea" rows="6" spellcheck="false" aria-label="A study written as text"></textarea>
+      <div class="pr-actions"><button id="pr-usepaste" class="pr-btn" type="button">Use the pasted study</button></div>
+    </details>
+  </section>
+
+  <section class="pr-section" aria-labelledby="pr-h-run">
+    <h2 id="pr-h-run" class="pr-h2">2. Run it</h2>
+    <p id="pr-problems" class="pr-problems" role="alert"></p>
+    <p id="pr-ready" class="pr-ready"></p>
+    <div class="pr-actions">
+      <button id="pr-start" class="pr-btn pr-primary" type="button">Start the run</button>
+      <button id="pr-check" class="pr-btn" type="button">Timing check ...</button>
+    </div>
+    <div id="pr-confirm" class="pr-box" hidden role="group" aria-labelledby="pr-confirm-text">
+      <p id="pr-confirm-text" class="pr-p"></p>
+      <div class="pr-actions">
+        <button id="pr-confirm-yes" class="pr-btn pr-primary" type="button">Go on</button>
+        <button id="pr-confirm-no" class="pr-btn" type="button">Cancel</button>
+      </div>
+    </div>
+    <p class="pr-hint">The window goes full screen when you start. Space or Enter goes on when an item waits for a key. Escape stops the run (in full screen the first press of Escape may only leave full screen).</p>
+  </section>
+
+  <section id="pr-tc" class="pr-section" aria-labelledby="pr-h-tc" hidden>
+    <h2 id="pr-h-tc" class="pr-h2">Timing check</h2>
+    <p class="pr-p pr-warning">Warning about flashing light. The timing check changes the colour of the whole window about twice a second, for 600 screen refreshes (about 10 seconds on a 60 Hz screen, about 4 seconds on a 144 Hz screen), between two greys that are close together.
+      That is much gentler than a black and white flash, but any change of light can matter to someone with photosensitive epilepsy. Do not run it while a person is looking at this screen unless they know and agree.</p>
+    <label class="pr-field pr-check"><input id="pr-tc-ok" type="checkbox"> I have read this and I want to run the timing check now</label>
+    <div class="pr-actions">
+      <button id="pr-tc-go" class="pr-btn pr-primary" type="button" disabled>Run the timing check</button>
+      <button id="pr-tc-cancel" class="pr-btn" type="button">Close</button>
+    </div>
+    <p id="pr-tc-result" class="pr-p" role="status" aria-live="polite"></p>
+  </section>
+
+  <section id="pr-result" class="pr-section" aria-labelledby="pr-h-result" hidden>
+    <h2 id="pr-h-result" class="pr-h2">The last run</h2>
+    <p id="pr-result-text" class="pr-p"></p>
+    <ul id="pr-result-flags" class="pr-list" aria-label="Items with a flag"></ul>
+    <p id="pr-saved" class="pr-p" role="status" aria-live="polite"></p>
+    <div class="pr-actions">
+      <button id="pr-copy" class="pr-btn" type="button">Save a copy of the log</button>
+      <button id="pr-retry" class="pr-btn" type="button" hidden>Try saving in GazeWake again</button>
+      <a id="pr-csv" class="pr-btn pr-link" href="#" hidden rel="noopener">Download log.csv</a>
+      <a id="pr-signal" class="pr-btn pr-link" href="#" hidden rel="noopener">Download signal.csv</a>
+    </div>
+    <p class="pr-hint">The log lists when each item's screen callback ran, with the clock readings of this PC, and which callbacks came late. It does not say when light left the screen.</p>
+  </section>
+</main>
+
+<div id="stage" class="pr-stage" hidden></div>
+<script type="module" src="present.js"></script>
+</body>
+</html>

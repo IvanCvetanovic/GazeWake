@@ -1,0 +1,50 @@
+# UNTESTED: this workflow has never run. It was written in a session without network access, so it could not be run: the runner, the
+# action versions and the time the tests need on a hosted machine are all unchecked. If it fails for a reason that has nothing to do with the
+# change that was pushed, fix the workflow, and do not read a green run as proof of more than it ran: the tests without a browser, on made-up data.
+#
+# What it runs (Windows only, like the program): tools/run_tests.py (every test file that needs no browser, each in its own process) and the
+# standard-library-only guard on its own first, so that a stray import is reported quickly. The browser suite (tools/run_tests.py --browser,
+# which needs Microsoft Edge and a made-up clip) stays on a developer's PC. tests/test_face_engine.py alone takes about five minutes on a
+# developer's PC, hence the generous time limits.
+#
+# Only the two official actions are used, pinned by major version. The majors were written down from memory (no network), so check that
+# they exist and are current when the workflow is first run.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.x"]            # 3.11 is the oldest supported Python; 3.x is the newest one the runner offers
+    steps:
+      # git must not rewrite line ends: the vendored files are hashed (THIRD_PARTY.md) and a test compares files byte for byte
+      - name: Keep line ends as stored in git
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          check-latest: true
+
+      - name: Python version
+        run: python -VV
+
+      - name: Standard-library-only guard
+        run: python -I -B -X utf8 tests/test_stdlib_guard.py
+        timeout-minutes: 15
+
+      - name: Tests without a browser
+        run: python -I -B -X utf8 tools/run_tests.py --timeout 1800

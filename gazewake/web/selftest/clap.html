@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GazeWake Clap self-test</title>
+<!-- The page of tools/selftest_clap.py (developer checks of the Clap tab; served only by a server started in self-test mode). One suite per page load:
+     ?suite=cases | app | scene (see clap.js). The page of the viewer (index.html) is fetched and built here, so that the real parts run in the real page skeleton.
+     No inline script or style: the page's content security policy forbids them. -->
+<link rel="stylesheet" href="../css/app.css">
+<link rel="stylesheet" href="../css/tracks.css">
+<link rel="stylesheet" href="../css/map.css">
+<link rel="stylesheet" href="../css/analysis.css">
+</head>
+<body>
+<pre id="log">starting ...</pre>
+<script type="module" src="clap.js"></script>
+</body>
+</html>

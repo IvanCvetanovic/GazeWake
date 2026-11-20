@@ -1,0 +1,127 @@
+/* The "Areas" tab of the analysis drawer (js/aoi.js). Colours come from the variables of app.css (light, dark); the table, the stretch list and the heat map reuse
+   the classes of metrics.css (mt-*, sg-*, gz-*), which segments.js links before this file. The drawer is about 393 px wide in a small laptop window, so everything
+   wraps: nothing in this tab needs a wider column except the table of many areas, which scrolls inside its own box. */
+
+.ao-root { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ao-root [hidden] { display: none; }
+/* a sentence that holds the name of an area (60 characters, no spaces if the person wishes) must wrap inside the drawer instead of widening it; the table keeps its own rules */
+.ao-root :is(p, li, dd, figcaption, .ao-save-text, .ao-loadtext) { overflow-wrap: anywhere; }
+
+.ao-lead, .ao-unavailable { margin: 0; }
+.ao-caveat { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); color: var(--warn); font-size: 13px; }
+.ao-note { margin: 0; color: var(--warn); font-size: 13px; }
+.ao-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
+/* ---------------------------------------------------------------- the editor */
+.ao-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.ao-button { white-space: normal; max-width: 100%; text-align: center; }
+.ao-button:disabled { color: var(--muted); border-style: dashed; cursor: default; }
+.ao-danger { color: var(--error); border-color: var(--error); align-self: flex-start; }
+.ao-danger:disabled { color: var(--muted); border-color: var(--border); }
+
+.ao-loadbox, .ao-save, .ao-conflict { display: flex; gap: 8px 10px; align-items: center; flex-wrap: wrap; }
+.ao-save-text { color: var(--muted); font-size: 13px; }
+.ao-save[data-state="error"] .ao-save-text, .ao-loadbox.is-error .ao-loadtext { color: var(--error); }
+.ao-save[data-state="conflict"] .ao-save-text { color: var(--warn); }
+.ao-conflict { flex-direction: column; align-items: stretch; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 4px; }
+.ao-conflict-text { margin: 0; color: var(--warn); }
+
+/* what the server says about the saved areas (a damaged file that was set aside; areas drawn on a picture of another size) */
+.ao-modelnotes { padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); }
+.ao-modelnote { margin: 0 0 4px; color: var(--warn); font-size: 13px; }
+.ao-modelnote:last-child { margin-bottom: 0; }
+
+.ao-hint { margin: 0; font-size: 13px; color: var(--muted); }
+.ao-feedback { margin: 0; font-size: 13px; }
+.ao-namerow { flex-wrap: nowrap; }
+.ao-feedback.is-warn { color: var(--warn); }
+.ao-empty { margin: 0; color: var(--muted); }
+
+/* a small colored square: the very colors of the outlines on the video (aoi_geometry.js PALETTE; the script sets --sw-light and --sw-dark) */
+.ao-swatch {
+  --sw-light: #d97706; --sw-dark: #fbbf24;
+  display: inline-block; flex: none; width: 14px; height: 14px; margin-right: 6px; border-radius: 3px; vertical-align: -2px;
+  background: var(--sw-light); border: 1px solid var(--fg); box-shadow: 0 0 0 1px var(--bg);
+  forced-color-adjust: none;                                              /* the color IS the information; the name stands beside it */
+}
+@media (prefers-color-scheme: dark) {
+  .ao-swatch { background: var(--sw-dark); }
+}
+.ao-swatchbox { display: inline-flex; align-items: center; }
+
+/* the list of areas (one tab stop; the arrow keys choose) */
+.ao-list {
+  margin: 0; padding: 0; list-style: none; max-height: 140px; overflow: auto;
+  border: 1px solid var(--border); border-radius: 4px; background: var(--bg);
+}
+.ao-item { display: flex; align-items: flex-start; gap: 0; padding: 5px 8px; cursor: pointer; border-bottom: 1px solid var(--panel-2); min-width: 0; }
+.ao-item:last-child { border-bottom: none; }
+.ao-item:hover { background: var(--panel-2); }
+.ao-item .ao-swatch { margin-top: 3px; }
+.ao-item-text { display: flex; flex-direction: column; min-width: 0; }
+.ao-item-name { overflow-wrap: anywhere; }
+.ao-item-detail { font-size: 12px; color: var(--muted); }
+.ao-item[aria-selected="true"] { background: var(--accent); color: var(--accent-fg); }
+.ao-item[aria-selected="true"] .ao-item-detail { color: inherit; }
+.ao-list:focus-visible { outline-offset: 1px; }
+
+/* the chosen area */
+.ao-selected { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); min-width: 0; }
+.ao-field { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.ao-label { min-width: 3.5em; font-size: 12px; font-weight: 600; color: var(--muted); }
+.ao-input, .ao-select {
+  flex: 1 1 10em; min-width: 0; padding: 4px 6px; font: inherit; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 4px;
+}
+.ao-select { flex: 0 1 14em; }
+.ao-input:disabled, .ao-select:disabled { color: var(--muted); }
+.ao-help, .ao-stretch { margin: 0; }
+
+.ao-details { border-top: 1px solid var(--panel-2); padding-top: 4px; }
+.ao-details summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.ao-helpbody p { margin: 6px 0 0; }
+.ao-defs { margin: 6px 0 0; font-size: 12.5px; }
+.ao-defs dt { margin-top: 8px; }
+.ao-defs dd { margin: 0; color: var(--muted); }
+.ao-defs code { font: 12px var(--mono); }
+
+/* ---------------------------------------------------------------- the numbers */
+.ao-numbers .mt-window { margin: 0; }
+.ao-result { min-width: 0; }
+.ao-table { font-size: 12.5px; }
+.ao-table th { vertical-align: top; }
+.ao-areahead { font-weight: 600; text-align: left; }
+.ao-areaname { display: flex; align-items: flex-start; }
+.ao-areatext { min-width: 0; overflow-wrap: anywhere; }
+.ao-flag { display: block; font-weight: 400; font-size: 11.5px; font-style: italic; color: var(--warn); }
+.ao-corner { font-size: 12px; font-weight: 600; border-bottom: 1px solid var(--border); }
+.ao-columns .ao-areahead { min-width: 5.5em; border-bottom: 1px solid var(--border); }
+.ao-columns .ao-measure { min-width: 9em; white-space: normal; font-weight: 500; }
+.ao-columns td { text-align: right; white-space: nowrap; }
+/* more than three areas: one row per area, the measures as columns; the table scrolls sideways inside its box and the area names stay in view */
+.ao-rows .ao-colhead { min-width: 6.5em; white-space: normal; vertical-align: bottom; font-size: 12px; font-weight: 600; border-bottom: 1px solid var(--border); }
+.ao-rows .ao-areahead, .ao-rows .ao-corner { position: sticky; left: 0; z-index: 1; min-width: 8em; max-width: 11em; background: var(--bg); border-right: 1px solid var(--panel-2); }
+.ao-rows .ao-corner { z-index: 2; }
+.ao-how .mt-how { margin: 0 0 6px; }
+.ao-blink { margin: 0; }
+.ao-gazeline { margin: 0; }
+.ao-stale { margin: 0; color: var(--warn); }
+
+/* ---------------------------------------------------------------- the heat map */
+.ao-heat .gz-lead { margin: 0; }
+.ao-figure[hidden] { display: none; }
+
+@media (forced-colors: active) {
+  .ao-caveat { border-left-color: CanvasText; color: CanvasText; }
+  .ao-modelnotes { border-left-color: CanvasText; }
+  .ao-modelnote { color: CanvasText; }
+  .ao-note, .ao-hint, .ao-feedback.is-warn, .ao-flag, .ao-stale, .ao-conflict-text { color: CanvasText; }
+  .ao-conflict, .ao-selected, .ao-list { border-color: CanvasText; }
+  .ao-item[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .ao-item[aria-selected="true"] .ao-swatch { border-color: HighlightText; }
+  .ao-button:disabled { border-color: GrayText; color: GrayText; }
+  .ao-danger { border-color: ButtonText; color: ButtonText; }
+  .ao-swatch { border-color: CanvasText; box-shadow: none; }
+  .ao-input, .ao-select { border-color: ButtonText; }
+  .ao-rows .ao-areahead, .ao-rows .ao-corner { background: Canvas; }
+}

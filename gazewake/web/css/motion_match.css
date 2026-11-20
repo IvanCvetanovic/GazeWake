@@ -1,0 +1,40 @@
+/* The clap search, part 2: the movement match in the Clap tab (js/clap_sync.js) and the suggestion row of the Alignment tab (js/alignment.js). Colours come from the variables of
+   app.css (light, dark, forced colours). Both pieces wrap: the drawer is about 393 px wide in a small laptop window. The sheet is linked only when one of the pieces is shown. */
+
+/* ---- the Alignment tab: the row that holds a suggestion ("Use this" / "Dismiss") */
+.al-suggest { margin: 4px 0 8px; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 4px; background: var(--panel-2); min-width: 0; }
+.al-suggest p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.al-suggest-text { font-weight: 600; }
+.al-suggest-detail { color: var(--muted); font-size: 12px; }
+.al-suggest-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.al-suggest-use, .al-suggest-dismiss {
+  min-width: 72px; min-height: 30px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); cursor: pointer;
+}
+.al-suggest-use { border-color: var(--accent); font-weight: 600; }
+.al-suggest-use:hover, .al-suggest-dismiss:hover { background: var(--panel-2); }
+.al-suggest :is(button):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ---- the Clap tab: the block under the list of sounds */
+.cs-motion { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--border); }
+.cs-motion[hidden] { display: none; }
+.cs-motion > p { margin: 0; overflow-wrap: anywhere; }
+.cs-motion-lead, .cs-motion-built { color: var(--muted); font-size: 13px; }
+.cs-motion-go, .cs-motion-show {
+  min-height: 30px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel-2); color: var(--fg); cursor: pointer;
+  white-space: normal; max-width: 100%; text-align: center;
+}
+.cs-motion-go { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.cs-motion-go:disabled, .cs-motion-go[aria-disabled="true"] { background: var(--panel); color: var(--muted); border-style: dashed; border-color: var(--border); cursor: default; }
+.cs-motion-go:hover:not(:disabled):not([aria-disabled="true"]), .cs-motion-show:hover { filter: brightness(0.95); }
+.cs-motion-result { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cs-motion-result > p { margin: 0; overflow-wrap: anywhere; }
+.cs-motion-answer { padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
+.cs-motion-answer[data-state="refused"] { border-color: var(--error); color: var(--error); }
+.cs-motion :is(button, select):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+@media (forced-colors: active) {
+  .al-suggest { border: 1px solid Highlight; }
+  .al-suggest-use, .al-suggest-dismiss, .cs-motion-go, .cs-motion-show { border: 1px solid ButtonText; }
+  .cs-motion { border-top-color: CanvasText; }
+  .cs-motion-answer[data-state="refused"] { border-color: Mark; color: CanvasText; }
+}

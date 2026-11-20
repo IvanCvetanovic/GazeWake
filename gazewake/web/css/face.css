@@ -1,0 +1,125 @@
+/* The "Face" tab of the analysis drawer (js/face.js). Colours come from the variables of app.css (light, dark, forced colours); there is no chart and no picture in this tab, so there are no
+   colours of its own. The drawer is about 393 px wide in a small laptop window, so everything wraps and nothing is wider than its box. Nothing here hides a state in colour alone: the state is a
+   sentence, and a button that is off is dashed. The eight points that belong with the numbers are a plain list: nothing in this file can fold, hide or shrink them. */
+
+.fc-root {
+  display: flex; flex-direction: column; gap: 18px; min-width: 0;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .fc-root { color-scheme: dark; }
+}
+:root[data-theme="dark"] .fc-root { color-scheme: dark; }
+
+.fc-root [hidden] { display: none; }
+.fc-root :is(p, li, label, legend, h3, h4, h5, dt, dd, blockquote, span) { overflow-wrap: anywhere; }
+.fc-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+.fc-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.fc-section + .fc-section { padding-top: 14px; border-top: 2px solid var(--border); }
+.fc-title { margin: 0; font-size: 15px; }
+.fc-subtitle { margin: 0; font-size: 14px; }
+.fc-trackname { margin: 0; font-size: 13.5px; }
+.fc-lead, .fc-unavailable, .fc-p { margin: 0; }
+.fc-hint { margin: 0; color: var(--muted); font-size: 12.5px; }
+.fc-must { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); font-size: 13px; font-weight: 600; }
+.fc-caveat { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); font-size: 13px; }
+.fc-problem { margin: 0; padding: 6px 8px; border: 2px solid var(--warn); border-radius: 4px; font-size: 13px; }
+.fc-warnline { color: var(--fg); font-weight: 600; }
+.fc-notes { margin: 0; padding-left: 18px; font-size: 13px; }
+.fc-servernotes { display: flex; flex-direction: column; gap: 4px; }
+.fc-root :is(.fc-title, .fc-subtitle):focus { outline: none; }
+.fc-root :is(.fc-title, .fc-subtitle):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* the state line and the banner stay at the top of the tab: the banner is never out of sight */
+.fc-statusbox {
+  position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 4px; padding: 4px 0;
+  background: var(--bg); border-bottom: 1px solid var(--panel-2);
+}
+.fc-statusrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 24px; }
+.fc-status { margin: 0; flex: 1 1 auto; font-weight: 600; }
+.fc-status[data-state="ready"] { color: var(--fg); }
+.fc-status[data-state="loading"] { color: var(--muted); font-weight: 400; }
+.fc-status[data-state="error"] { color: var(--error); }
+.fc-banner { margin: 0; padding: 4px 8px; border: 2px solid var(--warn); border-radius: 4px; font-size: 12.5px; line-height: 1.3; background: var(--panel); }
+.fc-root :is(input, button, label, a, .fc-title, .fc-subtitle) { scroll-margin-top: 96px; }
+
+/* ---------------------------------------------------------------- buttons and fields */
+.fc-btn {
+  min-height: 30px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); cursor: pointer; font: inherit;
+}
+.fc-btn:hover:not(:disabled) { background: var(--panel-2); }
+.fc-btn:active:not(:disabled) { border-color: var(--accent); }
+.fc-btn:disabled, .fc-btn[aria-disabled="true"] { color: var(--muted); cursor: default; border-style: dashed; }
+.fc-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.fc-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.92); }
+.fc-primary:disabled { background: var(--panel); color: var(--muted); border-style: dashed; border-color: var(--border); }
+.fc-danger { border: 2px solid var(--error); font-weight: 600; }
+.fc-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.fc-section > .fc-btn, .fc-empty > .fc-btn, .fc-confirmed > .fc-btn, .fc-form > .fc-btn, .fc-introbox > .fc-btn, .fc-stale > .fc-btn { align-self: flex-start; }
+.fc-input {
+  min-height: 30px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; min-width: 0; max-width: 100%; width: 100%;
+}
+.fc-input:disabled { color: var(--muted); border-style: dashed; }
+.fc-input[aria-invalid="true"] { border-color: var(--error); border-width: 2px; }
+.fc-root :is(button, input, summary, a):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.fc-label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.fc-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fc-form, .fc-formbox, .fc-introbox { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.fc-choice { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; min-height: 28px; padding: 3px 0; box-sizing: border-box; }
+.fc-choice input { margin: 3px 0 0; flex: none; }
+.fc-choice input:disabled + span { color: var(--muted); }
+.fc-engine { padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
+
+/* ---------------------------------------------------------------- the state, the file and the confirmation */
+.fc-state { margin: 0; font-weight: 600; padding: 6px 8px; border-left: 3px solid var(--border); background: var(--panel); }
+.fc-state[data-state="failed"], .fc-state[data-state="cancelled"], .fc-state[data-state="unreadable"], .fc-state[data-state="several_files"], .fc-state[data-state="refused"] { border-left-color: var(--warn); }
+.fc-empty { padding: 10px; border: 1px dashed var(--border); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 8px; }
+.fc-files { display: flex; flex-direction: column; gap: 4px; }
+.fc-fileslist { margin: 0; padding-left: 22px; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+.fc-fileitem { display: list-item; }
+.fc-fileline, .fc-filewhy { display: block; }
+.fc-fileitem[data-usable="no"] .fc-filewhy { color: var(--fg); font-weight: 600; }
+.fc-fileitem[data-usable="yes"] .fc-filewhy { color: var(--muted); }
+.fc-programs { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fc-programlist { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.fc-facts { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; font-size: 13px; }
+.fc-facts dt { color: var(--muted); }
+.fc-facts dd { margin: 0; }
+.fc-quote {
+  margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 4px; background: var(--panel);
+  white-space: pre-wrap; font-size: 13.5px; line-height: 1.4;
+}
+.fc-quote[data-empty="yes"] { border-left-color: var(--warn); color: var(--muted); }
+.fc-confirmed { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 2px solid var(--accent); border-radius: 6px; }
+
+/* ---------------------------------------------------------------- the eight points: always open, always whole */
+.fc-cav { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 2px solid var(--warn); border-radius: 6px; background: var(--panel); }
+.fc-cavlist { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+
+/* ---------------------------------------------------------------- the reading, the result and the lines */
+.fc-progressbox { display: flex; flex-direction: column; gap: 4px; }
+.fc-progress { width: 100%; height: 14px; }
+.fc-progressline { font-weight: 600; }
+.fc-message:empty { margin-top: -10px; }                         /* (an empty live region stays in the page, so that a later text is spoken; it takes no room: the gap of the column is taken back) */
+.fc-tracks { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.fc-track { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.fc-lines { display: flex; flex-direction: column; gap: 8px; }
+.fc-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 2px solid var(--error); border-radius: 6px; }
+.fc-stale { padding-top: 0; }
+
+@media (forced-colors: active) {
+  .fc-caveat, .fc-must { border-left-color: CanvasText; }
+  .fc-section + .fc-section { border-top-color: CanvasText; }
+  .fc-empty, .fc-track, .fc-quote, .fc-confirmed, .fc-engine { border-color: CanvasText; }
+  .fc-quote { border-left-color: CanvasText; }
+  .fc-state { border-left-color: CanvasText; }
+  .fc-banner, .fc-problem, .fc-cav, .fc-ask { border: 2px solid Mark; }
+  .fc-btn, .fc-input { border-color: ButtonText; }
+  .fc-primary { background: ButtonFace; color: ButtonText; border: 2px solid ButtonText; }
+  .fc-danger { border-color: ButtonText; }
+  .fc-primary:disabled, .fc-btn:disabled, .fc-btn[aria-disabled="true"], .fc-input:disabled { color: GrayText; border-color: GrayText; }
+  .fc-status[data-state="error"] { color: CanvasText; border: 1px solid Mark; padding: 2px 4px; }
+  .fc-input[aria-invalid="true"] { border-color: Mark; }
+  .fc-progress { forced-color-adjust: auto; }
+}

@@ -1,0 +1,208 @@
+/* Map panel (js/map.js). Loads Leaflet's own stylesheet first; everything else below is ours.
+   Theme: the panel follows the page. Light is the default; dark applies for the operating-system setting (prefers-color-scheme) unless the page is
+   stamped data-theme="light", and always for data-theme="dark" on <html>. Colour values follow the project's chart palette (neutral surface, ink, muted). */
+@import url("../vendor/leaflet/leaflet.css");
+
+.gw-map {
+  --gwmap-theme: light;
+  --gwmap-surface: #fcfcfb;
+  --gwmap-panel: rgba(252, 252, 251, 0.95);
+  --gwmap-bg: #eceae3;            /* the plain background when no map tiles are shown */
+  --gwmap-ink: #0b0b0b;
+  --gwmap-ink2: #52514e;
+  --gwmap-muted: #898781;
+  --gwmap-line: #c3c2b7;
+  --gwmap-focus: #2a78d6;
+  --gwmap-notebg: #fff3d6;
+  --gwmap-warn: #8a5a00;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 0;                   /* the panel decides the height: the bands (toolbar, footer) always stay whole, the map takes what is left */
+  color: var(--gwmap-ink);
+  background: var(--gwmap-surface);
+  font: 13px/1.35 "Segoe UI", system-ui, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .gw-map {
+    --gwmap-theme: dark;
+    --gwmap-surface: #1a1a19;
+    --gwmap-panel: rgba(26, 26, 25, 0.95);
+    --gwmap-bg: #262624;
+    --gwmap-ink: #f0efec;
+    --gwmap-ink2: #c3c2b7;
+    --gwmap-muted: #898781;
+    --gwmap-line: #3d3d3a;
+    --gwmap-focus: #6da7ec;
+    --gwmap-notebg: #3b3118;
+    --gwmap-warn: #f2c14e;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] .gw-map {
+  --gwmap-theme: dark;
+  --gwmap-surface: #1a1a19;
+  --gwmap-panel: rgba(26, 26, 25, 0.95);
+  --gwmap-bg: #262624;
+  --gwmap-ink: #f0efec;
+  --gwmap-ink2: #c3c2b7;
+  --gwmap-muted: #898781;
+  --gwmap-line: #3d3d3a;
+  --gwmap-focus: #6da7ec;
+  --gwmap-notebg: #3b3118;
+  --gwmap-warn: #f2c14e;
+  color-scheme: dark;
+}
+
+/* ---- the three bands: toolbar, map, footer ---- */
+.gw-map-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--gwmap-line);
+}
+.gw-map-bar label { display: inline-flex; align-items: center; gap: 6px; }
+.gw-map-bar select {
+  font: inherit;
+  color: var(--gwmap-ink);
+  background: var(--gwmap-surface);
+  border: 1px solid var(--gwmap-muted);
+  border-radius: 4px;
+  min-height: 26px;
+  padding: 1px 6px;
+}
+.gw-map-bar select { max-width: 13em; }
+.gw-map input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--gwmap-focus); }
+.gw-map :is(select, button, input, a):focus-visible { outline: 2px solid var(--gwmap-focus); outline-offset: 1px; }
+
+.gw-map-bar, .gw-map-foot { flex: none; }
+.gw-map-view { position: relative; flex: 1 1 auto; min-height: 48px; }
+.gw-map-view.leaflet-container {
+  background: var(--gwmap-bg);
+  font: inherit;
+  outline: 0;
+}
+.gw-map-view.gw-over-route { cursor: pointer; }
+
+.gw-map-foot {
+  padding: 4px 8px;
+  border-top: 1px solid var(--gwmap-line);
+  color: var(--gwmap-ink2);
+  font-size: 12px;
+}
+.gw-map-foot label { display: flex; align-items: flex-start; gap: 6px; }
+.gw-map-foot input { margin-top: 2px; flex: none; }
+.gw-map-note { margin: 4px 0 0; color: var(--gwmap-warn); font-weight: 600; }
+.gw-map-note:empty { display: none; }
+
+/* A low panel (a 1366 x 768 laptop at 125 %, or a low window): the toolbar and the footer, with the privacy sentence of "Show map background", must stay
+   whole. Their padding gets tighter, the footer text one point smaller, and the map keeps what is left; where the map is lower than about 170 px the
+   legend is left out as well. (js/map.js sets data-tiny, data-nolegend and data-narrow from the size of the panel.) */
+.gw-map[data-tiny] .gw-map-bar { padding: 2px 8px; gap: 2px 14px; }
+.gw-map[data-tiny] .gw-map-bar select { min-height: 22px; }
+.gw-map[data-tiny] .gw-map-foot { padding: 2px 8px; font-size: 11px; line-height: 1.3; }
+.gw-map[data-nolegend] .gw-legend { display: none; }
+.gw-short { display: none; }
+/* a narrow panel: the toolbar stays one line ("Follow the marker" is "Follow"; the full words are the name of the check box and its tooltip) */
+.gw-map[data-narrow] .gw-long { display: none; }
+.gw-map[data-narrow] .gw-short { display: inline; }
+.gw-map[data-narrow] .gw-map-bar select { max-width: 8em; }
+
+/* ---- no route ---- */
+.gw-map-empty { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; text-align: center; background: var(--gwmap-bg); }
+.gw-map-empty-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+.gw-map-empty-hint { margin: 0; max-width: 34em; color: var(--gwmap-ink2); }
+
+/* ---- Leaflet controls in our theme ---- */
+.gw-map .leaflet-bar a,
+.gw-map .leaflet-bar a:hover {
+  background-color: var(--gwmap-panel);
+  color: var(--gwmap-ink);
+  border-bottom-color: var(--gwmap-line);
+}
+.gw-map .leaflet-bar a:hover { background-color: var(--gwmap-surface); }
+.gw-map .leaflet-bar { border: 1px solid var(--gwmap-line); box-shadow: none; }
+.gw-map .leaflet-control-scale-line {
+  background: var(--gwmap-panel);
+  color: var(--gwmap-ink);
+  border-color: var(--gwmap-ink2);
+  text-shadow: none;
+  font-size: 11px;
+}
+.gw-map .leaflet-control-attribution { background: var(--gwmap-panel); color: var(--gwmap-ink2); font-size: 11px; }
+.gw-map .leaflet-control-attribution a { color: var(--gwmap-focus); }
+
+.gw-map .gw-map-fitbar { border: 1px solid var(--gwmap-line); border-radius: 4px; background: var(--gwmap-panel); box-shadow: none; }
+.gw-map .gw-map-fit {
+  display: block;
+  box-sizing: border-box;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--gwmap-ink);
+  font: 600 12px "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+}
+.gw-map .gw-map-fit:hover { background: var(--gwmap-surface); }
+
+/* Leaflet's stylesheet points at three picture files that this build does not ship (layers button, default marker). Nothing here uses those
+   classes; this switch-off keeps it so even if a later change does. */
+.leaflet-control-layers-toggle,
+.leaflet-retina .leaflet-control-layers-toggle,
+.leaflet-default-icon-path { background-image: none !important; }
+
+/* labels and the hover tip */
+.gw-map .leaflet-tooltip.gw-tip {
+  background: var(--gwmap-panel);
+  color: var(--gwmap-ink);
+  border: 1px solid var(--gwmap-line);
+  box-shadow: none;
+  padding: 2px 6px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+.gw-map .leaflet-tooltip-top.gw-tip::before { border-top-color: var(--gwmap-line); }
+.gw-map .leaflet-tooltip-bottom.gw-tip::before { border-bottom-color: var(--gwmap-line); }
+.gw-map .leaflet-tooltip-left.gw-tip::before { border-left-color: var(--gwmap-line); }
+.gw-map .leaflet-tooltip-right.gw-tip::before { border-right-color: var(--gwmap-line); }
+.gw-map .gw-tip-hover { white-space: nowrap; }
+.gw-map .gw-tip-hover b { font-weight: 600; }
+
+/* ---- legend ---- */
+.gw-map .gw-legend {
+  box-sizing: border-box;
+  min-width: 150px;
+  max-width: 230px;
+  padding: 6px 9px;
+  border: 1px solid var(--gwmap-line);
+  border-radius: 6px;
+  background: var(--gwmap-panel);
+  color: var(--gwmap-ink);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.gw-legend-note { margin: 0 0 6px; padding: 3px 6px; border: 1px solid var(--gwmap-line); border-radius: 4px; background: var(--gwmap-notebg); }
+.gw-legend-note[hidden] { display: none; }
+.gw-legend-row { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
+.gw-legend-row > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.gw-legend-line { flex: none; width: 26px; height: 0; border-top-style: solid; }
+.gw-legend-dot { flex: none; width: 12px; height: 12px; margin: 0 7px; box-sizing: border-box; border-radius: 50%; }
+.gw-legend-colour { margin-top: 6px; }
+.gw-legend-title { font-weight: 600; overflow-wrap: anywhere; }
+.gw-legend-bar { height: 10px; margin: 4px 0 2px; border: 1px solid var(--gwmap-line); border-radius: 3px; }
+.gw-legend-scale { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+.gw-legend-hint { margin-top: 2px; color: var(--gwmap-ink2); }
+.gw-map[data-compact] .gw-legend { min-width: 0; max-width: 170px; padding: 4px 6px; }
+.gw-map[data-compact] .gw-legend-extra { display: none; }
+
+@media (forced-colors: active) {
+  .gw-legend-bar, .gw-legend-line, .gw-legend-dot { forced-color-adjust: none; }
+}

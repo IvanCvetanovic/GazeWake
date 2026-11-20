@@ -1,0 +1,148 @@
+/* The "Survey" tab of the analysis drawer (js/survey.js and js/survey_import.js). Colours come from the variables of app.css (light, dark, forced colours).
+   The drawer is about 393 px wide in a small laptop window, so everything wraps; the long texts (the example, a table of rows) scroll inside their own boxes,
+   which can be reached with the Tab key, never the whole tab. */
+
+.sv-root { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.sv-root [hidden] { display: none; }
+.sv-root :is(p, li, label, legend, h3, h4, summary, .sv-answer-main) { overflow-wrap: anywhere; }
+
+.sv-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sv-section + .sv-section { padding-top: 14px; border-top: 2px solid var(--border); }
+.sv-title { margin: 0; font-size: 15px; }
+.sv-subtitle { margin: 0; font-size: 14px; }
+.sv-subtitle:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
+.sv-lead, .sv-unavailable, .sv-p { margin: 0; }
+.sv-hint { margin: 0; color: var(--muted); font-size: 12.5px; }
+.sv-note { margin: 0; color: var(--warn); font-size: 13px; }
+.sv-caveat { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); font-size: 13px; }
+
+/* the state line sticks to the top of the tab: a question far down the form is answered while it stays in view */
+.sv-statusbox {
+  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 28px;
+  padding: 4px 0; background: var(--bg); border-bottom: 1px solid var(--panel-2);
+}
+/* Whatever is scrolled into view from above (Shift+Tab, Edit, a click that scrolls "nearest") stops below that bar, not under it. */
+.sv-root :is(input, select, textarea, button, summary, label, [data-q], .sv-sheet, .sv-answer, .sv-title, .sv-subtitle) { scroll-margin-top: 48px; }
+.sv-status { margin: 0; flex: 1 1 auto; font-weight: 600; }
+.sv-status[data-state="saved"] { color: var(--fg); }
+.sv-status[data-state="saving"], .sv-status[data-state="loading"], .sv-status[data-state="idle"] { color: var(--muted); font-weight: 400; }
+.sv-status[data-state="error"], .sv-status[data-state="conflict"] { color: var(--error); }
+
+/* ---------------------------------------------------------------- buttons and fields */
+.sv-btn {
+  min-height: 30px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); cursor: pointer; font: inherit;
+}
+.sv-btn:hover:not(:disabled) { background: var(--panel-2); }
+.sv-btn:active:not(:disabled) { border-color: var(--accent); }
+.sv-btn:disabled, .sv-btn[aria-disabled="true"] { color: var(--muted); cursor: default; border-style: dashed; }
+.sv-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.sv-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.92); }
+.sv-primary:disabled { background: var(--panel); color: var(--muted); border-style: dashed; border-color: var(--border); }
+.sv-danger { border-color: var(--error); color: var(--error); }
+.sv-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+.sv-select, .sv-input, .sv-textarea {
+  min-height: 30px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; min-width: 0; max-width: 100%;
+}
+.sv-input { width: 8em; }
+.sv-textarea { width: 100%; resize: vertical; }
+.sv-select { max-width: 100%; }
+.sv-input[aria-invalid="true"], .sv-textarea[aria-invalid="true"] { border-color: var(--error); border-width: 2px; }
+.sv-root :is(button, select, input, textarea, summary, a, pre):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.sv-error { margin: 0; color: var(--error); font-weight: 600; }
+
+/* ---------------------------------------------------------------- the questionnaires */
+.sv-picker { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.sv-picker label { font-weight: 600; }
+.sv-empty { padding: 10px; border: 1px dashed var(--border); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 8px; }
+.sv-example { margin: 0; max-height: 14em; overflow: auto; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); font: 12px/1.35 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sv-problems { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.sv-problem { padding: 6px 8px; border: 1px solid var(--warn); border-radius: 4px; }
+.sv-problem p { margin: 0 0 4px; }
+
+.sv-edit { border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.sv-edit > summary { cursor: pointer; padding: 6px 10px; font-weight: 600; }
+.sv-edit-body { display: flex; flex-direction: column; gap: 8px; padding: 6px 10px 10px; }
+.sv-code { font: 12.5px/1.4 var(--mono); white-space: pre; min-height: 16em; }
+.sv-errors { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.sv-errors li { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; color: var(--error); }
+.sv-linkbtn { border: none; background: none; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* ---------------------------------------------------------------- the form */
+.sv-form { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.sv-intro { margin: 0; color: var(--muted); }
+.sv-q { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.sv-q[data-answered="true"] { border-left: 4px solid var(--accent); }
+.sv-q[data-missing="true"] { border-left: 4px dashed var(--warn); }
+.sv-q-text { margin: 0; font-weight: 600; }
+.sv-q-help { margin: 0; color: var(--muted); font-size: 12.5px; }
+.sv-q-state { margin: 0; font-size: 12.5px; color: var(--muted); }
+.sv-control { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sv-scale { display: flex; flex-wrap: wrap; gap: 4px; }
+.sv-scale-opt { display: flex; flex-direction: column; align-items: center; min-width: 2.6em; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); cursor: pointer; }
+.sv-scale-opt:has(input:checked) { border-color: var(--accent); border-width: 2px; padding: 2px 5px; }
+.sv-scale-opt input { margin: 2px 0 0; }
+.sv-scale-ends { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.sv-choices { display: flex; flex-direction: column; gap: 3px; }
+.sv-choice { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.sv-choice input { margin: 3px 0 0; flex: none; }
+.sv-unit { color: var(--muted); }
+.sv-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sv-sheet { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 2px solid var(--accent); border-radius: 6px; background: var(--bg); }
+.sv-sheet-time { margin: 0; font-weight: 600; }
+.sv-missing { margin: 0; color: var(--warn); font-size: 13px; }
+
+/* ---------------------------------------------------------------- saved answers */
+.sv-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.sv-answer { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); min-width: 0; }
+.sv-answer[data-flag="true"] { border-left: 4px dashed var(--warn); }
+.sv-answer-main { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
+.sv-answer-q { font-weight: 600; }
+.sv-answer-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--muted); font-size: 12.5px; }
+.sv-chip { padding: 0 6px; border: 1px solid var(--border); border-radius: 10px; font-size: 12px; }
+.sv-chip[data-kind="flag"] { border-color: var(--warn); color: var(--warn); }
+.sv-none { color: var(--muted); }
+
+/* ---------------------------------------------------------------- download */
+.sv-fieldset { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.sv-legend { padding: 0 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+
+/* ---------------------------------------------------------------- the import */
+.sv-import { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sv-fields { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sv-field { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.sv-field > label, .sv-field > .sv-field-label { flex: 1 1 11em; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.sv-field > select, .sv-field > input { flex: 1 1 11em; }
+.sv-scroll { overflow: auto; max-width: 100%; max-height: 18em; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); }
+.sv-scroll:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+.sv-table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.sv-table th, .sv-table td { padding: 3px 6px; border-bottom: 1px solid var(--panel-2); text-align: left; vertical-align: top; }
+.sv-table th { position: sticky; top: 0; background: var(--panel); }
+.sv-table td { overflow-wrap: anywhere; }
+.sv-counts { margin: 0; font-weight: 600; }
+.sv-refusal { margin: 0; padding: 6px 8px; border: 2px solid var(--error); border-radius: 4px; color: var(--error); font-weight: 600; }
+.sv-lines { margin: 0; padding-left: 18px; font-size: 13px; }
+.sv-stale { margin: 0; color: var(--warn); font-weight: 600; }
+
+@media (forced-colors: active) {
+  .sv-caveat { border-left-color: CanvasText; }
+  .sv-note, .sv-missing, .sv-stale { color: CanvasText; }
+  .sv-section + .sv-section { border-top-color: CanvasText; }
+  .sv-q, .sv-answer, .sv-edit, .sv-empty, .sv-fieldset, .sv-scroll, .sv-example, .sv-problem { border-color: CanvasText; }
+  .sv-q[data-answered="true"] { border-left: 4px solid Highlight; }
+  .sv-q[data-missing="true"] { border-left: 4px dashed Highlight; }
+  .sv-answer[data-flag="true"] { border-left: 4px dashed Highlight; }
+  .sv-sheet { border: 2px solid Highlight; }
+  .sv-scale-opt { border-color: ButtonText; }
+  .sv-scale-opt:has(input:checked) { border-color: Highlight; }
+  .sv-btn, .sv-select, .sv-input, .sv-textarea { border-color: ButtonText; }
+  .sv-primary { background: ButtonFace; color: ButtonText; border: 2px solid ButtonText; }
+  .sv-primary:disabled, .sv-btn:disabled { color: GrayText; border-color: GrayText; }
+  .sv-status[data-state="error"], .sv-status[data-state="conflict"], .sv-error { color: CanvasText; border: 1px solid Mark; padding: 2px 4px; }
+  .sv-errors li { color: CanvasText; }
+  .sv-refusal { border: 2px solid Mark; color: CanvasText; }
+  .sv-chip[data-kind="flag"] { border-color: Highlight; color: CanvasText; }
+  .sv-linkbtn { color: LinkText; }
+  .sv-danger { border-color: Mark; color: ButtonText; }
+  .sv-input[aria-invalid="true"], .sv-textarea[aria-invalid="true"] { border: 2px solid Mark; }
+}

@@ -1,0 +1,65 @@
+/* The "Clap" tab of the analysis drawer (js/clap_sync.js). Colours come from the variables of app.css (light, dark, forced colours). The drawer is about 393 px wide in a
+   small laptop window, so everything wraps: nothing in this tab needs a wider column. */
+
+.cs-root { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.cs-root [hidden] { display: none; }
+.cs-root :is(p, li, label, output, .cs-hint) { overflow-wrap: anywhere; }
+.cs-search, .cs-calc { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cs-calc { padding-top: 12px; border-top: 1px solid var(--border); }
+
+.cs-lead, .cs-reads, .cs-unavailable, .cs-calclead, .cs-unchanged, .cs-how, .cs-sign, .cs-summary { margin: 0; }
+.cs-reads { padding: 4px 0 4px 10px; border-left: 3px solid var(--accent); }
+.cs-limit { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); color: var(--warn); font-size: 13px; }
+.cs-unchanged, .cs-how, .cs-sign { color: var(--muted); font-size: 13px; }
+.cs-title { margin: 0; font-size: 14px; }
+
+.cs-field { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.cs-label { flex: 1 0 100%; font-size: 12px; font-weight: 600; color: var(--muted); }
+.cs-select, .cs-input, .cs-shift {
+  flex: 1 1 10em; min-width: 0; min-height: 30px; padding: 4px 6px; font: inherit; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 4px;
+}
+.cs-select:disabled { color: var(--muted); }
+.cs-shift { flex: 0 1 9em; font-variant-numeric: tabular-nums; font-weight: 600; }
+.cs-hint { flex: 1 0 100%; color: var(--muted); font-size: 12px; }
+.cs-moment { flex: 1 1 12em; min-width: 0; padding: 4px 0; font-variant-numeric: tabular-nums; }
+
+.cs-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cs-start, .cs-cancel, .cs-use-screen, .cs-copy, .cs-open-alignment, .cs-jump, .cs-use {
+  min-height: 30px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel-2); color: var(--fg); cursor: pointer;
+  white-space: normal; max-width: 100%; text-align: center;
+}
+.cs-start { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.cs-start:disabled, .cs-copy:disabled { background: var(--panel); color: var(--muted); border-style: dashed; border-color: var(--border); cursor: default; }
+.cs-start:hover:not(:disabled), .cs-cancel:hover, .cs-use-screen:hover, .cs-copy:hover:not(:disabled), .cs-open-alignment:hover, .cs-jump:hover, .cs-use:hover { filter: brightness(0.95); }
+
+.cs-progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.cs-status { margin: 0; min-height: 1.4em; color: var(--muted); }
+.cs-results { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.cs-notes { display: flex; flex-direction: column; gap: 4px; }
+.cs-note { margin: 0; color: var(--warn); font-size: 13px; }
+
+.cs-list { margin: 0; padding: 0; list-style: none; max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); }
+.cs-list:empty { display: none; }
+.cs-item { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-bottom: 1px solid var(--panel-2); min-width: 0; }
+.cs-item:last-child { border-bottom: none; }
+.cs-item-text { margin: 0; }
+.cs-item-reason { margin: 0; color: var(--muted); font-size: 12.5px; }
+.cs-zone-note { margin: 0; color: var(--muted); font-size: 13px; }
+.cs-item-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.cs-sentence { margin: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
+.cs-sentence[data-state="error"] { border-color: var(--error); color: var(--error); }
+.cs-saved { margin: 0; color: var(--warn); font-size: 13px; }
+
+.cs-root :is(button, select, input):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+@media (forced-colors: active) {
+  .cs-reads, .cs-limit { border-left-color: CanvasText; color: CanvasText; }
+  .cs-note, .cs-saved { color: CanvasText; }
+  .cs-calc { border-top-color: CanvasText; }
+  .cs-select, .cs-input, .cs-shift, .cs-list, .cs-sentence { border-color: ButtonText; }
+  .cs-sentence[data-state="error"] { border: 2px solid Mark; color: CanvasText; }
+  .cs-start, .cs-cancel, .cs-use-screen, .cs-copy, .cs-open-alignment, .cs-jump, .cs-use { border: 1px solid ButtonText; background: ButtonFace; color: ButtonText; }
+  .cs-start:disabled, .cs-copy:disabled { border-color: GrayText; color: GrayText; background: ButtonFace; }
+}

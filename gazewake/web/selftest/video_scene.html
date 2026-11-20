@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GazeWake video hook self-test</title>
+<!-- The viewer on the MOCK server, built like selftest/drawer_tabs.html, with the checks of ctx.scene (js/video.js) on window.__scene.tests.
+     tools/selftest_scene.py opens it in Edge, sets the window size and the display scaling over the DevTools protocol and calls the checks one by one.
+     Add ?novideo=1 for the viewer without a video part (ctx.scene must be absent). Nothing is drawn on this page and no pixel is ever read back. -->
+<link rel="stylesheet" href="../css/app.css">
+<link rel="stylesheet" href="../css/tracks.css">
+<link rel="stylesheet" href="../css/map.css">
+<link rel="stylesheet" href="../css/analysis.css">
+</head>
+<body>
+<script type="module" src="video_scene.js"></script>
+</body>
+</html>

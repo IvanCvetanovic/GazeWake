@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="origin">
+<meta name="color-scheme" content="light dark">
+<title>GazeWake</title>
+<link rel="stylesheet" href="static/css/app.css">
+<link rel="stylesheet" href="static/css/tracks.css">
+<link rel="stylesheet" href="static/css/map.css">
+<link rel="stylesheet" href="static/css/analysis.css">
+</head>
+<body>
+<a class="skip-link" href="#tracks-host">Skip to the signal tracks</a>
+
+<div id="app" class="app" data-state="loading">
+  <aside id="sidebar" class="sidebar" aria-label="Signals, notes and help"></aside>
+
+  <main class="main">
+    <section id="panel-video" class="panel panel-video" aria-label="Scene video with gaze point"></section>
+    <section id="panel-map" class="panel panel-map" aria-label="Map of the route"></section>
+    <section id="panel-tracks" class="panel panel-tracks" aria-label="Signals and events over time">
+      <div id="tracks-host" class="host host-tracks"></div>
+      <div id="lanes-host" class="host host-lanes"></div>
+    </section>
+  </main>
+
+  <aside id="analysis" class="analysis" aria-labelledby="an-title" hidden></aside>
+
+  <footer id="transport" class="transport" aria-label="Playback controls"></footer>
+  <p id="statusline" class="statusline" role="status" aria-live="polite"></p>
+</div>
+
+<div id="overlay" class="overlay" hidden>
+  <div class="overlay-box" role="dialog" aria-labelledby="overlay-title" aria-describedby="overlay-text">
+    <h1 id="overlay-title">GazeWake</h1>
+    <p id="overlay-text">Please wait ...</p>
+    <ul id="overlay-list" class="overlay-list" hidden></ul>
+    <p class="overlay-actions"><button type="button" id="overlay-reload" hidden>Reload this page</button></p>
+  </div>
+</div>
+
+<noscript><p class="noscript">GazeWake needs JavaScript. Please turn it on in your browser (Microsoft Edge or Chrome) and reload this page.</p></noscript>
+<script type="module" src="static/js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GazeWake metrics self-test</title>
+<!-- Runs against the test server of tools/selftest_metrics.py (mock session, made-up data, the real routes of the segment metrics). The page of the
+     viewer (index.html) is fetched and built here, then the checks run; the result is posted to api/selftest. ?only=<part of a name> runs some checks,
+     ?scene=<name> only opens the viewer with the drawer in a state to look at (screenshots). No inline script or style: the page's policy forbids them. -->
+<link rel="stylesheet" href="../css/app.css">
+<link rel="stylesheet" href="../css/tracks.css">
+<link rel="stylesheet" href="../css/map.css">
+<link rel="stylesheet" href="../css/analysis.css">
+</head>
+<body>
+<pre id="log">starting ...</pre>
+<script type="module" src="metrics.js"></script>
+</body>
+</html>

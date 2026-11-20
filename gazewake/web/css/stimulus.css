@@ -1,0 +1,124 @@
+/* The "Stimulus" tab of the analysis drawer (js/stimulus.js), and the look of the notes it makes in the Annotations row (js/annotations.js links this file when the first
+   generated note is drawn). Colours come from the variables of app.css (light, dark, forced colours). The drawer is about 393 px wide in a small laptop window, so everything
+   wraps; the long texts (the study, the list of runs) scroll inside their own boxes, which can be reached with the Tab key, never the whole tab. */
+
+.st-root { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.st-root [hidden] { display: none; }
+.st-root :is(p, li, label, legend, h3, h4, h5, summary, dt, dd, .st-run-main) { overflow-wrap: anywhere; }
+
+.st-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.st-section + .st-section { padding-top: 14px; border-top: 2px solid var(--border); }
+.st-title { margin: 0; font-size: 15px; }
+.st-subtitle { margin: 0; font-size: 14px; }
+.st-minititle { margin: 0 0 2px; font-size: 13px; }
+.st-lead, .st-unavailable, .st-p { margin: 0; }
+.st-hint { margin: 0; color: var(--muted); font-size: 12.5px; }
+.st-note { margin: 0; color: var(--warn); font-size: 13px; }
+.st-caveat { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); font-size: 13px; }
+.st-warning { margin: 0; padding: 6px 8px; border: 2px solid var(--warn); border-radius: 4px; font-size: 13px; }
+
+/* the state line sticks to the top of the tab: a button far down stays answered while it is in view */
+.st-statusbox {
+  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 28px;
+  padding: 4px 0; background: var(--bg); border-bottom: 1px solid var(--panel-2);
+}
+.st-root :is(input, select, textarea, button, summary, label, a, .st-title, .st-subtitle) { scroll-margin-top: 48px; }
+.st-status { margin: 0; flex: 1 1 auto; font-weight: 600; }
+.st-status[data-state="ready"] { color: var(--fg); }
+.st-status[data-state="loading"] { color: var(--muted); font-weight: 400; }
+.st-status[data-state="error"] { color: var(--error); }
+
+/* ---------------------------------------------------------------- buttons and fields */
+.st-btn {
+  min-height: 30px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); cursor: pointer; font: inherit;
+}
+.st-btn:hover:not(:disabled) { background: var(--panel-2); }
+.st-btn:active:not(:disabled) { border-color: var(--accent); }
+.st-btn:disabled, .st-btn[aria-disabled="true"] { color: var(--muted); cursor: default; border-style: dashed; }
+.st-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.st-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.92); }
+.st-primary:disabled { background: var(--panel); color: var(--muted); border-style: dashed; border-color: var(--border); }
+.st-link { display: inline-flex; align-items: center; text-decoration: none; }
+.st-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.st-select, .st-textarea {
+  min-height: 30px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; min-width: 0; max-width: 100%;
+}
+.st-textarea { width: 100%; resize: vertical; }
+.st-code { font: 12.5px/1.4 var(--mono); white-space: pre; overflow: auto; }
+.st-textarea[aria-invalid="true"] { border-color: var(--error); border-width: 2px; }
+.st-root :is(button, select, input, textarea, summary, a):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.st-label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.st-field { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.st-error { margin: 0; color: var(--error); font-weight: 600; }
+.st-ok { margin: 0; color: var(--fg); font-weight: 600; }
+.st-box { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.st-tickrow { display: flex; gap: 8px; align-items: flex-start; }
+.st-tickrow input { margin: 3px 0 0; flex: none; }
+.st-check { cursor: pointer; }
+
+/* ---------------------------------------------------------------- presenter */
+.st-edit { border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.st-edit > summary { cursor: pointer; padding: 6px 10px; font-weight: 600; }
+.st-edit-body { display: flex; flex-direction: column; gap: 8px; padding: 6px 10px 10px; }
+.st-errors { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.st-errors li { color: var(--error); }
+
+/* ---------------------------------------------------------------- runs */
+.st-empty { padding: 10px; border: 1px dashed var(--border); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+.st-empty-title { margin: 0; font-weight: 600; }
+.st-runs { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; max-height: 18em; overflow: auto; }
+.st-runbtn { width: 100%; display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; text-align: left; padding: 6px 8px; }
+.st-runbtn[aria-pressed="true"] { border-color: var(--accent); border-width: 2px; padding: 5px 7px; background: var(--panel); }
+.st-run-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.st-run-label { font-weight: 600; }
+.st-run-title { color: var(--fg); }
+.st-run-state { flex: none; font-size: 12px; color: var(--muted); }
+
+/* ---------------------------------------------------------------- this run */
+.st-summary { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.st-facts { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; font-size: 13px; }
+.st-facts dt { color: var(--muted); }
+.st-facts dd { margin: 0; }
+.st-notes, .st-flags, .st-flagged, .st-parts, .st-marklist { margin: 0; padding-left: 18px; font-size: 13px; }
+.st-marklist { padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.st-mark { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+
+/* ---------------------------------------------------------------- on the timeline */
+.st-fieldset { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.st-legend { padding: 0 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.st-choice { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.st-choice input { margin: 3px 0 0; flex: none; }
+.st-choice-words { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.st-choice-label { font-weight: 600; }
+.st-marks { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.st-preview { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.st-preview p { margin: 0; }
+.st-basis { font-weight: 600; }
+.st-counts { font-weight: 600; }
+.st-known, .st-unmeasured { padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
+.st-unmeasured { border-style: dashed; }
+.st-confirm { padding: 8px 10px; border: 2px solid var(--warn); border-radius: 6px; }
+.st-applied { margin: 0; font-weight: 600; }
+.st-applied[data-state="off"] { color: var(--muted); font-weight: 400; }
+.st-result { margin: 0; min-height: 1.35em; }
+
+/* ---------------------------------------------------------------- the notes this tab makes, in the Annotations row (js/annotations.js: class gw-ann-generated)
+   They carry a hatched fill and a dashed edge so that they are told apart from notes made by hand, and they show the plain pointer: they cannot be dragged. */
+.gw-ann.gw-ann-generated { cursor: pointer; background-image: repeating-linear-gradient(135deg, transparent 0 5px, rgba(255, 255, 255, 0.32) 5px 7px); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.35); }
+.gw-ann.gw-ann-generated .gw-ann-text { font-style: normal; }
+
+@media (forced-colors: active) {
+  .st-caveat { border-left-color: CanvasText; }
+  .st-note, .st-applied[data-state="off"] { color: CanvasText; }
+  .st-section + .st-section { border-top-color: CanvasText; }
+  .st-box, .st-empty, .st-edit, .st-fieldset, .st-marks, .st-known, .st-unmeasured, .st-runbtn { border-color: CanvasText; }
+  .st-warning, .st-confirm { border: 2px solid Mark; }
+  .st-runbtn[aria-pressed="true"] { border-color: Highlight; }
+  .st-btn, .st-select, .st-textarea { border-color: ButtonText; }
+  .st-primary { background: ButtonFace; color: ButtonText; border: 2px solid ButtonText; }
+  .st-primary:disabled, .st-btn:disabled { color: GrayText; border-color: GrayText; }
+  .st-status[data-state="error"], .st-error { color: CanvasText; border: 1px solid Mark; padding: 2px 4px; }
+  .st-errors li { color: CanvasText; }
+  .st-textarea[aria-invalid="true"] { border: 2px solid Mark; }
+  .gw-ann.gw-ann-generated { border-style: dashed; background-image: none; box-shadow: none; }
+}

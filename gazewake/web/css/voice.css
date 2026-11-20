@@ -1,0 +1,108 @@
+/* The "Voice" tab of the analysis drawer (js/voice.js). Colours come from the variables of app.css (light, dark, forced colours); there is no chart in this tab, so there are no colours of
+   its own. The drawer is about 393 px wide in a small laptop window, so everything wraps and nothing is wider than its box. Nothing here hides a state in colour alone: the state is a
+   sentence, and a button that is off is dashed. */
+
+.vc-root {
+  display: flex; flex-direction: column; gap: 18px; min-width: 0;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .vc-root { color-scheme: dark; }
+}
+:root[data-theme="dark"] .vc-root { color-scheme: dark; }
+
+.vc-root [hidden] { display: none; }
+.vc-root :is(p, li, label, legend, h3, h4, dt, dd, blockquote) { overflow-wrap: anywhere; }
+.vc-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+.vc-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.vc-section + .vc-section { padding-top: 14px; border-top: 2px solid var(--border); }
+.vc-title { margin: 0; font-size: 15px; }
+.vc-subtitle { margin: 0; font-size: 14px; }
+.vc-lead, .vc-unavailable, .vc-p { margin: 0; }
+.vc-hint { margin: 0; color: var(--muted); font-size: 12.5px; }
+.vc-caveat { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); font-size: 13px; }
+.vc-problem { margin: 0; padding: 6px 8px; border: 2px solid var(--warn); border-radius: 4px; font-size: 13px; }
+.vc-notes { margin: 0; padding-left: 18px; font-size: 13px; }
+.vc-servernotes { display: flex; flex-direction: column; gap: 4px; }
+.vc-root :is(.vc-title, .vc-subtitle):focus { outline: none; }
+.vc-root :is(.vc-title, .vc-subtitle):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* the state line and the banner stay at the top of the tab: the banner is never out of sight */
+.vc-statusbox {
+  position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 4px; padding: 4px 0;
+  background: var(--bg); border-bottom: 1px solid var(--panel-2);
+}
+.vc-statusrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 24px; }
+.vc-status { margin: 0; flex: 1 1 auto; font-weight: 600; }
+.vc-status[data-state="ready"] { color: var(--fg); }
+.vc-status[data-state="loading"] { color: var(--muted); font-weight: 400; }
+.vc-status[data-state="error"] { color: var(--error); }
+.vc-banner { margin: 0; padding: 4px 8px; border: 2px solid var(--warn); border-radius: 4px; font-size: 12.5px; line-height: 1.3; background: var(--panel); }
+.vc-root :is(input, button, label, a, .vc-title) { scroll-margin-top: 96px; }
+
+/* ---------------------------------------------------------------- buttons and fields */
+.vc-btn {
+  min-height: 30px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); cursor: pointer; font: inherit;
+}
+.vc-btn:hover:not(:disabled) { background: var(--panel-2); }
+.vc-btn:active:not(:disabled) { border-color: var(--accent); }
+.vc-btn:disabled, .vc-btn[aria-disabled="true"] { color: var(--muted); cursor: default; border-style: dashed; }
+.vc-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.vc-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.92); }
+.vc-primary:disabled { background: var(--panel); color: var(--muted); border-style: dashed; border-color: var(--border); }
+.vc-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.vc-section > .vc-btn, .vc-empty > .vc-btn, .vc-confirmed > .vc-btn, .vc-form > .vc-btn { align-self: flex-start; }
+.vc-input {
+  min-height: 30px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; min-width: 0; max-width: 100%; width: 100%;
+}
+.vc-input:disabled { color: var(--muted); border-style: dashed; }
+.vc-input[aria-invalid="true"] { border-color: var(--error); border-width: 2px; }
+.vc-root :is(button, input, summary, a):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.vc-label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.vc-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.vc-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.vc-choice { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; min-height: 28px; padding: 3px 0; box-sizing: border-box; }
+.vc-choice input { margin: 3px 0 0; flex: none; }
+.vc-choice input:disabled + span { color: var(--muted); }
+
+/* ---------------------------------------------------------------- the state, the file and the confirmation */
+.vc-state { margin: 0; font-weight: 600; padding: 6px 8px; border-left: 3px solid var(--border); background: var(--panel); }
+.vc-state[data-state="failed"], .vc-state[data-state="cancelled"], .vc-state[data-state="unreadable"], .vc-state[data-state="several_files"], .vc-state[data-state="several_recordings"] { border-left-color: var(--warn); }
+.vc-empty { padding: 10px; border: 1px dashed var(--border); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 8px; }
+.vc-facts { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; font-size: 13px; }
+.vc-facts dt { color: var(--muted); }
+.vc-facts dd { margin: 0; }
+.vc-quote {
+  margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 4px; background: var(--panel);
+  white-space: pre-wrap; font-size: 13.5px; line-height: 1.4;
+}
+.vc-quote[data-empty="yes"] { border-left-color: var(--warn); color: var(--muted); }
+.vc-confirmed { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 2px solid var(--accent); border-radius: 6px; }
+
+/* ---------------------------------------------------------------- the analysis and the result */
+.vc-progressbox { display: flex; flex-direction: column; gap: 4px; }
+.vc-progress { width: 100%; height: 14px; }
+.vc-progressline { font-weight: 600; }
+.vc-message:empty { margin-top: -10px; }                         /* (an empty live region stays in the page, so that a later text is spoken; it takes no room: the gap of the column is taken back) */
+.vc-tracks { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.vc-track { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.vc-offsetstate[data-ok="yes"] { color: var(--fg); }
+.vc-offsetstate[data-ok="no"] { color: var(--muted); }
+.vc-offset[aria-invalid="true"] + .vc-hint + .vc-offsetstate { color: var(--error); font-weight: 600; }
+.vc-next { display: flex; flex-direction: column; gap: 6px; }
+
+@media (forced-colors: active) {
+  .vc-caveat { border-left-color: CanvasText; }
+  .vc-section + .vc-section { border-top-color: CanvasText; }
+  .vc-empty, .vc-track, .vc-quote, .vc-confirmed { border-color: CanvasText; }
+  .vc-quote { border-left-color: CanvasText; }
+  .vc-state { border-left-color: CanvasText; }
+  .vc-banner, .vc-problem { border: 2px solid Mark; }
+  .vc-btn, .vc-input { border-color: ButtonText; }
+  .vc-primary { background: ButtonFace; color: ButtonText; border: 2px solid ButtonText; }
+  .vc-primary:disabled, .vc-btn:disabled, .vc-btn[aria-disabled="true"], .vc-input:disabled { color: GrayText; border-color: GrayText; }
+  .vc-status[data-state="error"] { color: CanvasText; border: 1px solid Mark; padding: 2px 4px; }
+  .vc-input[aria-invalid="true"] { border-color: Mark; }
+  .vc-progress { forced-color-adjust: auto; }
+}

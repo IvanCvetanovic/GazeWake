@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GazeWake Live tab self-test</title>
+<!-- Runs against the test server of tools/selftest_live.py (the REAL server, started in self-test mode with the Live feature switched on). The checks of live_cases.js run here: the tab
+     against a FAKE server inside the page, so that every answer, delay and failure is under the check's control and time is moved by hand; the result is posted to api/selftest.
+     ?only=<part of a name> runs some checks, ?scene=<name> only opens the tab in a state to look at (screenshots, real key presses and mouse clicks).
+     The checks against the REAL routes are not on this page: tools/selftest_live.py drives the real viewer page for those.
+     The cases build their own hosts and need no skeleton of the viewer, only the four style sheets below. No inline script or style: the page's policy forbids them. -->
+<link rel="stylesheet" href="../css/app.css">
+<link rel="stylesheet" href="../css/tracks.css">
+<link rel="stylesheet" href="../css/map.css">
+<link rel="stylesheet" href="../css/analysis.css">
+</head>
+<body>
+<pre id="log">starting ...</pre>
+<script type="module" src="live.js"></script>
+</body>
+</html>

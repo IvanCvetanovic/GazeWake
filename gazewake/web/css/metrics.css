@@ -1,0 +1,136 @@
+/* The "Metrics" and "Gaze" tabs of the analysis drawer (js/metrics.js, js/gazemap.js) and their segment picker (js/segments.js).
+   Colours come from the variables of app.css (light, dark); the heat map has its own few, below, with values for light, dark and forced colours.
+   The ramp is one hue from light to dark on light screens and from dark to light on dark screens (the lightest or the darkest end is the busiest cell). */
+
+:root {
+  --gz-field: var(--panel-2);
+  --gz-frame: var(--border);
+  --gz-cross: var(--fg);
+  --gz-dot: #eb6834;
+  --gz-ring: #ffffff;
+  --gz-r0: #86b6ef;
+  --gz-r1: #3987e5;
+  --gz-r2: #1c5cab;
+  --gz-r3: #0d366b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --gz-dot: #d95926;
+    --gz-ring: #121212;
+    --gz-r0: #184f95;
+    --gz-r1: #2a78d6;
+    --gz-r2: #6da7ec;
+    --gz-r3: #cde2fb;
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --gz-field: Canvas;
+    --gz-frame: CanvasText;
+    --gz-cross: CanvasText;
+    --gz-dot: LinkText;
+    --gz-ring: Canvas;
+    --gz-r0: Highlight;
+    --gz-r1: Highlight;
+    --gz-r2: Highlight;
+    --gz-r3: Highlight;
+  }
+}
+
+.mt-root, .gz-root { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* ---------------------------------------------------------------- the segment picker */
+.sg-title { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.sg-list {
+  margin: 0; padding: 0; list-style: none; max-height: 172px; overflow: auto;
+  border: 1px solid var(--border); border-radius: 4px; background: var(--bg);
+}
+.sg-option {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 5px 8px; cursor: pointer;
+  border-bottom: 1px solid var(--panel-2); min-width: 0;
+  content-visibility: auto; contain-intrinsic-size: auto 30px;               /* a list of thousands of annotations: the entries that are not in view cost no layout */
+}
+/* the walk when it lies outside the recording: its detail is a sentence, which may take a second line */
+.sg-option[data-outside="true"] { flex-wrap: wrap; row-gap: 0; }
+.sg-option[data-outside="true"] .sg-detail { flex: 1 1 100%; white-space: normal; }
+.sg-option:last-child { border-bottom: none; }
+.sg-option:hover { background: var(--panel-2); }
+.sg-label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sg-detail { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sg-option[aria-selected="true"] { background: var(--accent); color: var(--accent-fg); }
+.sg-option[aria-selected="true"] .sg-detail { color: inherit; }
+.sg-list:focus-visible { outline-offset: 1px; }
+
+/* ---------------------------------------------------------------- shared bits */
+.mt-window, .gz-window { margin: 0; }
+.mt-pointnote, .gz-pointnote, .mt-walknote, .gz-walknote { margin: 0; color: var(--warn); font-size: 13px; }
+.mt-status, .gz-status { color: var(--muted); }
+.mt-error, .gz-error {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--error); border-radius: 4px; color: var(--error);
+}
+.mt-error[hidden], .gz-error[hidden] { display: none; }
+.mt-button, .gz-button {
+  display: inline-block; min-height: 28px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel-2); color: var(--fg);
+  font: inherit; text-decoration: none; cursor: pointer; text-align: center;
+}
+.mt-button[hidden], .gz-button[hidden] { display: none; }
+.mt-button:hover:not(:disabled), .gz-button:hover { background: var(--panel); }
+.mt-button:disabled { color: var(--muted); cursor: default; }
+.mt-small { margin: 0; font-size: 12px; color: var(--muted); }
+.mt-units { margin-top: 4px; }
+.is-busy .mt-result, .is-busy .gz-figure { opacity: 0.55; }              /* the previous picture stays while the next one is computed */
+
+/* ---------------------------------------------------------------- the numbers */
+.mt-group { border-top: 1px solid var(--border); padding-top: 6px; }
+.mt-group-title { margin: 0 0 2px; font-size: 14px; }
+.mt-how { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+.mt-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.mt-table th, .mt-table td { padding: 3px 6px; text-align: left; vertical-align: baseline; }
+.mt-table tbody tr + tr > * { border-top: 1px solid var(--panel-2); }
+.mt-table th[scope="row"] { font-weight: 500; }
+.mt-table .mt-num { text-align: right; white-space: nowrap; }
+.mt-nodata { color: var(--muted); font-style: italic; }
+.mt-scroll { overflow-x: auto; max-width: 100%; }
+.mt-signals { font-size: 12.5px; }
+.mt-signals th, .mt-signals td { padding: 3px 4px; }
+/* The names of the signals keep whole words: normal wrapping at spaces, a minimum width for the name column, and a break inside a word only for a word
+   longer than the column. A drawer too narrow for all eight columns scrolls the table sideways (.mt-scroll); it does not crush the name. */
+.mt-signals th[scope="row"] { white-space: normal; overflow-wrap: break-word; word-break: normal; min-width: 9em; }
+.mt-signals thead th { font-weight: 600; border-bottom: 1px solid var(--border); font-size: 12px; }
+.mt-groupname th { background: var(--panel); font-weight: 600; font-size: 12px; }
+.mt-signalname .mt-unit { color: var(--muted); font-weight: 400; }
+.mt-signals .is-empty th, .mt-signals .is-empty td { color: var(--muted); }
+.mt-notes-box { border-top: 1px solid var(--border); padding-top: 6px; }
+.mt-notes { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
+.mt-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.mt-fallback label { display: block; margin-bottom: 4px; }
+.mt-textarea { width: 100%; font: 12px/1.35 var(--mono); background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; }
+
+/* ---------------------------------------------------------------- the heat map */
+.gz-lead { margin: 0; }
+.gz-figure { margin: 0; }
+.gz-stage { position: relative; width: 100%; max-width: 640px; }
+.gz-canvas { display: block; width: 100%; }
+.gz-summary { margin-top: 6px; }
+.gz-tip {
+  position: absolute; z-index: 5; max-width: 240px; padding: 3px 7px; border: 1px solid var(--border); border-radius: 3px; background: var(--bg); color: var(--fg);
+  font-size: 12px; pointer-events: none;
+}
+.gz-tip[hidden] { display: none; }
+.gz-legend { margin-top: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.gz-legend[hidden] { display: none; }
+.gz-legend-bar { width: 160px; height: 12px; }
+.gz-controls { display: flex; gap: 8px 20px; flex-wrap: wrap; align-items: flex-start; }
+.gz-mode { margin: 0; padding: 0; border: none; display: flex; gap: 4px 12px; flex-wrap: wrap; }
+.gz-mode legend { padding: 0 8px 0 0; float: left; }
+.gz-check { display: inline-flex; gap: 4px; align-items: center; }
+.gz-how { margin: 0; font-size: 12px; color: var(--muted); }
+
+@media (forced-colors: active) {
+  .sg-option[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .sg-list, .mt-error, .gz-tip { border-color: CanvasText; }
+  .mt-button, .gz-button { border-color: ButtonText; }
+}

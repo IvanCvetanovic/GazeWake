@@ -1,0 +1,39 @@
+/* The analysis drawer (js/analysis.js): a third column on the right of the page, closed by default. Colours come from app.css. */
+
+.app { --an-w: 0px; grid-template-columns: var(--sb-w) minmax(0, 1fr) var(--an-w); grid-template-areas: "side main analysis" "side transport analysis" "side status analysis"; }
+.app[data-analysis="open"] { --an-w: clamp(360px, 36vw, 540px); }
+
+.analysis {
+  grid-area: analysis;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+}
+.analysis[hidden] { display: none; }
+
+.an-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.an-title { flex: 1; margin: 0; font-size: 15px; }
+.an-close { width: 28px; height: 28px; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); cursor: pointer; font-size: 18px; line-height: 1; }
+.an-close:hover { background: var(--panel-2); }
+
+.an-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px 0; border-bottom: 1px solid var(--border); }
+.an-tab {
+  padding: 6px 12px; border: 1px solid var(--border); border-bottom: none; border-radius: 4px 4px 0 0;
+  background: var(--panel-2); cursor: pointer; min-height: 28px;
+}
+.an-tab[aria-selected="true"] { background: var(--bg); font-weight: 600; box-shadow: 0 2px 0 var(--bg); }
+
+.an-body { flex: 1; min-height: 0; overflow: auto; background: var(--bg); position: relative; }      /* relative: a visually hidden (absolute) table head or label of a tool stays inside this box instead of making the whole page scroll */
+.an-panel { padding: 10px 12px; }
+.an-panel[hidden] { display: none; }
+.an-note { margin: 12px; color: var(--muted); }
+.an-note-error { color: var(--error); }
+
+@media (forced-colors: active) {
+  .an-tab[aria-selected="true"] { outline: 2px solid Highlight; }
+  .analysis { border-left: 2px solid CanvasText; }
+}

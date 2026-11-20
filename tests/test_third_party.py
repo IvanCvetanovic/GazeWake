@@ -578,7 +578,7 @@ class LogoTool(unittest.TestCase):
 
 PUBLIC_DOCS = ("README.md", "docs/README.md", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "THIRD_PARTY.md", ".github/PULL_REQUEST_TEMPLATE.md",
                ".github/ISSUE_TEMPLATE/bug_report.md", ".github/ISSUE_TEMPLATE/feature_request.md")
-GITHUB_RELATIVE_LINKS = {"README.md": {"../../issues/new/choose", "../../releases/latest"}}                 # written relative to the repository page so that no repository name is in the file; GitHub resolves it, a folder on disk does not
+GITHUB_RELATIVE_LINKS = {"README.md": {"../../issues/new/choose", "../../releases"}}                 # written relative to the repository page so that no repository name is in the file; GitHub resolves it, a folder on disk does not
 SHIELDS = "https://img.shields.io/badge/"                                           # the only outside address that a picture of the README may come from
 LINK = re.compile(r"""\]\(\s*<?([^)\s>]+)>?[^)]*\)|(?:href|src)\s*=\s*["']([^"']+)["']""")
 REPOSITORY_ONLY_GUIDES = ("STIMULUS.md", "LIVE_INPUT.md", "VOICE.md", "FACE.md")        # the README is in the release zip; the release test refuses a mention of the first, second and fourth
@@ -717,7 +717,7 @@ class PublicDocuments(unittest.TestCase):
 
     def test_the_readme_links_the_release_page_and_names_what_a_download_needs(self):
         text = self.text("README.md")
-        self.assertIn("../../releases/latest", text)
+        self.assertIn("(../../releases)", text)
         install = text.split("## Install and start", 1)[1].split("\n## ", 1)[0]
         for needle in ("Python 3.11", "Start_GazeWake.bat", "unzip", "SHA-256"):
             self.assertIn(needle.lower(), install.lower(), needle)

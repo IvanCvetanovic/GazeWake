@@ -6,7 +6,7 @@
 
 **A free viewer for recorded walks: eye-tracker video with the gaze point, a map and your signals, on your own Windows PC.**
 
-<a href="#install-and-start" title="Install Python, start GazeWake, open your recording"><img alt="Get started: install and run" height="56" src="https://img.shields.io/badge/Get%20started-Install%20and%20run-C8500F?style=for-the-badge&labelColor=21406B&logo=python&logoColor=white"></a>&nbsp;&nbsp;<a href="docs/USER_GUIDE.md" title="How to use GazeWake"><img alt="Documentation: the user guide" height="56" src="https://img.shields.io/badge/Documentation-User%20guide-12808B?style=for-the-badge&labelColor=21406B&logo=readthedocs&logoColor=white"></a>
+<a href="#install-and-start" title="Install GazeWake and open your recording"><img alt="Get started: install and run" height="56" src="https://img.shields.io/badge/Get%20started-Install%20and%20run-C8500F?style=for-the-badge&labelColor=21406B&logo=python&logoColor=white"></a>&nbsp;&nbsp;<a href="docs/USER_GUIDE.md" title="How to use GazeWake"><img alt="Documentation: the user guide" height="56" src="https://img.shields.io/badge/Documentation-User%20guide-12808B?style=for-the-badge&labelColor=21406B&logo=readthedocs&logoColor=white"></a>
 
 <a href="../../issues/new/choose" title="Open an issue: the template asks for what a fix needs. Never attach a recording."><img alt="Report a problem" height="56" src="https://img.shields.io/badge/Report%20a-Problem-FFB066?style=for-the-badge&labelColor=21406B&logo=github&logoColor=white"></a>&nbsp;&nbsp;<a href="https://paypal.me/IvanCvetanovic" title="Optional: GazeWake is free"><img alt="Donate with PayPal (optional, GazeWake is free)" height="56" src="https://img.shields.io/badge/Donate%20with-PayPal-0070BA?style=for-the-badge&labelColor=21406B&logo=paypal&logoColor=white"></a>
 
@@ -59,8 +59,12 @@ Only the eye tracker's own streams (video, gaze, events) share one exact clock; 
 
 ## Install and start
 
+**Windows app, no Python needed.** Download `GazeWake-<version>-Setup.exe` from the [releases page](../../releases) (its SHA-256 is on the release page) and double-click it. It installs for you only, without administrator rights, with a Start-menu entry and a desktop shortcut; a small GazeWake window shows that it runs and has a Stop button. The installer is not signed with a certificate: Windows may show "Windows protected your PC" (*More info*, *Run anyway*), and Smart App Control or an application-control policy may refuse it with no way to override (other security software may also hold an unsigned installer for a few minutes). In that case use the zip below, which is also the way for the Live sensors and for face programs that need Python packages. Details: [docs/WINDOWS_APP.md](docs/WINDOWS_APP.md).
+
+**Zip, with your own Python:**
+
 1. **Install Python 3.11 or newer** from python.org (tick "Add python.exe to PATH"). Nothing else is needed: GazeWake uses the Python standard library only.
-2. **Get GazeWake.** Download `GazeWake-<version>.zip` from the [latest release](../../releases/latest) and unzip it anywhere (the release page gives its SHA-256, so you can check it), or clone this repository. Then double-click **`Start_GazeWake.bat`** (or run `python run_gazewake.py`). A window opens and stays open while GazeWake runs, and your browser opens the viewer. GazeWake is not signed with a certificate, so Windows may warn about a file from the internet; compare the SHA-256, or read the files, which are plain text.
+2. **Get GazeWake.** Download `GazeWake-<version>.zip` from the [releases page](../../releases) and unzip it anywhere (the release page gives its SHA-256, so you can check it), or clone this repository. Then double-click **`Start_GazeWake.bat`** (or run `python run_gazewake.py`). A window opens and stays open while GazeWake runs, and your browser opens the viewer. GazeWake is not signed with a certificate, so Windows may warn about a file from the internet; compare the SHA-256, or read the files, which are plain text.
 3. **Choose your recordings.** The first time, GazeWake asks for the folder with your recording zips and remembers it. Do not unpack the zips.
 
 You need Windows 11 and a web browser (Microsoft Edge is the one that was tested). Without a GPS track, database or signals file you still get the video, the gaze and the eye-movement lanes. Useful options are `--data-root "FOLDER"` (the folder with the recordings), `--zip "FILE"` (one recording), `--choose-folder` and `--no-browser`; `--help` lists them all.

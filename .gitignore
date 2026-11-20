@@ -68,3 +68,12 @@ local_blocklist*
 
 # the pictures made from assets/logo.svg by tools/make_logo_images.py (PNG and ICO are binary: never committed)
 assets/build/
+
+# the Windows installer (tools/make_windows_app.py): everything it downloads or builds is a binary and goes to dist/ or assets/build/, never into git. These types are ignored everywhere,
+# so that a stray copy of a downloaded program cannot be staged by mistake (the commit hook, tools/check_staged.py, refuses binary files anyway)
+*.exe
+*.msi
+*.dll
+*.pyd
+*.ico
+*.cat

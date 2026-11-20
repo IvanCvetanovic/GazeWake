@@ -134,7 +134,7 @@ js/tracks.js    (tracks)         stacked signal tracks on a canvas with the shar
 js/lanes.js     (tracks)         fixation / saccade / blink lanes + the annotation lane
 js/annotations.js (tracks)       annotation model, creation by drag / key, editing, saving through api.js
 js/map.js       (map)            Leaflet map with the route and a moving marker, tile toggle
-vendor/leaflet/  (map)           leaflet.js, leaflet.css, LICENSE and vendor/README.md (pinned version, checksum) ONLY - no image files (the commit hook refuses binary files outside assets/screenshots/):
+vendor/leaflet/  (map)           leaflet.js, leaflet.css, LICENSE and vendor/README.md (pinned version, checksum) ONLY - no image files (the commit hook refuses binaries):
                                  use polylines and circle markers
 ```
 Ownership in the first build: **shell** = the five shell files + `index.html` + `css/app.css`; **tracks** = tracks/lanes/annotations + `css/tracks.css`; **map** = `map.js`, Leaflet, `css/map.css`; **data** = `neon.py`, `gpx.py`, `urbanheat.py`, `timeutil.py`, `session.py`, `tests/synthetic.py`; **server** = `server.py`, `recording.py`, `library.py`, `annotations.py`, `cli.py`, `run_gazewake.py`, `Start_GazeWake.bat`, `tools/run_tests.py`.

@@ -1,0 +1,251 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1236 780" width="1236" height="780" role="img" aria-labelledby="t d" font-family="'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif">
+  <title id="t">The GazeWake viewer: layout</title>
+  <desc id="d">A drawing of the layout of the GazeWake viewer in its dark look, with no recording or data in it. On the left, a side bar with the signals to show, a button that opens the analysis tools, a note on the alignment of the clocks and the keyboard keys. In the middle on top, the scene video of the eye tracker with a circle for the gaze point, and next to it the map with the walked route and a marker. Below, the timeline with two signal lines, lanes for fixations, saccades, blinks and recording events, a lane for your own notes and a red playhead. At the bottom, the playback bar with play, frame steps, speed, sound and a seek bar.</desc>
+  <defs>
+    <linearGradient id="scene" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#27303a"/><stop offset="1" stop-color="#0e1216"/></linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1236" height="780" rx="16" fill="#121212" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="28" y="28" width="252" height="724" rx="10" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="38" y="38" width="30" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M55 47 L49 53 L55 59" stroke="#f2f2f2" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="78" y="59" font-size="16" fill="#f2f2f2" font-weight="700">GazeWake</text>
+  <rect x="40" y="88" width="110" height="9" rx="4.5" fill="#f2f2f2" opacity="0.8"/>
+  <rect x="40" y="106" width="150" height="7" rx="3.5" fill="#c4c4c4" opacity="0.35"/>
+  <text x="40" y="140" font-size="12" fill="#f2f2f2" font-weight="700" letter-spacing="1">SIGNALS</text>
+  <rect x="40" y="152" width="228" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="40" y="166" width="182" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="40" y="180" width="228" height="98" rx="8" fill="none" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="50" y="192" width="15" height="15" rx="3" fill="#8ab4f8" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M53.5 200 L56.5 203 L61.5 196.5" stroke="#0b1220" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="74" y="196" width="120" height="7" rx="3.5" fill="#f2f2f2" opacity="0.55"/>
+  <rect x="228" y="196" width="22" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="50" y="222" width="15" height="15" rx="3" fill="#8ab4f8" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M53.5 230 L56.5 233 L61.5 226.5" stroke="#0b1220" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="74" y="226" width="96" height="7" rx="3.5" fill="#f2f2f2" opacity="0.55"/>
+  <rect x="228" y="226" width="22" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="50" y="252" width="15" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="74" y="256" width="140" height="7" rx="3.5" fill="#f2f2f2" opacity="0.55"/>
+  <rect x="228" y="256" width="22" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="40" y="290" width="228" height="32" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="154" y="310.32" font-size="12" fill="#f2f2f2" text-anchor="middle">Jump to the hottest minute</text>
+  <text x="40" y="354" font-size="12" fill="#f2f2f2" font-weight="700" letter-spacing="1">ANALYSIS</text>
+  <rect x="40" y="366" width="150" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="115" y="384.96" font-size="11" fill="#f2f2f2" text-anchor="middle">Open the analysis tools (M)</text>
+  <text x="40" y="420" font-size="12" fill="#8ab4f8" text-decoration="underline">Compare all walks</text>
+  <text x="40" y="456" font-size="12" fill="#f2f2f2" font-weight="700" letter-spacing="1">ABOUT THE ALIGNMENT</text>
+  <circle cx="44" cy="480" r="2" fill="#c4c4c4"/>
+  <rect x="54" y="476" width="218" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <circle cx="44" cy="504" r="2" fill="#c4c4c4"/>
+  <rect x="54" y="500" width="192" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <circle cx="44" cy="528" r="2" fill="#c4c4c4"/>
+  <rect x="54" y="524" width="210" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <circle cx="44" cy="552" r="2" fill="#c4c4c4"/>
+  <rect x="54" y="548" width="172" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <text x="40" y="594" font-size="12" fill="#f2f2f2" font-weight="700" letter-spacing="1">KEYBOARD</text>
+  <rect x="40" y="608" width="44" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="104" y="612" width="100" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="40" y="630" width="18" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="104" y="634" width="130" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="40" y="652" width="62" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="104" y="656" width="80" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="40" y="674" width="28" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="104" y="678" width="110" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="40" y="696" width="44" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="104" y="700" width="120" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="292" y="28" width="413" height="304" rx="8" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="304" y="51" font-size="14" fill="#f2f2f2" font-weight="700">Scene video</text>
+  <rect x="593" y="35" width="48" height="24" rx="6" fill="#8ab4f8"/>
+  <text x="617" y="51.32" font-size="12" fill="#0b1220" font-weight="600" text-anchor="middle">Gaze</text>
+  <rect x="647" y="35" width="48" height="24" rx="6" fill="#8ab4f8"/>
+  <text x="671" y="51.32" font-size="12" fill="#0b1220" font-weight="600" text-anchor="middle">Trail</text>
+  <path d="M292 66 L705 66" stroke="#4b4b4b" stroke-width="1" fill="none"/>
+  <rect x="302" y="76" width="393" height="246" rx="4" fill="url(#scene)" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M308 100 L308 82 L326 82" stroke="#c4c4c4" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round" opacity="0.45"/>
+  <path d="M689 100 L689 82 L671 82" stroke="#c4c4c4" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round" opacity="0.45"/>
+  <path d="M308 298 L308 316 L326 316" stroke="#c4c4c4" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round" opacity="0.45"/>
+  <path d="M689 298 L689 316 L671 316" stroke="#c4c4c4" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round" opacity="0.45"/>
+  <path d="M411.94 233.16 C449.94 169.16 489.94 229.16 521.94 193.16" stroke="#ffd24d" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" opacity="0.55"/>
+  <circle cx="529.94" cy="189.16" r="20" fill="none" stroke="#ffd24d" stroke-width="4"/>
+  <circle cx="529.94" cy="189.16" r="3.5" fill="#ffd24d"/>
+  <text x="498.5" y="306" font-size="12" fill="#c4c4c4" text-anchor="middle" opacity="0.8">scene video with the gaze point</text>
+  <rect x="713" y="28" width="495" height="304" rx="8" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="725" y="51" font-size="13" fill="#f2f2f2">Colour the route by:</text>
+  <rect x="863" y="35" width="130" height="24" rx="5" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="873" y="52" font-size="12" fill="#f2f2f2">Nothing</text>
+  <path d="M971 44 L977 50 L983 44" stroke="#f2f2f2" stroke-width="1.8" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="1011" y="38" width="16" height="16" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="1035" y="51" font-size="13" fill="#f2f2f2">Follow the marker</text>
+  <path d="M713 66 L1208 66" stroke="#4b4b4b" stroke-width="1" fill="none"/>
+  <rect x="723" y="76" width="475" height="222" rx="4" fill="#161616" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M762.583 76 L762.583 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M802.167 76 L802.167 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M841.75 76 L841.75 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M881.333 76 L881.333 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M920.917 76 L920.917 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M960.5 76 L960.5 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M1000.08 76 L1000.08 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M1039.67 76 L1039.67 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M1079.25 76 L1079.25 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M1118.83 76 L1118.83 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M1158.42 76 L1158.42 298" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M723 107.714 L1198 107.714" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M723 139.429 L1198 139.429" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M723 171.143 L1198 171.143" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M723 202.857 L1198 202.857" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M723 234.571 L1198 234.571" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M723 266.286 L1198 266.286" stroke="#262626" stroke-width="1" fill="none"/>
+  <path d="M864.25 199.44 C854.25 121.44 954.25 113.44 1024.25 131.44 C1094.25 147.44 1134.25 187.44 1094.25 231.44 C1054.25 269.44 944.25 263.44 894.25 243.44 C872.25 233.44 866.25 217.44 864.25 199.44 Z" stroke="#4f8fe8" stroke-width="9" fill="none" stroke-linejoin="round" stroke-linecap="round" opacity="0.28"/>
+  <path d="M864.25 199.44 C854.25 121.44 954.25 113.44 1024.25 131.44 C1094.25 147.44 1134.25 187.44 1094.25 231.44 C1054.25 269.44 944.25 263.44 894.25 243.44 C872.25 233.44 866.25 217.44 864.25 199.44 Z" stroke="#4f8fe8" stroke-width="4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="864.25" cy="199.44" r="7" fill="#4cb84f" stroke="#121212" stroke-width="2.5"/>
+  <circle cx="1024.25" cy="131.44" r="8" fill="#ff7a45" stroke="#ffffff" stroke-width="2.5"/>
+  <rect x="731" y="84" width="30" height="26" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="746" y="102.04" font-size="14" fill="#f2f2f2" text-anchor="middle">+</text>
+  <rect x="731" y="116" width="30" height="26" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="746" y="134.04" font-size="14" fill="#f2f2f2" text-anchor="middle">−</text>
+  <rect x="731" y="148" width="30" height="26" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="746" y="164.96" font-size="11" fill="#f2f2f2" text-anchor="middle">Fit</text>
+  <rect x="1074" y="84" width="116" height="30" rx="6" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M1084 99 L1108 99" stroke="#4f8fe8" stroke-width="4" fill="none"/>
+  <text x="1116" y="103" font-size="12" fill="#f2f2f2">Route</text>
+  <rect x="731" y="280" width="56" height="10" fill="none" stroke="#c4c4c4" stroke-width="1.5" opacity="0.8"/>
+  <text x="737" y="274" font-size="10" fill="#c4c4c4">scale bar</text>
+  <rect x="725" y="306" width="15" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="747" y="318" font-size="12" fill="#f2f2f2">Show map background (off until you switch it on)</text>
+  <rect x="292" y="340" width="916" height="326" rx="8" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="304" y="348" width="15" height="15" rx="3" fill="#8ab4f8" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M307.5 356 L310.5 359 L315.5 352.5" stroke="#0b1220" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="326" y="361" font-size="12" fill="#f2f2f2">Follow playhead</text>
+  <rect x="432" y="345" width="26" height="22" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="445" y="360.68" font-size="13" fill="#f2f2f2" text-anchor="middle">−</text>
+  <rect x="462" y="345" width="26" height="22" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="475" y="360.68" font-size="13" fill="#f2f2f2" text-anchor="middle">+</text>
+  <rect x="494" y="345" width="112" height="22" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="550" y="359.96" font-size="11" fill="#f2f2f2" text-anchor="middle">Whole recording</text>
+  <text x="1196" y="361" font-size="11" fill="#c4c4c4" text-anchor="end">Wheel: zoom · Shift + drag: mark a time span</text>
+  <text x="304" y="384" font-size="11" fill="#c4c4c4">Clock time</text>
+  <text x="304" y="402" font-size="11" fill="#c4c4c4">Video time</text>
+  <path d="M468 408 L1192 408" stroke="#4b4b4b" stroke-width="1" fill="none"/>
+  <path d="M468 402 L468 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M528.333 402 L528.333 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M588.667 402 L588.667 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M649 402 L649 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M709.333 402 L709.333 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M769.667 402 L769.667 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M830 402 L830 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M890.333 402 L890.333 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M950.667 402 L950.667 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M1011 402 L1011 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M1071.33 402 L1071.33 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M1131.67 402 L1131.67 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <path d="M1192 402 L1192 408" stroke="#c4c4c4" stroke-width="1" fill="none"/>
+  <rect x="468" y="414" width="724" height="50" fill="#171717"/>
+  <rect x="304" y="416" width="9" height="9" rx="2" fill="#e56ba6"/>
+  <text x="318" y="425" font-size="12" fill="#f2f2f2" font-weight="700">Signal 1</text>
+  <rect x="304" y="434" width="50" height="12" rx="6" fill="#f2f2f2" opacity="0.75"/>
+  <rect x="360" y="438" width="26" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="304" y="452" width="78" height="5" rx="2.5" fill="#c4c4c4" opacity="0.35"/>
+  <path d="M474 446.6 L563 443.56 L652 439 L741 437.1 L830 435.2 L919 433.68 L1008 431.4 L1097 430.64 L1186 428.36" stroke="#e56ba6" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="468" y="468" width="724" height="50" fill="#171717"/>
+  <rect x="304" y="470" width="9" height="9" rx="2" fill="#4cb84f"/>
+  <text x="318" y="479" font-size="12" fill="#f2f2f2" font-weight="700">Signal 2</text>
+  <rect x="304" y="488" width="50" height="12" rx="6" fill="#f2f2f2" opacity="0.75"/>
+  <rect x="360" y="492" width="26" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="304" y="506" width="78" height="5" rx="2.5" fill="#c4c4c4" opacity="0.35"/>
+  <path d="M474 496.8 L563 494.9 L652 496.8 L741 489.96 L830 491.1 L919 485.4 L1008 486.16 L1097 481.6 L1186 480.84" stroke="#4cb84f" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="304" y="543" font-size="12" fill="#f2f2f2">Fixations</text>
+  <path d="M468 550 L1192 550" stroke="#2a2a2a" stroke-width="1" fill="none"/>
+  <rect x="468" y="531" width="50.68" height="16" rx="1" fill="#3f7fe0"/>
+  <rect x="525.92" y="531" width="50.68" height="16" rx="1" fill="#3f7fe0"/>
+  <rect x="591.08" y="531" width="72.4" height="16" rx="1" fill="#3f7fe0"/>
+  <rect x="677.96" y="531" width="36.2" height="16" rx="1" fill="#3f7fe0"/>
+  <rect x="728.64" y="531" width="72.4" height="16" rx="1" fill="#3f7fe0"/>
+  <rect x="815.52" y="531" width="28.96" height="16" rx="1" fill="#3f7fe0"/>
+  <rect x="866.2" y="531" width="79.64" height="16" rx="1" fill="#3f7fe0"/>
+  <rect x="960.32" y="531" width="28.96" height="16" rx="1" fill="#3f7fe0"/>
+  <rect x="1003.76" y="531" width="86.88" height="16" rx="1" fill="#3f7fe0"/>
+  <rect x="1105.12" y="531" width="86.88" height="16" rx="1" fill="#3f7fe0"/>
+  <text x="304" y="567" font-size="12" fill="#f2f2f2">Saccades</text>
+  <path d="M468 574 L1192 574" stroke="#2a2a2a" stroke-width="1" fill="none"/>
+  <rect x="518.68" y="555" width="3.62" height="16" rx="1" fill="#e0622e"/>
+  <rect x="580.22" y="555" width="3.62" height="16" rx="1" fill="#e0622e"/>
+  <rect x="667.1" y="555" width="7.24" height="16" rx="1" fill="#e0622e"/>
+  <rect x="717.78" y="555" width="3.62" height="16" rx="1" fill="#e0622e"/>
+  <rect x="808.28" y="555" width="3.62" height="16" rx="1" fill="#e0622e"/>
+  <rect x="848.1" y="555" width="10.86" height="16" rx="1" fill="#e0622e"/>
+  <rect x="949.46" y="555" width="3.62" height="16" rx="1" fill="#e0622e"/>
+  <rect x="992.9" y="555" width="7.24" height="16" rx="1" fill="#e0622e"/>
+  <rect x="1094.26" y="555" width="7.24" height="16" rx="1" fill="#e0622e"/>
+  <text x="304" y="591" font-size="12" fill="#f2f2f2">Blinks</text>
+  <path d="M468 598 L1192 598" stroke="#2a2a2a" stroke-width="1" fill="none"/>
+  <rect x="540.4" y="579" width="5.792" height="16" rx="1" fill="#e4584f"/>
+  <rect x="627.28" y="579" width="5.792" height="16" rx="1" fill="#e4584f"/>
+  <rect x="764.84" y="579" width="5.792" height="16" rx="1" fill="#e4584f"/>
+  <rect x="902.4" y="579" width="5.792" height="16" rx="1" fill="#e4584f"/>
+  <rect x="1032.72" y="579" width="5.792" height="16" rx="1" fill="#e4584f"/>
+  <rect x="1141.32" y="579" width="5.792" height="16" rx="1" fill="#e4584f"/>
+  <text x="304" y="615" font-size="12" fill="#f2f2f2">Recording events</text>
+  <path d="M468 622 L1192 622" stroke="#2a2a2a" stroke-width="1" fill="none"/>
+  <rect x="1188.38" y="603" width="3.62" height="16" rx="1" fill="#9b87e8"/>
+  <text x="304" y="645" font-size="12" fill="#f2f2f2" font-weight="700">Annotations</text>
+  <text x="400" y="645" font-size="11" fill="#c4c4c4">your own notes</text>
+  <rect x="525.92" y="632" width="130.32" height="18" rx="3" fill="#9b87e8" opacity="0.9"/>
+  <text x="533.92" y="645" font-size="11" fill="#1a1a1a" font-weight="600">Note</text>
+  <rect x="699.68" y="632" width="159.28" height="18" rx="3" fill="#9b87e8" opacity="0.9"/>
+  <text x="707.68" y="645" font-size="11" fill="#1a1a1a" font-weight="600">Note</text>
+  <rect x="1028" y="630" width="78" height="22" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="1067" y="644.96" font-size="11" fill="#f2f2f2" text-anchor="middle">Save notes</text>
+  <rect x="1110" y="630" width="78" height="22" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="1149" y="644.96" font-size="11" fill="#f2f2f2" text-anchor="middle">Save table</text>
+  <path d="M728.64 406 L728.64 658" stroke="#ff5a5a" stroke-width="2" fill="none"/>
+  <path d="M722.64 402 L734.64 402 L728.64 410 Z" stroke="#ff5a5a" stroke-width="1" fill="#ff5a5a" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="292" y="674" width="916" height="78" rx="8" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="304" y="684" width="32" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M314 693 L314 705" stroke="#f2f2f2" stroke-width="2" fill="none"/>
+  <path d="M326 693 L317 699 L326 705 Z" stroke="#f2f2f2" stroke-width="1" fill="#f2f2f2" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="340" y="684" width="32" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M356 693 L348 699 L356 705 Z M364 693 L356 699 L364 705 Z" stroke="#f2f2f2" stroke-width="1" fill="#f2f2f2" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="376" y="684" width="32" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M386 693 L386 705" stroke="#f2f2f2" stroke-width="2" fill="none"/>
+  <path d="M398 693 L389 699 L398 705 Z" stroke="#f2f2f2" stroke-width="1" fill="#f2f2f2" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="416" y="684" width="76" height="30" rx="6" fill="#8ab4f8"/>
+  <path d="M434 692 L434 706 L446 699 Z" stroke="#0b1220" stroke-width="1" fill="#0b1220" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="454" y="704" font-size="13" fill="#0b1220" font-weight="700">Play</text>
+  <rect x="500" y="684" width="32" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M510 693 L519 699 L510 705 Z" stroke="#f2f2f2" stroke-width="1" fill="#f2f2f2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M522 693 L522 705" stroke="#f2f2f2" stroke-width="2" fill="none"/>
+  <rect x="536" y="684" width="32" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M544 693 L552 699 L544 705 Z M552 693 L560 699 L552 705 Z" stroke="#f2f2f2" stroke-width="1" fill="#f2f2f2" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="572" y="684" width="32" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M582 693 L591 699 L582 705 Z" stroke="#f2f2f2" stroke-width="1" fill="#f2f2f2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M594 693 L594 705" stroke="#f2f2f2" stroke-width="2" fill="none"/>
+  <rect x="620" y="684" width="44" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="642" y="702.96" font-size="11" fill="#f2f2f2" text-anchor="middle">0.25×</text>
+  <rect x="666" y="684" width="44" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="688" y="702.96" font-size="11" fill="#f2f2f2" text-anchor="middle">0.5×</text>
+  <rect x="712" y="684" width="44" height="30" rx="6" fill="#8ab4f8"/>
+  <text x="734" y="702.96" font-size="11" fill="#0b1220" font-weight="600" text-anchor="middle">1×</text>
+  <rect x="758" y="684" width="44" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="780" y="702.96" font-size="11" fill="#f2f2f2" text-anchor="middle">2×</text>
+  <rect x="816" y="684" width="78" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="855" y="703.32" font-size="12" fill="#f2f2f2" text-anchor="middle">Sound</text>
+  <text x="900" y="692" font-size="10" fill="#c4c4c4">Video time</text>
+  <rect x="900" y="700" width="92" height="12" rx="6" fill="#f2f2f2" opacity="0.8"/>
+  <text x="1010" y="692" font-size="10" fill="#c4c4c4">Clock time</text>
+  <rect x="1010" y="700" width="84" height="12" rx="6" fill="#f2f2f2" opacity="0.8"/>
+  <text x="1112" y="692" font-size="10" fill="#c4c4c4">Frame</text>
+  <rect x="1112" y="700" width="66" height="12" rx="6" fill="#f2f2f2" opacity="0.8"/>
+  <rect x="304" y="730" width="892" height="12" rx="6" fill="#2c2c2c"/>
+  <rect x="304" y="730" width="321.12" height="12" rx="6" fill="#ff5a5a"/>
+  <rect x="393.2" y="732" width="553.04" height="8" rx="3" fill="none" stroke="#8ab4f8" stroke-width="1.5" opacity="0.9"/>
+  <circle cx="625.12" cy="736" r="7" fill="#ff5a5a" stroke="#121212" stroke-width="2"/>
+  <circle cx="292" cy="28" r="14" fill="#ff9a4d" stroke="#121212" stroke-width="3"/>
+  <text x="292" y="33.5" font-size="15" fill="#1a1a1a" font-weight="700" text-anchor="middle">1</text>
+  <circle cx="713" cy="28" r="14" fill="#ff9a4d" stroke="#121212" stroke-width="3"/>
+  <text x="713" y="33.5" font-size="15" fill="#1a1a1a" font-weight="700" text-anchor="middle">2</text>
+  <circle cx="292" cy="340" r="14" fill="#ff9a4d" stroke="#121212" stroke-width="3"/>
+  <text x="292" y="345.5" font-size="15" fill="#1a1a1a" font-weight="700" text-anchor="middle">3</text>
+  <circle cx="292" cy="674" r="14" fill="#ff9a4d" stroke="#121212" stroke-width="3"/>
+  <text x="292" y="679.5" font-size="15" fill="#1a1a1a" font-weight="700" text-anchor="middle">4</text>
+  <circle cx="28" cy="28" r="14" fill="#ff9a4d" stroke="#121212" stroke-width="3"/>
+  <text x="28" y="33.5" font-size="15" fill="#1a1a1a" font-weight="700" text-anchor="middle">5</text>
+</svg>

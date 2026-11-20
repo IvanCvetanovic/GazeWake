@@ -3,8 +3,7 @@
     python -I -B -X utf8 tools/make_logo_images.py [--out FOLDER] [--svg FILE] [--edge PATH] [--lock-dir FOLDER] [--min-free-gb 3] [--keep-raw FOLDER]
 
 Writes into assets/build/ (or --out). That folder is git-ignored on purpose: a PNG or an ICO is a binary file, and the commit hook (tools/check_staged.py, rule 4) refuses
-binary files; the one exception it makes, a hash-listed PNG of made-up demo data in assets/screenshots/, is not for these pictures, and the README shows the logo as the
-SVG. The pictures are for people to look at and to upload by hand (the social preview of a repository, a favicon):
+binary files, and the README shows only the SVG. The pictures are for people to look at and to upload by hand (the social preview of a repository, a favicon):
     logo_1024.png  logo_512.png  logo_256.png  logo_128.png   the logo with transparent corners
     favicon.ico                                                PNG pictures of 16, 32, 48 and 256 pixels in one ICO file
     social_preview.png                                         1280 x 640: the logo on the dark-blue background, the name and a one-line tagline (nothing else)

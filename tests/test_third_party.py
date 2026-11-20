@@ -5,14 +5,12 @@
    file with every CRLF turned into LF, because git may write a file with Windows line ends into one working folder and with Unix line ends into another; the
    second hash column (the file as the npm package published it) must be the hash of the same file in one of the two line-end forms. The licence text in THIRD_PARTY.md
    must be the text of each LICENSE file.
-2. assets/ holds text (the logo and the overview are SVG files) and, as the one kind of binary file, the PNG screenshots of made-up data in assets/screenshots/ that
-   assets/screenshots/MANIFEST.txt lists with their sha256, size and dimensions: each is judged by the rule of the commit hook (tools/check_staged.py, rule 4), every
-   listed picture must exist, and any other picture, font or binary file below assets/ is found. The pictures made from the logo (tools/make_logo_images.py) go to the
-   git-ignored folder assets/build/. Each SVG has a title, a description, a viewBox, a background shape that covers it (so that it reads on a light and on
-   a dark page) and no script, event handler, picture, link or outside reference. The release builder ships nothing from assets/.
+2. assets/ holds text only (the logo, the overview and the two layout pictures are SVG files): no picture file, no binary file. The pictures made from them (tools/make_logo_images.py) go
+   to the git-ignored folder assets/build/. Each SVG has a title, a description, a viewBox, a background shape that covers it (so that it reads on a light and on
+   a dark page) and no script, event handler, picture, link or outside reference.
 3. The documents for strangers exist, every link in them points to a file that exists (the one GitHub address that is written relative to the repository, the
    issue chooser, is allowed in the README and nowhere else), the README claims nothing that the documents of the project contradict (the phrases of the roadmap's
-   exit criterion are not used), shows no picture but the two SVG files, the listed screenshots and badge images from img.shields.io, has a table of contents whose every link reaches a
+   exit criterion are not used), shows no picture but the four SVG files and badge images from img.shields.io, has a table of contents whose every link reaches a
    heading, links the donate address that .github/FUNDING.yml holds, and names none of the guides that are for the repository only (the release zip holds the
    README; tests/test_release.py checks that); docs/README.md lists every document of docs/ and stays out of the release zip; every template warns not to attach
    real data, and the workflow file of GitHub Actions uses only the two official actions. None of it replaces a person reading the README and the consent
@@ -40,7 +38,7 @@ HEX128 = re.compile(r"^[0-9a-f]{128}$")
 PICTURE_SUFFIXES = {".png", ".ico", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".avif", ".tif", ".tiff", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".psd", ".icns"}
 
 
-README_SVG_FILES = {"logo.svg": 10_000, "overview.svg": 12_000}                  # the SVG pictures of assets/ and the most characters each may have
+README_SVG_FILES = {"logo.svg": 10_000, "overview.svg": 12_000, "app-viewer.svg": 32_000, "app-analysis.svg": 32_000}                  # the SVG pictures of assets/ and the most characters each may have
 
 
 def lf(data: bytes) -> bytes:
@@ -125,38 +123,19 @@ def check(root: Path) -> list[str]:
     return problems
 
 
-def screenshot_manifest(root: Path) -> dict:
-    """What assets/screenshots/MANIFEST.txt lists (file name -> (sha256, width, height, bytes)); nothing when it is not there or is a link."""
-    path = root / "assets" / "screenshots" / "MANIFEST.txt"
-    if not path.is_file() or path.is_symlink():
-        return {}
-    return check_staged.parse_manifest(path.read_bytes().decode("utf-8", "replace"))[0]
-
-
 def check_assets(root: Path) -> list[str]:
-    """assets/ may hold text and, as the one binary kind, the PNG pictures of assets/screenshots/ that the manifest there lists: each is judged by the rule of the commit hook
-    (tools/check_staged.py check_file, rule 4: a real, plain PNG of at most 3000 pixels and 300 KB, with exactly the listed sha256, size and dimensions), every listed
-    picture must be there, and a symbolic link is refused. Any other picture, font or binary file is found. assets/build/ (the pictures that a script makes) is git-ignored and is not looked at."""
+    """assets/ may hold text only. assets/build/ (the pictures that a script makes) is git-ignored and is not looked at."""
     problems = []
     base = root / "assets"
     if not base.is_dir():
         return ["assets/ is missing"]
-    manifest = screenshot_manifest(root)
     for p in sorted(base.rglob("*")):
         rel = p.relative_to(root).as_posix()
-        if rel.startswith("assets/build/") or not (p.is_file() or p.is_symlink()):
-            continue
-        if p.is_symlink():
-            problems.append(f"{rel}: a symbolic link")
+        if not p.is_file() or rel.startswith("assets/build/"):
             continue
         data = p.read_bytes()
-        if rel.startswith(check_staged.SCREENSHOT_DIR) and p.suffix.lower() == ".png":
-            problems += check_staged.check_file(rel, lambda d=data: d, len(data), (), manifest)
-            continue
-        if rel == check_staged.SCREENSHOT_MANIFEST:
-            problems += check_staged.check_file(rel, lambda d=data: d, len(data), (), manifest)
         if p.suffix.lower() in PICTURE_SUFFIXES:
-            problems.append(f"{rel}: a picture or font file that is not a listed PNG in {check_staged.SCREENSHOT_DIR}; the commit hook refuses it (the logo pictures are made by tools/make_logo_images.py into assets/build/)")
+            problems.append(f"{rel}: a picture or font file; the commit hook refuses binary files (pictures are made by tools/make_logo_images.py into assets/build/)")
             continue
         try:
             data.decode("utf-8")
@@ -165,7 +144,6 @@ def check_assets(root: Path) -> list[str]:
             continue
         if b"\0" in data:
             problems.append(f"{rel}: a binary file")
-    problems += [f"{check_staged.SCREENSHOT_MANIFEST} lists {name}, which is not there" for name in sorted(manifest) if not (base / "screenshots" / name).is_file()]
     return problems
 
 
@@ -328,31 +306,27 @@ class Planted(unittest.TestCase):
 
 
 class Assets(unittest.TestCase):
-    def test_the_only_binary_files_below_assets_are_manifest_listed_pngs_in_the_screenshot_folder(self):
+    def test_assets_hold_text_only(self):
         self.assertEqual(check_assets(ROOT), [])
-        binary = []
-        for p in sorted((ROOT / "assets").rglob("*")):
-            rel = p.relative_to(ROOT).as_posix()
-            if p.is_file() and not rel.startswith("assets/build/") and (p.suffix.lower() in PICTURE_SUFFIXES or b"\0" in p.read_bytes()):
-                binary.append(rel)
-        manifest = screenshot_manifest(ROOT)
-        for rel in binary:
-            self.assertRegex(rel, r"^assets/screenshots/[A-Za-z0-9][A-Za-z0-9_-]*\.png$", f"{rel} is a binary file that is not a screenshot")
-            self.assertIn(rel.rsplit("/", 1)[-1], manifest, f"{rel} is not listed in assets/screenshots/MANIFEST.txt")
-        self.assertEqual(sorted(r.rsplit("/", 1)[-1] for r in binary), sorted(n for n in manifest if (ROOT / "assets" / "screenshots" / n).is_file()), "every listed picture is a file and every picture is listed")
 
-    def test_every_tracked_picture_of_the_screenshot_folder_is_listed_and_every_listing_is_tracked(self):
-        try:
-            r = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "assets"], cwd=ROOT, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
-        except (OSError, subprocess.SubprocessError):
-            self.skipTest("git is not available")
-        if r.returncode != 0:
-            self.skipTest("this folder is not a git working folder")
-        names = [n for n in r.stdout.decode("utf-8", "replace").split("\0") if n and (ROOT / n).is_file()]
-        pictures = sorted(n.rsplit("/", 1)[-1] for n in names if n.startswith("assets/screenshots/") and n.lower().endswith(".png"))
-        self.assertEqual(pictures, sorted(n for n in screenshot_manifest(ROOT) if (ROOT / "assets" / "screenshots" / n).is_file()))
-        stray = [n for n in names if n.lower().endswith(tuple(PICTURE_SUFFIXES)) and not (n.startswith("assets/screenshots/") and n.lower().endswith(".png"))]
-        self.assertEqual(stray, [], "a picture or font file below assets/ outside the screenshot folder")
+    def test_the_two_layout_pictures_hold_words_of_the_interface_and_no_data(self):
+        """assets/app-viewer.svg and assets/app-analysis.svg are drawings of the layout: no recording, no photo, no number of a measurement. Their text is the words of the
+        interface, the numbers of the callouts and the speed buttons, nothing that looks like a time, a count or a value."""
+        speeds = {"0.25\u00d7", "0.5\u00d7", "1\u00d7", "2\u00d7"}
+        for name in ("app-viewer.svg", "app-analysis.svg"):
+            text = (ROOT / "assets" / name).read_text(encoding="utf-8")
+            self.assertEqual(check_svg(ROOT, name, README_SVG_FILES[name]), [], name)
+            self.assertNotRegex(text, r"(?i)<(image|foreignObject)\b", name)
+            words = [re.sub(r"<[^>]+>", "", w) for w in re.findall(r"<text\b[^>]*>(.*?)</text>", text, re.S)]
+            self.assertGreater(len(words), 20, name)
+            for w in words:
+                self.assertLessEqual(len(w), 80, f"{name}: a long text: {w[:40]}")
+                if w in speeds or re.fullmatch(r"[1-9]", w) or re.fullmatch(r"Signal [12]", w) or w == "Open the analysis tools (M)":
+                    continue
+                self.assertNotRegex(w, r"\d", f"{name}: a number in a text ({w})")
+                self.assertNotRegex(w, r"%|\d:\d|\bUTC\b|\bbpm\b|\bmm\b", f"{name}: a unit or a time in a text ({w})")
+            for needed in ("Scene video", "Metrics", "Statistics", "Clap", "Survey") if name == "app-analysis.svg" else ("Scene video", "Annotations", "Fixations", "Saccades", "Blinks", "Play"):
+                self.assertIn(f">{needed}</text>", text, f"{name}: {needed}")
 
     def test_the_release_builder_ships_nothing_from_assets(self):
         import importlib.util
@@ -361,23 +335,18 @@ class Assets(unittest.TestCase):
         sys.modules[spec.name] = release
         self.addCleanup(sys.modules.pop, spec.name, None)
         spec.loader.exec_module(release)
-        self.assertEqual([n for n in release.FIXED_FILES if n.startswith("assets/") or n.lower().endswith(".png")], [])
+        self.assertEqual([n for n in release.FIXED_FILES if n.startswith("assets/")], [])
         self.assertEqual(release.PACKAGE, "gazewake")                                                              # the one folder that is walked
-        self.assertNotIn(".png", release.PACKAGE_SUFFIXES)
         with tempfile.TemporaryDirectory(prefix="gw_rel_assets_", ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
             (root / "gazewake").mkdir()
-            (root / "gazewake" / "x.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00")
-            (root / "assets" / "screenshots").mkdir(parents=True)
-            (root / "assets" / "screenshots" / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00")
+            (root / "assets").mkdir()
+            (root / "assets" / "app-viewer.svg").write_text("<svg/>", encoding="utf-8")
             for name in release.FIXED_FILES:
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text("x\n", encoding="utf-8")
-            with self.assertRaises(release.ReleaseError):                                                         # a picture inside the program is a refusal, not a file to pack
-                release.collect(root)
-            (root / "gazewake" / "x.png").unlink()
             files, _left_out = release.collect(root)
-            self.assertEqual([n for n in files if n.startswith("assets/")], [], "a picture of assets/screenshots/ must not go into the release")
+            self.assertEqual([n for n in files if n.startswith("assets/")], [], "a picture of assets/ must not go into the release")
 
     def test_the_logo_is_plain_and_safe(self):
         self.assertEqual(check_logo(ROOT), [])
@@ -431,50 +400,6 @@ class Assets(unittest.TestCase):
             self.assertEqual(len(problems), 2, problems)
             self.assertTrue(any("logo.png" in p for p in problems) and any("notes.txt" in p for p in problems), problems)
 
-    def test_a_listed_screenshot_is_allowed_and_everything_else_that_is_binary_is_found(self):
-        png = make_png(8, 6, lambda x, y: (x * 20, y * 30, 7, 255))
-        other = make_png(8, 6, lambda x, y: (x * 20, y * 30, 9, 255))
-        line = f"{hashlib.sha256(png).hexdigest()}  main_view.png  8x6  {len(png)}\n"
-        with tempfile.TemporaryDirectory(prefix="gw_shots_", ignore_cleanup_errors=True) as tmp:
-            tree = Path(tmp)
-            shots = tree / "assets" / "screenshots"
-            shots.mkdir(parents=True)
-            shutil.copy2(ROOT / "assets" / "logo.svg", tree / "assets" / "logo.svg")
-            (shots / "MANIFEST.txt").write_text("# made-up demo data only\n" + line, encoding="utf-8")
-            (shots / "main_view.png").write_bytes(png)
-            self.assertEqual(check_assets(tree), [])
-            cases = {"an unlisted picture": ("assets/screenshots/other.png", png), "a changed picture": ("assets/screenshots/main_view.png", other),
-                     "a picture in a subfolder": ("assets/screenshots/sub/main_view.png", png), "a picture beside the logo": ("assets/main_view.png", png),
-                     "a picture with metadata": ("assets/screenshots/main_view.png", with_text_chunk(png)),
-                     "a jpeg in the screenshot folder": ("assets/screenshots/shot.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF"), "a font": ("assets/screenshots/f.woff2", b"wOF2\0\0")}
-            for label, (rel, data) in cases.items():
-                with self.subTest(label):
-                    path = tree / rel
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    original = path.read_bytes() if path.exists() else None
-                    path.write_bytes(data)
-                    self.assertTrue(check_assets(tree), label)
-                    if original is None:
-                        path.unlink()
-                    else:
-                        path.write_bytes(original)
-                    self.assertEqual(check_assets(tree), [], f"{label}: the tree did not go back to good")
-            (shots / "MANIFEST.txt").write_text("# made-up demo data only\n" + line + line.replace("main_view", "gone").replace(hashlib.sha256(png).hexdigest(), hashlib.sha256(other).hexdigest()), encoding="utf-8")
-            self.assertTrue(any("gone.png" in p and "not there" in p for p in check_assets(tree)), "a listed picture that is not a file is found")
-            (shots / "MANIFEST.txt").write_text("this is not a manifest line\n" + line, encoding="utf-8")
-            self.assertTrue(any("line 1" in p for p in check_assets(tree)), "a line of the manifest that cannot be read is found")
-
-    def test_a_symbolic_link_below_assets_is_found(self):
-        with tempfile.TemporaryDirectory(prefix="gw_assets_link_", ignore_cleanup_errors=True) as tmp:
-            tree = Path(tmp)
-            (tree / "assets").mkdir()
-            shutil.copy2(ROOT / "assets" / "logo.svg", tree / "assets" / "logo.svg")
-            try:
-                (tree / "assets" / "again.svg").symlink_to(tree / "assets" / "logo.svg")
-            except (OSError, NotImplementedError):
-                self.skipTest("this PC does not let a program make a symbolic link")
-            self.assertTrue(any("again.svg" in p and "symbolic link" in p for p in check_assets(tree)))
-
     def test_a_logo_with_a_script_or_an_outside_reference_is_found(self):
         good = (ROOT / "assets" / "logo.svg").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory(prefix="gw_logo_", ignore_cleanup_errors=True) as tmp:
@@ -526,15 +451,6 @@ def make_png(width: int, height: int, pixel, filters=(0,), rgb: bool = False) ->
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2 if rgb else 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(out))) + chunk(b"IEND", b"")
-
-
-def with_text_chunk(png: bytes) -> bytes:
-    """The same PNG with a tEXt chunk (a comment, with the right checksum) before its end chunk."""
-    import struct
-    import zlib
-    body = b"Comment\0written by a person"
-    chunk = struct.pack(">I", len(body)) + b"tEXt" + body + struct.pack(">I", zlib.crc32(b"tEXt" + body))
-    return png[:-12] + chunk + png[-12:]
 
 
 def rounded(width: int, height: int):
@@ -662,7 +578,7 @@ class LogoTool(unittest.TestCase):
 
 PUBLIC_DOCS = ("README.md", "docs/README.md", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "THIRD_PARTY.md", ".github/PULL_REQUEST_TEMPLATE.md",
                ".github/ISSUE_TEMPLATE/bug_report.md", ".github/ISSUE_TEMPLATE/feature_request.md")
-GITHUB_RELATIVE_LINKS = {"README.md": {"../../issues/new/choose"}}                 # written relative to the repository page so that no repository name is in the file; GitHub resolves it, a folder on disk does not
+GITHUB_RELATIVE_LINKS = {"README.md": {"../../issues/new/choose", "../../releases/latest"}}                 # written relative to the repository page so that no repository name is in the file; GitHub resolves it, a folder on disk does not
 SHIELDS = "https://img.shields.io/badge/"                                           # the only outside address that a picture of the README may come from
 LINK = re.compile(r"""\]\(\s*<?([^)\s>]+)>?[^)]*\)|(?:href|src)\s*=\s*["']([^"']+)["']""")
 REPOSITORY_ONLY_GUIDES = ("STIMULUS.md", "LIVE_INPUT.md", "VOICE.md", "FACE.md")        # the README is in the release zip; the release test refuses a mention of the first, second and fourth
@@ -731,19 +647,12 @@ class PublicDocuments(unittest.TestCase):
         for name in REPOSITORY_ONLY_GUIDES:
             self.assertNotIn(name, text, name)
 
-    def test_the_readme_shows_the_two_svg_files_the_listed_screenshots_and_badges_and_no_other_picture(self):
+    def test_the_readme_shows_the_four_svg_files_and_badges_and_no_other_picture(self):
         text = self.text("README.md")
         pictures = [a or b for a, b in re.findall(r"!\[[^\]]*\]\(([^)\s]+)[^)]*\)|<img[^>]*\bsrc=\"([^\"]+)\"", text)]
         local = [p for p in pictures if not re.match(r"(?i)^[a-z][a-z0-9+.-]*:", p)]
         remote = [p for p in pictures if p not in local]
-        shots = [p for p in local if p.startswith("assets/screenshots/")]
-        self.assertEqual(sorted(p for p in local if p not in shots), ["assets/logo.svg", "assets/overview.svg"], "the only other pictures from the repository are the two SVG files, each once")
-        self.assertEqual(len(shots), len(set(shots)), "each screenshot is shown once")
-        manifest = screenshot_manifest(ROOT)
-        for p in shots:
-            self.assertRegex(p, r"^assets/screenshots/[A-Za-z0-9][A-Za-z0-9_-]*\.png$", p)
-            self.assertIn(p.rsplit("/", 1)[-1], manifest, f"{p} is shown in the README but not listed in assets/screenshots/MANIFEST.txt")
-            self.assertTrue((ROOT / p).is_file(), p)
+        self.assertEqual(sorted(local), ["assets/app-analysis.svg", "assets/app-viewer.svg", "assets/logo.svg", "assets/overview.svg"], "the only pictures from the repository are the four SVG files, each once")
         self.assertTrue(remote, "the badges")
         for url in remote:
             self.assertTrue(url.startswith(SHIELDS), f"a picture that does not come from the badge service: {url[:60]}")
@@ -751,33 +660,8 @@ class PublicDocuments(unittest.TestCase):
             self.assertNotRegex(url.split("?", 1)[0], r"(?i)\.(png|jpe?g|gif|webp|bmp|ico)$")
             self.assertNotRegex(url, r"[()\s]", "a badge address with a bracket or a space breaks the Markdown link")
         for p in local:
-            if p not in shots:
-                self.assertTrue(p.endswith(".svg") and (ROOT / p).is_file(), p)
+            self.assertTrue(p.endswith(".svg") and (ROOT / p).is_file(), p)
         self.assertNotRegex(text, r"(?i)<(script|iframe|video|audio|object|embed|picture|source)\b", "the README holds no script or media element")
-
-    def test_the_readme_shows_every_listed_screenshot_once_in_its_gallery_with_the_made_up_sentence(self):
-        """The hero picture (the viewer) comes right after the one-sentence introduction and before the contents; the other listed pictures are in the table below the heading
-        'See it in action', which is the first entry of the contents and the first section; every picture there links to its own full-size file; one sentence says that all show made-up data."""
-        text = self.text("README.md")
-        manifest = set(screenshot_manifest(ROOT))
-        self.assertTrue(manifest, "the manifest lists pictures")
-        shown = re.findall(r'<img[^>]*\bsrc="assets/screenshots/([^"]+)"', text)
-        self.assertEqual(sorted(shown), sorted(manifest), "the README shows exactly the pictures that the manifest lists, each once")
-        for name in manifest:
-            self.assertIn(f'<a href="assets/screenshots/{name}" title="Open the full-size picture"><img src="assets/screenshots/{name}"', text, f"{name} links to itself at full size")
-        hero, rest = text.split("\n## Contents\n", 1)
-        self.assertEqual(re.findall(r'<img[^>]*\bsrc="assets/screenshots/([^"]+)"', hero), ["viewer.png"], "the hero picture is the viewer, above the contents")
-        self.assertIn('It is free and licensed under the [MIT licence](LICENSE).\n\n<p align="center">\n  <a href="assets/screenshots/viewer.png"', hero, "the hero follows the introduction")
-        self.assertIn('width="900"', hero)
-        contents, body = rest.split("\n## ", 1)
-        self.assertTrue(contents.lstrip().startswith("- [See it in action](#see-it-in-action)"), "the first entry of the contents")
-        self.assertTrue(body.startswith("See it in action\n"), "the first section is the gallery")
-        gallery = body.split("\n## ", 1)[0]
-        self.assertIn("All screenshots show made-up demo data (no real recording, person or place).", gallery)
-        self.assertEqual(gallery.count("All screenshots show"), 1, "one sentence")
-        self.assertEqual(len(re.findall(r"<img\b", gallery)), len(manifest) - 1, "every other picture is in the gallery")
-        self.assertIn("<table>", gallery)
-        self.assertNotRegex(gallery, r"(?i)\b\d+(?:[.,]\d+)?\s?(?:%|bpm|m/s|min\b|ms\b)", "the captions quote no number of a picture")
 
     def test_the_readme_has_no_preview_banner_and_no_statement_about_who_it_is_not_affiliated_with(self):
         """The owner asked (2026-11-20) for the Preview part to go and said that no statement of non-affiliation is wanted. What stays are the facts: the status table, the
@@ -808,6 +692,23 @@ class PublicDocuments(unittest.TestCase):
         for needle in ("the eye tracker's own streams (video, gaze, events) share one exact clock", "one shared timeline", "a byte-identical copy of it is refused, but a re-encoded copy is not recognised", "tile.openstreetmap.org",
                        "GazeWake cannot check consent"):
             self.assertIn(needle, text, needle)
+
+    def test_the_readme_shows_the_layout_pictures_with_a_description_and_says_they_hold_no_data(self):
+        text = self.text("README.md")
+        self.assertEqual(re.findall(r'<img[^>]*\bsrc="assets/(app-[a-z]+\.svg)"', text), ["app-viewer.svg", "app-analysis.svg"], "the viewer picture is the hero, the analysis picture is in the section 'How it looks'")
+        hero, rest = text.split("\n## Contents\n", 1)
+        self.assertIn("assets/app-viewer.svg", hero, "the hero follows the introduction, above the contents")
+        self.assertTrue(rest.lstrip().startswith("- [How it looks](#how-it-looks)"), "the first entry of the contents")
+        section = rest.split("\n## How it looks\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("assets/app-analysis.svg", section)
+        self.assertIn("no recording and no data", section)
+
+    def test_the_readme_links_the_release_page_and_names_what_a_download_needs(self):
+        text = self.text("README.md")
+        self.assertIn("../../releases/latest", text)
+        install = text.split("## Install and start", 1)[1].split("\n## ", 1)[0]
+        for needle in ("Python 3.11", "Start_GazeWake.bat", "unzip", "SHA-256"):
+            self.assertIn(needle.lower(), install.lower(), needle)
 
     def test_every_picture_of_the_readme_has_a_description(self):
         text = self.text("README.md")

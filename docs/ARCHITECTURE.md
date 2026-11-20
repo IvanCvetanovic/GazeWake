@@ -1,5 +1,9 @@
 # Architecture
 
+<p align="center">
+  <img src="../assets/overview.svg" width="900" alt="Diagram: a recording zip is read by the GazeWake server on your own PC, which listens on 127.0.0.1 only; your browser shows the video with the gaze point, the map, lanes and analysis tabs; the four optional features are drawn as dashed boxes because they are off unless switched on.">
+</p>
+
 ## Scope and platform
 - **Windows 11 only** for now. Nothing is done for macOS or Linux.
 - Backend: **Python 3.11 or newer, standard library only** (binary packages have been blocked by Windows application-control policy on research PCs before, so the core avoids them). The one exception is four optional adapters of the Live feature (`gazewake/live_adapters.py`): each imports a package that the owner of the PC installs by hand, lazily and only when a source of that kind is started; GazeWake never installs or bundles them, and a guard test lists exactly which packages that file may import. The optional Face feature can also start a separate **program** that the owner of the PC installed (not an import, and GazeWake ships none): only `gazewake/face_engine.py` may start a program, and a guard test finds no network module in any face file.

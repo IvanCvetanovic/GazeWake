@@ -10,7 +10,7 @@
    a dark page) and no script, event handler, picture, link or outside reference.
 3. The documents for strangers exist, every link in them points to a file that exists (the one GitHub address that is written relative to the repository, the
    issue chooser, is allowed in the README and nowhere else), the README claims nothing that the documents of the project contradict (the phrases of the roadmap's
-   exit criterion are not used), shows no picture but the four SVG files and badge images from img.shields.io, has a table of contents whose every link reaches a
+   exit criterion are not used), shows no picture but the three SVG files and badge images from img.shields.io, has a table of contents whose every link reaches a
    heading, links the donate address that .github/FUNDING.yml holds, and names none of the guides that are for the repository only (the release zip holds the
    README; tests/test_release.py checks that); docs/README.md lists every document of docs/ and stays out of the release zip; every template warns not to attach
    real data, and the workflow file of GitHub Actions uses only the two official actions. None of it replaces a person reading the README and the consent
@@ -619,7 +619,7 @@ class PublicDocuments(unittest.TestCase):
 
     def test_the_readme_links_the_documents_a_stranger_needs(self):
         targets = set(links_of(ROOT / "README.md"))
-        for needed in ("assets/logo.svg", "assets/overview.svg", "LICENSE", "THIRD_PARTY.md", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "docs/USER_GUIDE.md",
+        for needed in ("assets/logo.svg", "docs/STATUS.md", "LICENSE", "THIRD_PARTY.md", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "docs/USER_GUIDE.md",
                        "docs/DATA_POLICY.md", "docs/README.md"):
             self.assertIn(needed, targets)
 
@@ -647,12 +647,12 @@ class PublicDocuments(unittest.TestCase):
         for name in REPOSITORY_ONLY_GUIDES:
             self.assertNotIn(name, text, name)
 
-    def test_the_readme_shows_the_four_svg_files_and_badges_and_no_other_picture(self):
+    def test_the_readme_shows_the_three_svg_files_and_badges_and_no_other_picture(self):
         text = self.text("README.md")
         pictures = [a or b for a, b in re.findall(r"!\[[^\]]*\]\(([^)\s]+)[^)]*\)|<img[^>]*\bsrc=\"([^\"]+)\"", text)]
         local = [p for p in pictures if not re.match(r"(?i)^[a-z][a-z0-9+.-]*:", p)]
         remote = [p for p in pictures if p not in local]
-        self.assertEqual(sorted(local), ["assets/app-analysis.svg", "assets/app-viewer.svg", "assets/logo.svg", "assets/overview.svg"], "the only pictures from the repository are the four SVG files, each once")
+        self.assertEqual(sorted(local), ["assets/app-analysis.svg", "assets/app-viewer.svg", "assets/logo.svg"], "the only pictures from the repository are the three SVG files, each once (the overview diagram is in docs/ARCHITECTURE.md)")
         self.assertTrue(remote, "the badges")
         for url in remote:
             self.assertTrue(url.startswith(SHIELDS), f"a picture that does not come from the badge service: {url[:60]}")
@@ -680,18 +680,30 @@ class PublicDocuments(unittest.TestCase):
             doc = self.text(name).lower()
             self.assertNotIn("affiliat", doc, name)
             self.assertNotRegex(re.sub(r"social[ _-]preview", "", doc), r"\bpreview\b", f"{name} does not call the project a preview (GitHub's social preview picture is a feature of the host, not a status)")
-        self.assertIn("names of their owners, used to say which files GazeWake reads", text)
-        self.assertIn("names of other people's products, used here only to say what GazeWake reads or works with.", self.text("THIRD_PARTY.md"))
-        status = text.split("## Status of each feature", 1)[1].split("\n## ", 1)[0]
+        self.assertNotIn("names of their owners", low)
+        self.assertNotIn("**pupil labs.**", low)
+        third = self.text("THIRD_PARTY.md")
+        self.assertNotIn("\n## Names\n", third)
+        self.assertNotIn("names of other people's products", third)
+        credits = text.split("\n## Credits\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("Leaflet", credits)
+        self.assertIn("OpenStreetMap", credits)
+        self.assertNotIn("Pupil", credits, "the credits name the map library and the map data, nobody else")
+        status = text.split("\n## Status\n", 1)[1].split("\n## ", 1)[0]
+        for needle in ("Everything was built and tested on made-up data and is not validated on real recordings", "Nobody has checked on a real recording that the gaze marks sit on the right things",
+                       "Do not rely on a number from GazeWake", "docs/STATUS.md"):
+            self.assertIn(needle, status, needle)
+        detail = self.text("docs/STATUS.md")
         for needle in ("Everything was built and tested on made-up data and is not validated on real recordings", "No row below has been confirmed on a real recording",
                        "nobody has checked on a real recording that the gaze marks sit on the right things", "not compared with the manufacturer's cloud software or with commercial analysis platforms",
-                       "Do not rely on a number from GazeWake", "a few aggregate counts", "no real recording, no picture from one and no data row of one is in this repository"):
-            self.assertIn(needle, status, needle)
-        self.assertIn("| Feature | Built and tested on | Still needs |", status, "the honest status table stays")
-        self.assertGreaterEqual(status.count("\n| "), 12, "a row for each feature")
-        for needle in ("the eye tracker's own streams (video, gaze, events) share one exact clock", "one shared timeline", "a byte-identical copy of it is refused, but a re-encoded copy is not recognised", "tile.openstreetmap.org",
-                       "GazeWake cannot check consent"):
+                       "Do not rely on a number from GazeWake", "a few aggregate counts", "no real recording, no picture from one and no data row of one is in this repository",
+                       "a byte-identical copy of it is refused, but a re-encoded copy is not recognised"):
+            self.assertIn(needle, detail, needle)
+        self.assertIn("| Feature | Built and tested on | Still needs |", detail, "the honest status table stays")
+        self.assertGreaterEqual(detail.count("\n| "), 12, "a row for each feature")
+        for needle in ("the eye tracker's own streams (video, gaze, events) share one exact clock", "one shared timeline", "tile.openstreetmap.org", "GazeWake cannot check consent"):
             self.assertIn(needle, text, needle)
+        self.assertLess(text.count("\n"), 120, "the README stays short: what a normal user does not need belongs in docs/")
 
     def test_the_readme_shows_the_layout_pictures_with_a_description_and_says_they_hold_no_data(self):
         text = self.text("README.md")
@@ -744,7 +756,7 @@ class PublicDocuments(unittest.TestCase):
             slugs.add(slug)
         anchors = re.findall(r"\]\(#([^)\s]+)\)|href=\"#([^\"]+)\"", text)
         anchors = [a or b for a, b in anchors]
-        self.assertGreaterEqual(len(anchors), 12, "the table of contents and the button")
+        self.assertGreaterEqual(len(anchors), 8, "the table of contents and the button")
         for a in anchors:
             self.assertIn(a, slugs, f"the README links to #{a}, which is not a heading (GitHub writes a heading in lower case with hyphens)")
 

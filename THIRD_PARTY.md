@@ -58,7 +58,3 @@ The test also checks that this text is the text of `gazewake/web/vendor/leaflet/
 - **Packages for the optional Live part.** `gazewake/live_adapters.py` may import the Python packages `pylsl`, `pupil_labs`, `serial` and `bleak`, only inside a function, and only when the owner of the PC has switched the Live part on and started a source of that kind. GazeWake never installs, downloads or includes them; whoever installs one is bound by that package's own licence. A guard test (`tests/test_stdlib_guard.py`) lists exactly which package each file may import.
 - **A program for the optional Face part.** The owner of a PC can install a separate program that the Face part starts. GazeWake includes none, and says in its documents that it cannot control one.
 - **Python and the browser** are not part of this repository.
-
-## Names
-
-Pupil Labs, Neon, OpenStreetMap, Leaflet, Windows, Microsoft Edge, Chrome and Python are names of other people's products, used here only to say what GazeWake reads or works with.

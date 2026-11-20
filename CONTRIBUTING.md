@@ -1,6 +1,6 @@
 # Contributing to GazeWake
 
-Thank you for looking. GazeWake has been built and tested on made-up data only (see the status table in [README.md](README.md)). Reports and changes are welcome, under three rules that come first.
+Thank you for looking. GazeWake has been built and tested on made-up data only (see [docs/STATUS.md](docs/STATUS.md)). Reports and changes are welcome, under three rules that come first.
 
 ## 1. Never attach or paste real data
 

@@ -9,6 +9,7 @@ One line for each document in this folder. The project page is the [README](../R
 | [USER_GUIDE.md](USER_GUIDE.md) | How to use GazeWake: starting, the screen, the keys and the tabs (in the release zip). |
 | [HAND_OVER.md](HAND_OVER.md) | A guide for the first people who try GazeWake: the first five minutes, what is saved where, and what has not been checked yet (in the release zip). |
 | [DATA_POLICY.md](DATA_POLICY.md) | What GazeWake reads and writes, the rules for personal data, and what to do if data slips into a public repository (in the release zip). |
+| [STATUS.md](STATUS.md) | What was checked and what was not, feature by feature, and what GazeWake does not do. |
 
 ## For people who build on GazeWake
 

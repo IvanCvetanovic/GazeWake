@@ -17,7 +17,7 @@
 GazeWake was built for a research group that records walks (eye tracker, wristband, phone GPS, air sensors) and is meant to be useful for similar studies. It is free and licensed under the [MIT licence](LICENSE).
 
 <p align="center">
-  <img src="assets/app-viewer.svg" width="900" alt="A drawing of the GazeWake viewer with no data in it: a side bar on the left; the scene video with a circle for the gaze point and the map of a route on top; the timeline with two signal lines, lanes for fixations, saccades, blinks, recording events and notes, and a red playhead; and the playback bar at the bottom. Numbers 1 to 5 mark the parts that are listed under How it looks.">
+  <img src="assets/app-viewer.svg" width="900" alt="A drawing of the GazeWake viewer with no data in it: a side bar on the left; a bar along the top with the name of the recording and three buttons; the scene video with a circle for the gaze point and the map of a route below it; the timeline with two signal lines, lanes for fixations, saccades, blinks, recording events and notes, and a red playhead; and the playback bar at the bottom. Numbers 1 to 6 mark the parts that are listed under How it looks.">
 </p>
 
 ## Contents
@@ -37,12 +37,12 @@ GazeWake was built for a research group that records walks (eye tracker, wristba
 
 The two pictures are drawings of GazeWake's own layout and colours, with no recording and no data in them.
 
-**The viewer** (the picture at the top): the scene video with a circle where the person looked (1), the map of the walked route (2), the timeline with signals, eye-movement lanes and your own notes (3), the playback bar (4) and the side bar (5).
+**The viewer** (the picture at the top): the scene video with a circle where the person looked (1), the map of the walked route (2), the timeline with signals, eye-movement lanes and your own notes (3), the playback bar (4), the side bar with the signals to show (5) and the top bar with the buttons *About the alignment*, *Messages* and *Keyboard* (6).
 
 **The analysis tools** (key M) open on the right: tabs for metrics, a gaze heat map, clock alignment, areas of interest, statistics, Clap and Survey (1), the stretch of the walk to look at (2) and its numbers (3). Close them with the cross or with M (4).
 
 <p align="center">
-  <img src="assets/app-analysis.svg" width="900" alt="A drawing of the GazeWake viewer with the analysis tools open and no data in them: the side bar is folded to a narrow strip, the video, map, timeline and playback bar are narrower, and a panel called Analysis on the right shows a row of tabs, a list of stretches of the walk and a table of numbers. Numbers 1 to 4 mark the parts that are named in the text above it.">
+  <img src="assets/app-analysis.svg" width="900" alt="A drawing of the GazeWake viewer with the analysis tools open and no data in them: the side bar is folded to a narrow strip, the bar along the top, the video, map, timeline and playback bar are narrower, and a panel called Analysis on the right shows a row of tabs, a list of stretches of the walk and a table of numbers. Numbers 1 to 4 mark the parts that are named in the text above it.">
 </p>
 
 ## What it gives you

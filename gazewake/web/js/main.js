@@ -10,6 +10,7 @@ import { View } from "./view.js";
 import { makeFmt, mount as mountTransport } from "./transport.js";
 import { mount as mountVideo } from "./video.js";
 import { mount as mountSidebar, initialVisible } from "./sidebar.js";
+import { mount as mountTopbar } from "./topbar.js";
 import { mount as mountAnalysis } from "./analysis.js";
 
 const ApiError = realApi.ApiError;
@@ -240,7 +241,7 @@ export async function start({ root = document, search = location.search, api: ap
   const destroy = () => {
     for (const f of cleanup.splice(0).reverse()) f();
     for (const h of Object.values(handles)) h.destroy();
-    for (const id of ["sidebar", "panel-video", "transport", "tracks-host", "lanes-host", "panel-map"]) $(id).textContent = "";
+    for (const id of ["sidebar", "topbar", "panel-video", "transport", "tracks-host", "lanes-host", "panel-map"]) $(id).textContent = "";
     app.dataset.state = "";
     statusLine.textContent = "";
     statusLine.title = "";
@@ -315,7 +316,7 @@ export async function start({ root = document, search = location.search, api: ap
   bus.addEventListener("tracks:visible", askForRows);
   cleanup.push(() => { bus.removeEventListener("tracks:visible", askForRows); app.style.removeProperty("--tracks-rows"); });
 
-  // ---- status line at the bottom (the sidebar keeps the history)
+  // ---- status line at the bottom (the Messages button of the top bar keeps the history)
   let statusTimer = 0;
   const onStatus = (ev) => {
     const { level, text } = ev.detail || {};
@@ -333,6 +334,7 @@ export async function start({ root = document, search = location.search, api: ap
 
   // ---- mount
   const mounters = {
+    topbar: { mount: mountTopbar, host: "topbar", title: "the top bar" },                  // first: it keeps every message from the start, and its Escape key must come before the annotation lane's
     analysis: { mount: mountAnalysis, host: "analysis", title: "the analysis panel" },       // first: the side panel's button needs ctx.analysis
     sidebar: { mount: mountSidebar, host: "sidebar", title: "the side panel" },
     video: { mount: mountVideo, host: "panel-video", title: "the video" },

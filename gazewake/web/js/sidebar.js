@@ -1,5 +1,5 @@
-// The collapsible side panel: which signal tracks to show, the alignment notes, a jump to the hottest minute, the keyboard help
-// and the status messages of all parts.
+// The collapsible side panel: which signal tracks to show, a jump to the hottest minute and the buttons that open the analysis tools and the
+// comparison of all walks. (The notes about the alignment, the status messages and the keyboard help are in the top bar: js/topbar.js.)
 
 import { prefs } from "./api.js";
 import { unitLabel } from "./units.js";
@@ -8,7 +8,6 @@ import { WALK_OUTSIDE_NOTE, walkOutside } from "./walk.js";
 const HEART = /heart|pulse|(^|[_.\s-])hr([_.\s-]|$)/i;
 const TEMPERATURE = /temp/i;
 const OUTDOOR = /air|ambient|atmo|weather|station|outdoor/i;        // as opposed to the skin temperature of the wristband
-const MAX_MESSAGES = 6;
 
 const text = (t) => `${t.id} ${t.label}`;
 
@@ -81,7 +80,6 @@ const TEMPLATE = `
   <h2 class="sb-title">GazeWake</h2>
 </div>
 <div class="sb-body" id="sb-body">
-  <p class="sb-rec"><strong class="sb-label"></strong><br><span class="sb-when"></span></p>
   <section class="sb-section">
     <h3>Signals</h3>
     <p class="sb-help-text">Tick what you want to see under the video. Point at a name to read how well it lines up in time.</p>
@@ -92,30 +90,6 @@ const TEMPLATE = `
     <h3>Analysis</h3>
     <button type="button" class="sb-analysis" aria-controls="analysis" aria-expanded="false" hidden>Open the analysis tools (M)</button>
     <a class="sb-compare" href="compare" hidden>Compare all walks</a>
-  </section>
-  <section class="sb-section">
-    <h3>About the alignment</h3>
-    <ul class="sb-notes"></ul>
-  </section>
-  <section class="sb-section">
-    <h3>Keyboard</h3>
-    <dl class="sb-keys">
-      <dt>Space</dt><dd>play or pause</dd>
-      <dt>M</dt><dd>open or close the analysis panel</dd>
-      <dt>← →</dt><dd>one frame back or forward</dd>
-      <dt>Shift + ← →</dt><dd>one second back or forward</dd>
-      <dt>↑ ↓</dt><dd>playback speed</dd>
-      <dt>Home End</dt><dd>start or end</dd>
-      <dt>G</dt><dd>show or hide the gaze point</dd>
-      <dt>S</dt><dd>sound on or off (the video is silent until you turn it on)</dd>
-      <dt>A</dt><dd>add an annotation here</dd>
-      <dt>1 … 9</dt><dd>label the selected annotation</dd>
-      <dt>Delete</dt><dd>remove the selected annotation</dd>
-    </dl>
-  </section>
-  <section class="sb-section">
-    <h3>Messages</h3>
-    <ul class="sb-status" role="log" aria-live="polite"><li class="level-info">Nothing to report.</li></ul>
   </section>
 </div>`;
 
@@ -130,18 +104,6 @@ export function mount(host, ctx) {
   if (ctx.analysis && ctx.analysis.count) { analysisButton.hidden = false; analysisButton.addEventListener("click", () => ctx.analysis.toggle()); }
   if ((session.features || []).includes("compare")) { compareLink.hidden = false; compareLink.href = `compare?rid=${encodeURIComponent(session.rid)}`; }          // the page's way back leads to this recording
   more.hidden = analysisButton.hidden && compareLink.hidden;
-  const status = $(".sb-status");
-
-  $(".sb-label").textContent = session.label;
-  $(".sb-when").textContent = `${fmt.date(0)}, starts ${fmt.local(0)} ${fmt.zone(0)}`;
-  const renderNotes = () => {                                      // again after the alignment tool changed ctx.session.notes in place
-    const list = $(".sb-notes");
-    list.textContent = "";
-    for (const note of session.notes) list.appendChild(Object.assign(document.createElement("li"), { textContent: note }));
-    if (!session.notes.length) list.appendChild(Object.assign(document.createElement("li"), { textContent: "No notes for this recording." }));
-  };
-  renderNotes();
-  bus.addEventListener("data:reloaded", renderNotes);
 
   // ---- collapse
   // The analysis drawer folds the side panel away while it is open and the window is too narrow for both (not saved: the person's own choice stays).
@@ -256,28 +218,10 @@ export function mount(host, ctx) {
         (skipWarmup ? " Minutes while the air sensor was still warming up are not counted." : ""));
   });
 
-  // ---- status messages
-  const onStatus = (ev) => {
-    const { level, text: message } = ev.detail || {};
-    if (typeof message !== "string" || !message) return;
-    const first = status.firstElementChild;
-    if (first && first.textContent === message) return;
-    if (first && first.dataset.empty) status.textContent = "";
-    const li = document.createElement("li");
-    li.className = `level-${["info", "warn", "error"].includes(level) ? level : "info"}`;
-    li.textContent = message;
-    status.prepend(li);
-    while (status.children.length > MAX_MESSAGES) status.lastElementChild.remove();
-  };
-  status.firstElementChild.dataset.empty = "1";
-  bus.addEventListener("status", onStatus);
-
   return {
     setCollapsed,
     resize() { /* the panel is fluid: nothing to measure */ },
     destroy() {
-      bus.removeEventListener("status", onStatus);
-      bus.removeEventListener("data:reloaded", renderNotes);
       bus.removeEventListener("analysis:open", onDrawerOpen);
       bus.removeEventListener("analysis:close", onDrawerClose);
       window.removeEventListener("resize", syncWithDrawer);

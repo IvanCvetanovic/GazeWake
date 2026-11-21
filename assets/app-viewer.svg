@@ -1,16 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1236 780" width="1236" height="780" role="img" aria-labelledby="t d" font-family="'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1236 814" width="1236" height="814" role="img" aria-labelledby="t d" font-family="'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif">
   <title id="t">The GazeWake viewer: layout</title>
-  <desc id="d">A drawing of the layout of the GazeWake viewer in its dark look, with no recording or data in it. On the left, a side bar with the signals to show, a button that opens the analysis tools, a note on the alignment of the clocks and the keyboard keys. In the middle on top, the scene video of the eye tracker with a circle for the gaze point, and next to it the map with the walked route and a marker. Below, the timeline with two signal lines, lanes for fixations, saccades, blinks and recording events, a lane for your own notes and a red playhead. At the bottom, the playback bar with play, frame steps, speed, sound and a seek bar.</desc>
+  <desc id="d">A drawing of the layout of the GazeWake viewer in its dark look, with no recording or data in it. On the left, a side bar with the signals to show and a button that opens the analysis tools. Along the top of the main area, a bar with the name of the recording and three buttons: About the alignment, Messages and Keyboard. Below it, the scene video of the eye tracker with a circle for the gaze point, and next to it the map with the walked route and a marker. Below, the timeline with two signal lines, lanes for fixations, saccades, blinks and recording events, a lane for your own notes and a red playhead. At the bottom, the playback bar with play, frame steps, speed, sound and a seek bar.</desc>
   <defs>
     <linearGradient id="scene" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#27303a"/><stop offset="1" stop-color="#0e1216"/></linearGradient>
   </defs>
-  <rect x="0" y="0" width="1236" height="780" rx="16" fill="#121212" stroke="#4b4b4b" stroke-width="1"/>
-  <rect x="28" y="28" width="252" height="724" rx="10" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
-  <rect x="38" y="38" width="30" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
-  <path d="M55 47 L49 53 L55 59" stroke="#f2f2f2" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-  <text x="78" y="59" font-size="16" fill="#f2f2f2" font-weight="700">GazeWake</text>
-  <rect x="40" y="88" width="110" height="9" rx="4.5" fill="#f2f2f2" opacity="0.8"/>
-  <rect x="40" y="106" width="150" height="7" rx="3.5" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="0" y="0" width="1236" height="814" rx="16" fill="#121212" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="28" y="28" width="252" height="758" rx="10" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="38" y="31" width="24" height="24" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M53 37 L47 43 L53 49" stroke="#f2f2f2" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="72" y="49" font-size="15" fill="#f2f2f2" font-weight="700">GazeWake</text>
+  <path d="M28 58 L280 58" stroke="#4b4b4b" stroke-width="1" fill="none"/>
+  <g transform="translate(0,-48)">
   <text x="40" y="140" font-size="12" fill="#f2f2f2" font-weight="700" letter-spacing="1">SIGNALS</text>
   <rect x="40" y="152" width="228" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
   <rect x="40" y="166" width="182" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
@@ -32,26 +32,17 @@
   <rect x="40" y="366" width="150" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
   <text x="115" y="384.96" font-size="11" fill="#f2f2f2" text-anchor="middle">Open the analysis tools (M)</text>
   <text x="40" y="420" font-size="12" fill="#8ab4f8" text-decoration="underline">Compare all walks</text>
-  <text x="40" y="456" font-size="12" fill="#f2f2f2" font-weight="700" letter-spacing="1">ABOUT THE ALIGNMENT</text>
-  <circle cx="44" cy="480" r="2" fill="#c4c4c4"/>
-  <rect x="54" y="476" width="218" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
-  <circle cx="44" cy="504" r="2" fill="#c4c4c4"/>
-  <rect x="54" y="500" width="192" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
-  <circle cx="44" cy="528" r="2" fill="#c4c4c4"/>
-  <rect x="54" y="524" width="210" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
-  <circle cx="44" cy="552" r="2" fill="#c4c4c4"/>
-  <rect x="54" y="548" width="172" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
-  <text x="40" y="594" font-size="12" fill="#f2f2f2" font-weight="700" letter-spacing="1">KEYBOARD</text>
-  <rect x="40" y="608" width="44" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
-  <rect x="104" y="612" width="100" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
-  <rect x="40" y="630" width="18" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
-  <rect x="104" y="634" width="130" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
-  <rect x="40" y="652" width="62" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
-  <rect x="104" y="656" width="80" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
-  <rect x="40" y="674" width="28" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
-  <rect x="104" y="678" width="110" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
-  <rect x="40" y="696" width="44" height="15" rx="3" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
-  <rect x="104" y="700" width="120" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  </g>
+  <rect x="292" y="28" width="916" height="30" rx="8" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="304" y="39" width="96" height="8" rx="4" fill="#f2f2f2" opacity="0.8"/>
+  <rect x="410" y="40" width="150" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="906" y="32" width="124" height="22" rx="5" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="968" y="47.4" font-size="12" fill="#f2f2f2" text-anchor="middle">About the alignment</text>
+  <rect x="1038" y="32" width="78" height="22" rx="5" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="1077" y="47.4" font-size="12" fill="#f2f2f2" text-anchor="middle">Messages</text>
+  <rect x="1124" y="32" width="76" height="22" rx="5" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="1162" y="47.4" font-size="12" fill="#f2f2f2" text-anchor="middle">Keyboard</text>
+  <g transform="translate(0,34)">
   <rect x="292" y="28" width="413" height="304" rx="8" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
   <text x="304" y="51" font-size="14" fill="#f2f2f2" font-weight="700">Scene video</text>
   <rect x="593" y="35" width="48" height="24" rx="6" fill="#8ab4f8"/>
@@ -246,6 +237,9 @@
   <text x="292" y="345.5" font-size="15" fill="#1a1a1a" font-weight="700" text-anchor="middle">3</text>
   <circle cx="292" cy="674" r="14" fill="#ff9a4d" stroke="#121212" stroke-width="3"/>
   <text x="292" y="679.5" font-size="15" fill="#1a1a1a" font-weight="700" text-anchor="middle">4</text>
+  </g>
   <circle cx="28" cy="28" r="14" fill="#ff9a4d" stroke="#121212" stroke-width="3"/>
   <text x="28" y="33.5" font-size="15" fill="#1a1a1a" font-weight="700" text-anchor="middle">5</text>
+  <circle cx="292" cy="28" r="14" fill="#ff9a4d" stroke="#121212" stroke-width="3"/>
+  <text x="292" y="33.5" font-size="15" fill="#1a1a1a" font-weight="700" text-anchor="middle">6</text>
 </svg>

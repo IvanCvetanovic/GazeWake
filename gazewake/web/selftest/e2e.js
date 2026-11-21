@@ -47,7 +47,7 @@ export async function run(app) {
 
   const layout = () => {
     const w = window.innerWidth, h = window.innerHeight;
-    const boxes = ["#sidebar", "#panel-video", "#panel-map", "#panel-tracks", "#transport", "#statusline"].map((s) => [s, document.querySelector(s).getBoundingClientRect()]);
+    const boxes = ["#sidebar", "#topbar", "#panel-video", "#panel-map", "#panel-tracks", "#transport", "#statusline"].map((s) => [s, document.querySelector(s).getBoundingClientRect()]);
     const problems = [];
     if (document.documentElement.scrollWidth > w || document.documentElement.scrollHeight > h) {
       const low = [...document.querySelectorAll("body *")].map((e) => [e, e.getBoundingClientRect()]).filter(([e, r]) => r.bottom > h + 1 && r.height > 0 && !(e.parentElement && e.parentElement.closest(".analysis, .an-body, [style*=\"overflow\"]") && getComputedStyle(e.parentElement.closest(".analysis, .an-body, [style*=\"overflow\"]")).overflow !== "visible")).sort((a, b) => b[1].bottom - a[1].bottom).slice(0, 3).map(([e, r]) => `${e.tagName.toLowerCase()}${e.id ? "#" + e.id : ""}${e.className && typeof e.className === "string" ? "." + e.className.split(" ")[0] : ""} bottom ${Math.round(r.bottom)}`);
@@ -289,7 +289,7 @@ export async function run(app) {
     b.click();
     await sleep(400);
     const walk = session.walk;
-    const stat = [...document.querySelectorAll("#sidebar .sb-status li")].slice(0, 2).map((li) => li.textContent.trim()).join(" | ");       // the newest messages come first
+    const stat = [...document.querySelectorAll(".tb-status li")].slice(0, 2).map((li) => li.textContent.trim()).join(" | ");       // the newest messages come first
     if (/no hottest minute to show/i.test(stat)) return "no usable temperature minute (for example all of them while the air sensor was warming up): the button says so in plain words";
     need(Math.abs(clock.t - mid) > 1, `the playhead did not move (button label '${b.textContent.trim()}', walk ${walk ? Math.round(walk.start_ms) + ".." + Math.round(walk.end_ms) : "none"} ms, status: ${stat})`);
     if (walk) need(clock.t >= Math.min(0, walk.start_ms) - 1 && clock.t <= Math.max(session.duration_ms, walk.end_ms) + 1, `moved to ${Math.round(clock.t)} ms, outside the walk ${Math.round(walk.start_ms)}..${Math.round(walk.end_ms)}`);
@@ -610,7 +610,7 @@ export async function run(app) {
     clock.pause();
     b.click();
     await sleep(300);
-    if (/no hottest minute to show/i.test([...document.querySelectorAll("#sidebar .sb-status li")].slice(0, 2).map((li) => li.textContent).join(" "))) return "no usable temperature minute: the button says so in plain words";
+    if (/no hottest minute to show/i.test([...document.querySelectorAll(".tb-status li")].slice(0, 2).map((li) => li.textContent).join(" "))) return "no usable temperature minute: the button says so in plain words";
     const hot = clock.t;
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
     need(clock.t === 0 && hot > 0, `the playhead should be at 0 after Home (it is ${clock.t}, the hottest minute was at ${hot})`);

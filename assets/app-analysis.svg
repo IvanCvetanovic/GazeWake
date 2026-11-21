@@ -1,13 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1236 780" width="1236" height="780" role="img" aria-labelledby="t d" font-family="'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1236 814" width="1236" height="814" role="img" aria-labelledby="t d" font-family="'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif">
   <title id="t">The GazeWake analysis tools: layout</title>
-  <desc id="d">A drawing of the viewer with the analysis tools open, with no recording or data in it. The side bar is folded to a narrow strip. The video, map, timeline and playback bar are narrower, and on the right a panel called Analysis is open. It has a row of tabs (Metrics, Gaze, Alignment, Areas, Statistics, Clap, Survey), a list of the stretches of the walk to look at, and a table of numbers for the chosen stretch.</desc>
+  <desc id="d">A drawing of the viewer with the analysis tools open, with no recording or data in it. The side bar is folded to a narrow strip. Along the top of the main area is a bar with the name of the recording and three buttons: About the alignment, Messages and Keyboard. The video, map, timeline and playback bar are narrower, and on the right a panel called Analysis is open. It has a row of tabs (Metrics, Gaze, Alignment, Areas, Statistics, Clap, Survey), a list of the stretches of the walk to look at, and a table of numbers for the chosen stretch.</desc>
   <defs>
     <linearGradient id="scene" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#27303a"/><stop offset="1" stop-color="#0e1216"/></linearGradient>
   </defs>
-  <rect x="0" y="0" width="1236" height="780" rx="16" fill="#121212" stroke="#4b4b4b" stroke-width="1"/>
-  <rect x="28" y="28" width="46" height="724" rx="10" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
-  <rect x="36" y="38" width="30" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
-  <path d="M47 47 L53 53 L47 59" stroke="#f2f2f2" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="0" y="0" width="1236" height="814" rx="16" fill="#121212" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="28" y="28" width="46" height="758" rx="10" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="37" y="31" width="24" height="24" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <path d="M46 37 L52 43 L46 49" stroke="#f2f2f2" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28 58 L74 58" stroke="#4b4b4b" stroke-width="1" fill="none"/>
+  <rect x="86" y="28" width="680" height="30" rx="8" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  <rect x="98" y="39" width="96" height="8" rx="4" fill="#f2f2f2" opacity="0.8"/>
+  <rect x="204" y="40" width="150" height="6" rx="3" fill="#c4c4c4" opacity="0.35"/>
+  <rect x="460" y="32" width="124" height="22" rx="5" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="522" y="47.4" font-size="12" fill="#f2f2f2" text-anchor="middle">About the alignment</text>
+  <rect x="592" y="32" width="78" height="22" rx="5" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="631" y="47.4" font-size="12" fill="#f2f2f2" text-anchor="middle">Messages</text>
+  <rect x="678" y="32" width="76" height="22" rx="5" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
+  <text x="716" y="47.4" font-size="12" fill="#f2f2f2" text-anchor="middle">Keyboard</text>
+  <g transform="translate(0,34)">
   <rect x="86" y="28" width="305" height="304" rx="8" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
   <text x="98" y="51" font-size="14" fill="#f2f2f2" font-weight="700">Scene video</text>
   <rect x="279" y="35" width="48" height="24" rx="6" fill="#8ab4f8"/>
@@ -186,7 +197,8 @@
   <rect x="98" y="730" width="236.16" height="12" rx="6" fill="#ff5a5a"/>
   <rect x="163.6" y="732" width="406.72" height="8" rx="3" fill="none" stroke="#8ab4f8" stroke-width="1.5" opacity="0.9"/>
   <circle cx="334.16" cy="736" r="7" fill="#ff5a5a" stroke="#121212" stroke-width="2"/>
-  <rect x="778" y="28" width="430" height="724" rx="10" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
+  </g>
+  <rect x="778" y="28" width="430" height="758" rx="10" fill="#1d1d1d" stroke="#4b4b4b" stroke-width="1"/>
   <text x="792" y="56" font-size="16" fill="#f2f2f2" font-weight="700">Analysis</text>
   <rect x="1168" y="36" width="30" height="30" rx="6" fill="#2c2c2c" stroke="#4b4b4b" stroke-width="1"/>
   <path d="M1177 45 L1189 57 M1189 45 L1177 57" stroke="#f2f2f2" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>

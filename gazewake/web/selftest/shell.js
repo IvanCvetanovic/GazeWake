@@ -1466,8 +1466,8 @@ async function soundTests() {
       check(slider.type === "range" && slider.getAttribute("aria-label") === "Volume" && slider.min === "0" && slider.max === "100" && slider.value === "80", `slider ${slider.type} ${slider.min}..${slider.max} = ${slider.value}`);
       check(slider.disabled, "the volume slider must be off while the sound is off");
       check(video.muted === true && !app.ctx.sound.on && app.ctx.sound.volume === 80, `muted ${video.muted}, sound.on ${app.ctx.sound.on}, volume ${app.ctx.sound.volume}`);
-      const keys = [...document.querySelectorAll(".sb-keys dt")].find((dt) => dt.textContent.trim() === "S");
-      check(keys && /sound/i.test(keys.nextElementSibling.textContent), "the keyboard help in the side panel must say what S does");
+      const keys = [...document.querySelectorAll(".tb-keys dt")].find((dt) => dt.textContent.trim() === "S");
+      check(keys && /sound/i.test(keys.nextElementSibling.textContent), "the keyboard help in the top bar must say what S does");
       check(!api.prefs.get("sound", false), "nothing is stored before the person chooses");
     } finally { app.destroy(); }
   });
@@ -1675,7 +1675,7 @@ async function layoutTests() {
 // ---------------------------------------------------------------- 8. sidebar
 
 async function sidebarTests() {
-  await test("sidebar: default tracks are heart rate and air temperature; groups and tooltips come from the session", async () => {
+  await test("sidebar: default tracks are heart rate and air temperature; groups and tooltips come from the session; the top bar holds the notes and the keyboard help", async () => {
     const { ctx } = await calm();
     const { session, visible } = ctx;
     check(visible.ids.join() === "emp_hr_bpm,atmo_temp_c", `default visible: ${visible.ids.join()}`);
@@ -1687,8 +1687,8 @@ async function sidebarTests() {
     const hr = session.tracks.find((t) => t.id === "emp_hr_bpm");
     const label = boxes.find((b) => b.value === "emp_hr_bpm").closest("label");
     check(label.title.includes(hr.align) && label.title.includes(hr.description), `tooltip: ${label.title}`);
-    check([...document.querySelectorAll(".sb-notes li")].map((li) => li.textContent).join("|") === session.notes.join("|"), "notes");
-    check(document.querySelector(".sb-keys").textContent.includes("play or pause"), "keyboard help");
+    check([...document.querySelectorAll(".tb-notes li")].map((li) => li.textContent).join("|") === session.notes.join("|"), "notes");
+    check(document.querySelector(".tb-keys").textContent.includes("play or pause"), "keyboard help");
     return `${legends.length} groups`;
   });
 
@@ -1768,7 +1768,7 @@ async function sidebarTests() {
     check(selected.seen.length === 1 && selected.seen[0].t0_ms === expected && selected.seen[0].t1_ms === d.t_ms[best] + track.dt_ms, `select: ${JSON.stringify(selected.seen)}`);
     const message = status.seen.find((s) => /Hottest minute/.test(s.text));
     check(message && message.level === "info" && message.text.includes(`${d.v[best].toFixed(1)} \u00b0C`) && message.text.includes(ctx.fmt.local(expected)), `status: ${JSON.stringify(message)}`);
-    check(document.querySelector(".sb-status li").textContent === message.text && document.querySelector("#statusline").textContent === message.text, "message is shown in the sidebar and at the bottom");
+    check(document.querySelector(".tb-status li").textContent === message.text && document.querySelector("#statusline").textContent === message.text, "message is shown in the Messages panel of the top bar and at the bottom");
     selected.stop(); status.stop();
     return `${d.v[best].toFixed(1)} at ${ctx.fmt.video(expected)} (${track.id})`;
   });
@@ -1883,14 +1883,14 @@ async function sidebarTests() {
     return narrow ? "folded and given back" : `window of ${window.innerWidth} px leaves the main column room: not folded`;
   });
 
-  await test("sidebar: the status area shows messages from the bus (levels, no repeats, at most six), the bottom line shows the latest", async () => {
+  await test("topbar: the Messages panel shows messages from the bus (levels, no repeats, at most six), the bottom line shows the latest", async () => {
     const { ctx } = await calm();
     const { bus } = ctx;
     const say = (level, text) => bus.dispatchEvent(new CustomEvent("status", { detail: { level, text } }));
     say("warn", "First warning.");
     say("warn", "First warning.");
     say("error", "Second problem.");
-    const items = () => [...document.querySelectorAll(".sb-status li")];
+    const items = () => [...document.querySelectorAll(".tb-status li")];
     check(items()[0].textContent === "Second problem." && items()[0].className === "level-error" && items()[1].className === "level-warn", "newest first, with levels");
     check(items().filter((li) => li.textContent === "First warning.").length === 1, "a repeated message is shown once");
     for (let i = 0; i < 9; i++) say("info", `Note ${i}.`);
@@ -1902,6 +1902,106 @@ async function sidebarTests() {
     bus.dispatchEvent(new CustomEvent("status", { detail: { level: "info" } }));
     bus.dispatchEvent(new CustomEvent("status"));
     check(items()[0].textContent === "Something broke.", "malformed status events are ignored");
+  });
+
+  await test("topbar: About the alignment, Messages and Keyboard are buttons in the bar above the video; the side panel holds none of them, and its header lines up with the bar", async () => {
+    const { ctx } = await calm();
+    const bar = document.querySelector("#topbar"), side = document.querySelector("#sidebar");
+    const buttons = [...bar.querySelectorAll(".tb-btn")];
+    const names = buttons.map((b) => b.firstChild.textContent.trim());
+    check(names.join("|") === "About the alignment|Messages|Keyboard", `buttons: ${names.join("|")}`);
+    check(buttons.every((b) => b.getAttribute("aria-expanded") === "false" && document.getElementById(b.getAttribute("aria-controls")) && document.getElementById(b.getAttribute("aria-controls")).hidden), "every button names its panel, and the panels start closed");
+    check(!/About the alignment|Keyboard|Messages/.test(side.textContent) && !side.querySelector(".tb-notes, .tb-keys, .tb-status"), "the side panel still holds one of the three");
+    check(bar.querySelector(".tb-label").textContent === ctx.session.label && bar.querySelector(".tb-when").textContent.includes(ctx.fmt.date(0)), "the name and the date of the recording are in the bar");
+    const r = bar.getBoundingClientRect(), head = side.querySelector(".sb-bar").getBoundingClientRect(), main = document.querySelector(".main").getBoundingClientRect();
+    check(near(r.top, 0, 0.5) && r.height <= 30 && near(r.bottom, head.bottom, 0.5) && near(r.bottom, main.top, 1.5) && near(r.left, side.getBoundingClientRect().right, 1.5), `bar ${Math.round(r.top)}..${Math.round(r.bottom)} (${Math.round(r.height)} px), side header ends at ${Math.round(head.bottom)}, the video starts at ${Math.round(main.top)}`);
+    const small = buttons.filter((b) => b.getBoundingClientRect().height < 23.5 || b.getBoundingClientRect().top < r.top || b.getBoundingClientRect().bottom > r.bottom + 0.5);
+    check(!small.length, "a button is too small to hit (under 24 px) or sticks out of the bar");
+    return `${names.length} buttons, bar ${Math.round(r.height)} px high`;
+  });
+
+  await test("topbar: a button opens its panel under the bar, one at a time; the button again, Escape or a press elsewhere closes it", async () => {
+    const { ctx } = await calm();
+    const bar = document.querySelector("#topbar");
+    const [notes, messages, keys] = [...bar.querySelectorAll(".tb-btn")];
+    const pop = (b) => document.getElementById(b.getAttribute("aria-controls"));
+    const openOnes = () => [...bar.querySelectorAll(".tb-btn")].filter((b) => b.getAttribute("aria-expanded") === "true" && !pop(b).hidden);
+    check(openOnes().length === 0, "nothing open at the start");
+    notes.click();
+    check(openOnes().length === 1 && openOnes()[0] === notes, "the notes open");
+    const box = pop(notes).getBoundingClientRect(), barBox = bar.getBoundingClientRect();
+    check(box.top >= barBox.bottom - 1 && box.right <= window.innerWidth + 0.5 && box.left >= -0.5 && box.bottom <= window.innerHeight + 0.5 && box.height > 20, `the panel is ${Math.round(box.left)},${Math.round(box.top)} .. ${Math.round(box.right)},${Math.round(box.bottom)} in a ${window.innerWidth} x ${window.innerHeight} window`);
+    check(document.elementFromPoint(box.left + 20, box.top + 12).closest(".tb-pop") === pop(notes), "something covers the open panel");
+    check([...pop(notes).querySelectorAll("li")].map((li) => li.textContent).join("|") === ctx.session.notes.join("|"), "the panel holds the notes");
+    keys.click();
+    check(openOnes().length === 1 && openOnes()[0] === keys && pop(keys).textContent.includes("play or pause"), "the keyboard help replaces the notes");
+    keys.click();
+    check(openOnes().length === 0, "the same button closes it");
+    messages.click();
+    const quiet = keydown("Escape");
+    check(quiet.defaultPrevented && openOnes().length === 0, "Escape closes the messages (and is used up, so the annotation lane does not also react)");
+    check(!keydown("Escape").defaultPrevented, "Escape with nothing open is left alone");
+    keys.click();
+    document.querySelector("#panel-video").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    check(openOnes().length === 0, "a press on the video closes the panel");
+    keys.click();
+    pop(keys).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    check(openOnes().length === 1, "a press inside the panel keeps it open");
+    keys.click();
+    const wasPlaying = ctx.clock.playing, at = ctx.clock.t;
+    keys.click();                                                  // opened "with the keyboard" (detail 0): the panel takes the focus
+    check(document.activeElement === pop(keys), "a panel opened with the keyboard takes the focus");
+    const arrow = keydown("ArrowRight", {}, pop(keys)), space = keydown(" ", {}, pop(keys));
+    check(!arrow.defaultPrevented && !space.defaultPrevented && ctx.clock.t === at && ctx.clock.playing === wasPlaying, "arrow keys and Space inside the open panel are left to the panel (they do not step or play the video)");
+    keydown("Escape", {}, pop(keys));
+    check(openOnes().length === 0 && document.activeElement === keys, "Escape inside the panel closes it and gives the focus back to its button");
+    keys.blur();
+    return "one at a time; button, Escape and an outside press close";
+  });
+
+  await test("topbar: a warning or an error that arrives while Messages is closed is counted on the button; opening the list clears the count", async () => {
+    const { ctx } = await calm();
+    const { bus } = ctx;
+    const button = document.querySelector('#topbar .tb-btn[data-pop="messages"]');
+    const badge = button.querySelector(".tb-badge");
+    const say = (level, text) => bus.dispatchEvent(new CustomEvent("status", { detail: { level, text } }));
+    const stamp = `T${Math.round(performance.now())}`;
+    check(button.getAttribute("aria-expanded") === "false", "closed at the start");
+    button.click(); button.click();                                 // (seen now: the count starts from zero)
+    say("info", `${stamp} info.`);
+    check(badge.hidden && !button.dataset.level, "an information is not counted");
+    say("warn", `${stamp} warning.`);
+    check(!badge.hidden && badge.textContent === "1" && button.dataset.level === "warn" && /1 new/.test(button.getAttribute("aria-label")), `one warning: '${badge.textContent}' ${button.dataset.level} ${button.getAttribute("aria-label")}`);
+    say("warn", `${stamp} warning.`);
+    check(badge.textContent === "1", "the same message again is not counted twice");
+    say("error", `${stamp} error.`);
+    check(badge.textContent === "2" && button.dataset.level === "error" && /2 new/.test(button.getAttribute("aria-label")), `a warning and an error: '${badge.textContent}' ${button.dataset.level}`);
+    button.click();
+    check(badge.hidden && !button.dataset.level && button.getAttribute("aria-label") === "Messages", "opening the list clears the count");
+    check([...document.querySelectorAll(".tb-status li")].slice(0, 2).map((li) => li.textContent).join("|") === `${stamp} error.|${stamp} warning.`, "the list shows both, newest first");
+    say("error", `${stamp} while open.`);
+    check(badge.hidden, "nothing is counted while the list is open");
+    button.click();
+    return "counted while closed, cleared on opening";
+  });
+
+  await test("topbar: the notes follow a time shift (data:reloaded), and a recording without notes says so", async () => {
+    const { ctx } = await calm();
+    const { bus, session } = ctx;
+    const items = () => [...document.querySelectorAll(".tb-notes li")].map((li) => li.textContent);
+    const before = session.notes.slice();
+    try {
+      session.notes.push("A note added by the alignment tool.");
+      bus.dispatchEvent(new CustomEvent("data:reloaded", { detail: { tracks: true } }));
+      check(items().join("|") === session.notes.join("|") && items().at(-1) === "A note added by the alignment tool.", `after a shift: ${items().length} notes`);
+      session.notes.splice(0, session.notes.length);
+      bus.dispatchEvent(new CustomEvent("data:reloaded", { detail: { tracks: true } }));
+      check(items().join("|") === "No notes for this recording.", `without notes: ${items().join("|")}`);
+    } finally {
+      session.notes.splice(0, session.notes.length, ...before);
+      bus.dispatchEvent(new CustomEvent("data:reloaded", { detail: { tracks: true } }));
+    }
+    check(items().join("|") === before.join("|"), "the notes are back");
   });
 }
 
@@ -1994,7 +2094,7 @@ async function mainTests() {
     check(note && /could not start/.test(note.textContent) && !/secret|boom|Error/.test(note.textContent), `note: ${note && note.textContent}`);
     check(document.querySelector("#panel-map .panel-error"), "map note");
     check(document.querySelector('[data-act="play"]') && document.querySelector(".sb-track input"), "transport and sidebar still there");
-    check(/could not start/.test(document.querySelector("#statusline").textContent) || [...document.querySelectorAll(".sb-status li")].some((li) => /could not start/.test(li.textContent)), "reported in the status area");
+    check(/could not start/.test(document.querySelector("#statusline").textContent) || [...document.querySelectorAll(".tb-status li")].some((li) => /could not start/.test(li.textContent)), "reported in the status area");
     const t = app.ctx.clock.t;
     keydown("ArrowRight");
     check(app.ctx.clock.t > t, "keyboard still works");
@@ -2020,7 +2120,7 @@ async function mainTests() {
     const note = document.querySelector(".video-msg");
     await until(() => !note.hidden && note.classList.contains("is-error"), 15000, "no message about the video");
     check(/video/.test(note.textContent) && /[.]$/.test(note.textContent) && !/MEDIA_|Error/.test(note.textContent), `message: ${note.textContent}`);
-    check([...document.querySelectorAll(".sb-status li.level-error")].some((li) => li.textContent === note.textContent), "also in the status area");
+    check([...document.querySelectorAll(".tb-status li.level-error")].some((li) => li.textContent === note.textContent), "also in the status area");
     app.ctx.clock.seek(5000);
     check(document.querySelector(".tp-video").textContent === "00:05.000" && document.querySelector('[data-act="play"]'), "the rest of the page still works");
     app.destroy();
@@ -2203,7 +2303,7 @@ async function drawerTests() {
     await until(() => document.querySelector("#an-panel-bad .an-note-error"), 4000, "no plain note for the missing tool");
     const text = document.querySelector("#an-panel-bad").textContent;
     check(/could not start/.test(text) && !/no_such_tool|Error|import/i.test(text), `note: ${text}`);
-    check([...document.querySelectorAll(".sb-status li")].some((li) => /could not start/.test(li.textContent)) || /could not start/.test(document.querySelector("#statusline").textContent), "reported in the status area");
+    check([...document.querySelectorAll(".tb-status li")].some((li) => /could not start/.test(li.textContent)) || /could not start/.test(document.querySelector("#statusline").textContent), "reported in the status area");
     check(document.querySelector("#an-panel-probe").hidden && !document.querySelector("#an-panel-bad").hidden, "only the chosen tab is shown");
     document.querySelector("#an-tab-bad").focus();
     keydown("ArrowLeft", {}, document.activeElement);
@@ -2587,7 +2687,7 @@ async function fixTests() {
       const note = document.querySelector(".video-msg");
       await until(() => !note.hidden && note.classList.contains("is-error"), 20000, "no message about the video");
       check(/drive still connected/.test(note.textContent) && !/Edge or Chrome/.test(note.textContent), `message: ${note.textContent}`);
-      check([...document.querySelectorAll(".sb-status li.level-error")].some((li) => li.textContent === note.textContent), "also in the status area");
+      check([...document.querySelectorAll(".tb-status li.level-error")].some((li) => li.textContent === note.textContent), "also in the status area");
     } finally {
       await mockControl({ video: "ok" });
       if (app) app.destroy();

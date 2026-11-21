@@ -60,7 +60,7 @@ export function measureLayout({ appOnly = false } = {}) {
     privacyOverflow: label ? label.scrollWidth - label.clientWidth : 0,
     legendShown: !!document.querySelector(".gw-legend") && getComputedStyle(document.querySelector(".gw-legend")).display !== "none",
     video: rect("#panel-video"), tracks: rect("#panel-tracks"), ann, annHead: head, annButtons: buttons,
-    transport: rect("#transport"), status: rect("#statusline"), sidebar: rect("#sidebar"), analysis: drawer, drawerTabs, main: rect(".main"),
+    transport: rect("#transport"), status: rect("#statusline"), sidebar: rect("#sidebar"), topbar: rect("#topbar"), analysis: drawer, drawerTabs, main: rect(".main"),
     barRowOverflow: row ? row.scrollWidth - row.clientWidth : 0, lines,
     hint: hint && hint.offsetParent !== null ? { overflow: hint.scrollWidth - hint.clientWidth } : null,
   };
@@ -82,7 +82,7 @@ export function judgeLayout(m) {
 
   add("no-scroll", "the page does not scroll", lowWindow || (m.scroll.h <= h + 1 && m.scroll.w <= w + 1), `${m.scroll.w}x${m.scroll.h} in ${w}x${h}`, lowWindow ? `may scroll below ${m.pageMinH} px` : "no scroll bar");
 
-  const names = [["the side panel", m.sidebar], ["the video", m.video], ["the map", m.mapPanel], ["the signals", m.tracks], ["the playback bar", m.transport], ["the status line", m.status]];
+  const names = [["the side panel", m.sidebar], ["the top bar", m.topbar], ["the video", m.video], ["the map", m.mapPanel], ["the signals", m.tracks], ["the playback bar", m.transport], ["the status line", m.status]];
   if (m.analysis) names.push(["the analysis panel", m.analysis]);
   const bad = [];
   for (const [n, r] of names) if (r && !(r.left >= -0.5 && r.right <= w + 0.5 && (lowWindow || (r.top >= -0.5 && r.bottom <= h + 0.5)))) bad.push(`${n} outside the window`);

@@ -1,6 +1,6 @@
 /* The analysis drawer (js/analysis.js): a third column on the right of the page, closed by default. Colours come from app.css. */
 
-.app { --an-w: 0px; grid-template-columns: var(--sb-w) minmax(0, 1fr) var(--an-w); grid-template-areas: "side main analysis" "side transport analysis" "side status analysis"; }
+.app { --an-w: 0px; grid-template-columns: var(--sb-w) minmax(0, 1fr) var(--an-w); grid-template-areas: "side top analysis" "side main analysis" "side transport analysis" "side status analysis"; }
 .app[data-analysis="open"] { --an-w: clamp(360px, 36vw, 540px); }
 
 .analysis {

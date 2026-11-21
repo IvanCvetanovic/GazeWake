@@ -960,6 +960,7 @@ def story_flash_basis(ctx: Ctx):
         require(Fraction(Decimal(repr(a1["t_ms"]))) == (stamps[k - 1] + stamps[k]) / 2 or abs(Fraction(Decimal(repr(a1["t_ms"]))) - (stamps[k - 1] + stamps[k]) / 2) < Fraction(1, 1000),
                 f"the start mark is at {a1['t_ms']} ms, half way between frames {k - 1} and {k} is {float((stamps[k - 1] + stamps[k]) / 2)} ms")
         require(abs(Fraction(Decimal(repr(a1["interval_ms"]))) - (stamps[k] - stamps[k - 1])) < Fraction(1, 1000), f"the frame interval is {a1['interval_ms']}, the stamps give {float(stamps[k] - stamps[k - 1])}")
+        page.wait_for(f"!!document.querySelector('{P} .st-basis')", 15)                  # (the preview says "Working it out ..." for a moment after a mark is saved: the line is read when it is there)
         one = tab_text(page, ".st-basis")
         require(one == "Time basis: flash anchors, one anchor, spread not known.", f"with one mark the basis line says {one!r}")
         require("Start flash: frame" in tab_text(page, ".st-marklist"), f"the marks line says {tab_text(page, '.st-marklist')!r}")

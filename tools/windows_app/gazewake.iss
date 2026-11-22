@@ -1,7 +1,7 @@
 ; GazeWake for Windows: the installer definition (Inno Setup 7). Plain text, ASCII only, no program code section, so that a person can read all of it.
 ;
 ; It is compiled by tools/make_windows_app.py (see docs/WINDOWS_APP.md and CONTRIBUTING.md), which hands over these defines:
-;   Version      the number of gazewake/__init__.py, for example 0.4.0
+;   Version      the number of gazewake/__init__.py, for example 0.14.0
 ;   StageDir     the folder that holds python\, app\, licenses\ and GazeWake.ico (made by the same tool; never committed)
 ;   OutDir       the folder for the installer
 ;   SignCommand  optional: when it is defined the tool also hands ISCC a sign tool called gazewake (environment variable GAZEWAKE_SIGN_COMMAND);

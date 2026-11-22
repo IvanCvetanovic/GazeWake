@@ -400,6 +400,31 @@ class Planted(unittest.TestCase):
         bat.write_bytes(data + "rem café\r\n".encode("utf-8"))
         self.assert_refused(self.build(), "Start_GazeWake.bat", "ASCII")
 
+    def test_text_files_with_windows_line_ends_are_packed_like_a_clean_checkout_and_pictures_and_bat_files_are_not_touched(self):
+        # the repository keeps text files with LF; a CRLF copy (an editor, Python's text mode, a git setting) must give the same zip as a clean checkout
+        self.assertEqual(self.build().returncode, 0)
+        zip_path = self.out / f"GazeWake-{__version__}.zip"
+        clean = zip_path.read_bytes()
+        shutil.rmtree(self.out)
+        names = ("docs/USER_GUIDE.md", "gazewake/cli.py", "gazewake/web/js/main.js", "gazewake/web/index.html")
+        for name in names:
+            p = self.tree / name
+            data = p.read_bytes()
+            self.assertNotIn(b"\r", data, "the copy under test starts with plain line ends")
+            p.write_bytes(data.replace(b"\n", b"\r\n"))
+        r = self.build()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(zip_path.read_bytes(), clean, "a CRLF copy must give the very same zip")
+        with zipfile.ZipFile(zip_path) as zf:
+            for name in names:
+                self.assertNotIn(b"\r", zf.read("GazeWake/" + name), name)
+            self.assertEqual(zf.read("GazeWake/Start_GazeWake.bat"), (self.tree / "Start_GazeWake.bat").read_bytes(), "a .bat file keeps its CRLF")
+        picture = b"\x89PNG\r\n\x1a\n made-up picture bytes\r\n"                 # not UTF-8 text, and its signature holds a CR LF pair: the bytes must stay the file's own
+        self.assertEqual(make_release.unix_line_ends("gazewake/web/x.png", picture), picture)
+        self.assertEqual(make_release.unix_line_ends("Start_GazeWake.bat", b"@echo off\r\n"), b"@echo off\r\n")
+        self.assertEqual(make_release.unix_line_ends("a.md", "café\r\nline\r\n".encode("utf-8")), "café\nline\n".encode("utf-8"))
+        self.assertEqual(make_release.unix_line_ends("a.md", b"old mac\rline"), b"old mac\rline", "only CR LF pairs change")
+
     def test_a_missing_guide_stops_the_build(self):
         (self.tree / "docs" / "HAND_OVER.md").unlink()
         self.assert_refused(self.build(), "HAND_OVER.md")

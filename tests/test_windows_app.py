@@ -943,6 +943,15 @@ class Build(unittest.TestCase):
             self.refused(w, "must not be in the release" if name in ("features.txt", "live.json", "engine.json", "voice/take.txt", "take.wav", "face_camera/x.txt", "face_engines/x.txt")
                          else "not on the list")
 
+    def test_program_files_with_windows_line_ends_are_staged_like_a_clean_checkout(self):
+        w = World(self)
+        write(w.root / "gazewake" / "web" / "js" / "main.js", b"// made up\r\nlet a = 1;\r\n")
+        write(w.root / "docs" / "WINDOWS_APP.md", b"# made up\r\nsecond line\r\n")
+        w.build(stage_only=True)
+        app = w.out / mwa.STAGE_NAME / "app"
+        self.assertEqual((app / "gazewake" / "web" / "js" / "main.js").read_bytes(), b"// made up\nlet a = 1;\n")
+        self.assertEqual((app / "docs" / "WINDOWS_APP.md").read_bytes(), b"# made up\nsecond line\n")
+
     def test_a_local_word_list_in_the_program_stops_the_build(self):
         w = World(self)
         write(w.root / "gazewake" / "local_blocklist.txt", "words\n")

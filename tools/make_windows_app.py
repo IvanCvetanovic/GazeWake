@@ -846,7 +846,7 @@ def build(root: Path = ROOT, out_dir: Path | None = None, cache_dir: Path | None
         # 1. everything that is cheap to find out comes first, so that a missing tool costs no download
         log(f"GazeWake {version}: checking the program files ...")
         chosen, _left_out = app_selection(root, release)
-        texts = {name: p.read_bytes() for name, p in chosen.items()}
+        texts = {name: release.unix_line_ends(name, p.read_bytes()) for name, p in chosen.items()}   # the same bytes as the zip: those of a clean checkout (LF)
         for name, data in texts.items():
             if name.endswith(".bat"):
                 raise BuildError(f"{name} would go into the app, but a .bat file belongs to the zip route only.")

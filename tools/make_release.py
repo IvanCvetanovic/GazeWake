@@ -13,8 +13,8 @@ identifiers, no personal paths, no tables of numbers). If it finds anything the 
 allowlist also stops the build (add its type to PACKAGE_SUFFIXES if the program really needs it). So does a page that points to a file the zip lacks, a features.txt or live.json, a sound file or
 a folder called voice, and a folder called face_camera, face_engines or face_tmp or a file called engine.json (a participant's face recording and the programs that read one are the owner's, never the program's).
 
-Reproducible: the files are written in sorted order with a fixed time stamp and fixed attributes, the bytes of every file are copied as they are (the .bat
-file stays ASCII with Windows line ends, and the build refuses a .bat that is not). The same files give the same zip, byte for byte, whichever Python builds
+Reproducible: the files are written in sorted order with a fixed time stamp and fixed attributes, the bytes of every file are copied as they are, except that CRLF in a text file
+becomes LF, as in a clean checkout (the .bat file stays ASCII with Windows line ends, and the build refuses a .bat that is not). The same files give the same zip, byte for byte, whichever Python builds
 it: the files are STORED, not compressed (compressing would give another result with another zlib version; the zip is only about 1 MB anyway). The program
 prints the number of files, the size and the SHA-256.
 Exit code 0 = built, 1 = refused (nothing written), 2 = bad command line.
@@ -140,6 +140,19 @@ def check_bat(name: str, data: bytes) -> None:
         raise ReleaseError(f"{name} does not have Windows line ends (CRLF) throughout. The release is not built.")
 
 
+def unix_line_ends(name: str, data: bytes) -> bytes:
+    """The bytes to pack for a file: the same as a clean checkout holds. The repository keeps every text file with plain LF line ends (.gitattributes), but a copy on a Windows PC can
+    have CRLF (an editor, a tool, Python's text mode, a git setting), and the zip, and the installer built from the same files, would then differ from one PC to the next. So a text file
+    that is valid UTF-8 is packed with CRLF turned into LF. A .bat file is the exception (it must keep CRLF: check_bat), and so is anything that is not UTF-8 text, for example a picture."""
+    if name.endswith(".bat"):
+        return data
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    return data.replace(b"\r\n", b"\n")
+
+
 # ---- references between the files of the page (so that the zip cannot lack a file the page asks for)
 _SPEC_JS = re.compile(r"""["'`](\.{1,2}/[A-Za-z0-9_./-]+\.(?:js|mjs|css))["'`]""")
 _SPEC_HTML = re.compile(r"""(?:href|src)\s*=\s*["']static/([^"'#?]+)["']""")
@@ -202,7 +215,7 @@ def build(root: Path = ROOT, out_dir: Path | None = None) -> Result:
     out_dir = Path(out_dir) if out_dir is not None else root / "dist"
     version = read_version(root)
     files, left_out = collect(root)
-    packed = {name: p.read_bytes() for name, p in files.items()}
+    packed = {name: unix_line_ends(name, p.read_bytes()) for name, p in files.items()}
     for name, data in packed.items():
         if name.endswith(".bat"):
             check_bat(name, data)

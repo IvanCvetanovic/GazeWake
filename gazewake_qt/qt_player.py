@@ -3,11 +3,20 @@
     player = QtMultimediaPlayer.from_recording(rec)                # or QtMultimediaPlayer(rec.video, rec.frame_ms)
     player.frameReady.connect(show)                                # show(index: int, image: QImage, time_ms: float), runs in the GUI thread
     player.seekToFrame(120); player.step(1); player.play(); ...; player.close()
-    player.settled.connect(...)                                    # (new) the player is idle: the last request is answered (the shown index is the argument)
+    player.settled.connect(...)                                    # the player is idle: the last request is answered (the shown index is the argument)
+    player.unavailable.connect(...)                                # (index) a picture that was asked for cannot be shown; the picture before it stays on the screen
+    player.warning.connect(...)                                    # (text) something about this video the user should be told (B-frames, colours, a video index that cannot be read)
 
 What it does, and why (measured with gazewake_qt/qt_bench.py, see gazewake_qt/README.txt):
 
 * The video is read in place from the stored member of the zip through `qt_device.ZipMemberDevice` (read-only). Nothing is extracted or written.
+* Before Qt starts, the video's own index (the `moov` box, read by `mp4_info.py` from the standard library) is read: the number of pictures, whether pictures are stored
+  out of order (B-frames), whether a key frame has pictures that are shown before it (open GOP), and the colour range. What follows from it (`mp4_info.decoding_advice`):
+  a frame table with MORE rows than the video has pictures is refused at once ("the frame table has N rows but the video has M pictures", `failed`, every request answered
+  with `unavailable`); a video that is full range, or whose range is unknown, is decoded by software (hardware decoding is about 11 of 255 off there); B-frames give a
+  warning. Qt reads the choice between hardware and software decoding ONCE per process, when the first player starts: the choice is made only if no player has started
+  yet; otherwise a video that needs software decoding is shown with a warning (colours), or, where hardware decoding can show a WRONG picture (leading pictures of an
+  open GOP), refused. A picture is never shown wrongly without a message.
 * Time and number come from the export's frame table (`player.FrameTable`, reused). A decoded picture (QVideoFrame) is given its number by its start time: the
   frame of the table that is nearest, if that is within a quarter of the smallest spacing (`match_start`). A picture that matches no frame is counted
   (`stats.unmatched`), reported through `errorOccurred` and is NEVER shown or kept. The first picture after open is frame 0: if the video track starts at another
@@ -18,7 +27,11 @@ What it does, and why (measured with gazewake_qt/qt_bench.py, see gazewake_qt/RE
   wanted picture; then the decoder is run forward ("nudge": playing at 16x, paused again when the wanted picture has arrived), which costs a few milliseconds.
   Every picture that arrives is identified and kept (a short run may overshoot by a picture or two). Qt drops pictures that are late, which at 16x on a busy PC
   can be the wanted one: then the run forward is repeated slower (4x, then 1x; `stats.nudge_skips`), and a landing after the wanted picture is repaired by a new
-  seek aimed earlier (`stats.retries`), at most MAX_RETRIES times, then the request fails with a plain message and nothing is shown in its place.
+  seek aimed earlier (`stats.retries`). A goal gets at most MAX_SEEKS_PER_GOAL seeks: after that the request ends with a plain error and `unavailable(index)` and nothing
+  is shown in its place (the picture that was on the screen stays). There is no other retry logic on top of Qt.
+* Playing on after a pause or a seek is a positioning goal that is never shown: Qt must be at most POS_BACK pictures before the shown picture (then the pictures
+  that Qt delivers up to the shown one are passed over) or at most CATCHUP_MAX pictures after it with all of them in the cache (then those are shown first). Qt that is
+  ahead of that is seeked back; if even that fails MAX_SEEKS_PER_GOAL times, the player says so and plays from where Qt is.
 * A small cache of converted pictures (QImage, byte budget, nearest to the playhead kept longest) makes stepping back fast; it is a SPEED cache, exactness does
   not depend on it (the tests run with and without). A backward step that is not cached seeks BACKFILL pictures earlier and nudges forward, so the next
   BACKFILL-1 steps back are cache hits. It costs `frame_bytes` per picture (RGB32: 4 bytes a pixel, 7.7 MB at 1600 x 1200) and holds `cache_bytes // frame_bytes`.
@@ -27,7 +40,8 @@ What it does, and why (measured with gazewake_qt/qt_bench.py, see gazewake_qt/RE
   function with the GIL held (that hung the program in 1 of 3 test runs): it deletes Qt's objects with deleteLater inside a nested event loop and returns when
   they are gone (`released`). The player also closes itself on `aboutToQuit`.
 * Only requests that the user made are reported: nudges and repairs do not emit `playingChanged`; the last request wins (a seek in flight is waited for, then the
-  newest request is served); one picture is emitted per answered request.
+  newest request is served); one picture is emitted per answered request. `settled` is emitted when the player is idle: after the answer to the last request
+  (a step during play pauses first, and the old picture's `settled` is not emitted before the answer).
 * Qt owns the clock while playing (video with an audio output follows the audio). The speed is 0.25 to 2.
 
 This module needs PySide6 (QtMultimedia); `player.py` (FrameTable, ZipMemberFile) needs nothing (it imports PyAV only if it is installed, and does not need it).
@@ -37,6 +51,7 @@ from __future__ import annotations
 import bisect
 import os
 import queue
+import struct
 import threading
 import time
 from dataclasses import dataclass, field
@@ -45,10 +60,11 @@ from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QTimer, QUrl, 
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
 
-from .player import SPEED_MAX, SPEED_MIN, FrameTable
+from . import mp4_info
+from .player import SPEED_MAX, SPEED_MIN, FrameTable, open_source
 from .qt_device import ZipMemberDevice
 
-__all__ = ["QtMultimediaPlayer", "match_start", "configure_decoding", "Stats", "ImageCache", "DEFAULT_CACHE_BYTES"]
+__all__ = ["QtMultimediaPlayer", "match_start", "configure_decoding", "process_decoding", "Stats", "ImageCache", "DEFAULT_CACHE_BYTES"]
 
 DEFAULT_CACHE_BYTES = 192 * 1024 * 1024
 NUDGE_RATES = (16.0, 4.0, 1.0)       # playing speeds while the decoder is run forward to a picture: fast first; a slower one after Qt skipped the wanted picture
@@ -58,14 +74,20 @@ BACKFILL = 12                        # pictures behind a backward step that are 
 KEEP_BEHIND = 2                      # pictures before a forward target that are kept too
 KEEP_AHEAD = 2                       # pictures after a target that are kept when they arrive (a run forward may overshoot by one or two: the next step is then a hit)
 MARGIN = 2                           # a seek is aimed this many pictures before the first picture that is wanted
+POS_BACK = 2                         # playing on: Qt may be this many pictures before the shown one (the pictures up to the shown one are passed over)
+CATCHUP_MAX = 4                      # playing on: Qt may be this many pictures after the shown one if all of them are in the cache (they are shown first)
 LAND_WINDOW = 8                      # a picture that arrives after a seek counts as its landing when it is this near the aim (else it is stale)
 MAX_RETRIES = 6
+MAX_SEEKS_PER_GOAL = 4               # seeks (planned or repeated) for one request; then it is given up with an error
 WATCHDOG_MS = 8000                   # no picture within this time after a seek or a nudge: ask again (an operation on a long group may need seconds)
 OPEN_TIMEOUT_MS = 15000
 GATE_TIMEOUT_MS = 2000               # planning waits for the pictures on their way; if they do not come back within this time (a hung converter) it goes on without them
 MAX_IN_FLIGHT = 2                    # while playing, pictures that may wait for the GUI thread; more are dropped (counted) instead of piling up
 EPS_MS = 1e-6
 ERROR_INTERVAL_S = 1.0               # at most one message per second about pictures that match no frame (all are counted)
+HARDWARE_PIXEL_FORMATS = ("NV12", "NV21", "P010", "P016")        # what Qt's FFmpeg backend hands out from the graphics card (software decoding hands out YUV420P and the like)
+
+_PROCESS: dict = {"mode": None}      # "software" / "hardware": what the first player of the process started with (Qt reads the choice once, then it is fixed)
 
 
 def configure_decoding(hardware: bool | None) -> str:
@@ -77,6 +99,16 @@ def configure_decoding(hardware: bool | None) -> str:
         os.environ.pop("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", None)
     value = os.environ.get("QT_FFMPEG_DECODING_HW_DEVICE_TYPES")
     return "default" if value is None else ("software" if value.lower() in ("none", "") else f"hardware types: {value}")
+
+
+def _env_mode() -> str:
+    value = os.environ.get("QT_FFMPEG_DECODING_HW_DEVICE_TYPES")
+    return "software" if value is not None and value.lower() in ("none", "") else "hardware"
+
+
+def process_decoding() -> str | None:
+    """"software" or "hardware" once a player of this process has started (Qt's choice is then fixed for the process), else None."""
+    return _PROCESS["mode"]
 
 
 def match_start(times_ms, start_ms: float, tol_ms: float) -> int | None:
@@ -113,6 +145,8 @@ class Stats:
     gate_timeouts: int = 0          # planning stopped waiting for pictures that did not come back from the converter thread
     convert_failed: int = 0
     goals: int = 0                  # requests by the user (seek, step)
+    unavailable: int = 0            # requests that were given up: the picture could not be shown
+    position_failed: int = 0        # playing on could not be positioned exactly and went on from where Qt was
     seek_ms: list = field(default_factory=list)      # time from setPosition to the landing picture (last 4000)
 
 
@@ -155,6 +189,25 @@ class ImageCache:
         return sorted(self._d)
 
 
+def read_video_info(source) -> tuple["mp4_info.Mp4Info | None", str | None]:
+    """(the video's index facts, None) or (None, why it could not be read). `source` is what the player takes (a stored member of a zip, a path, a callable)."""
+    try:
+        f = open_source(source)
+    except (OSError, ValueError) as e:
+        return None, str(e) or "the video cannot be opened"
+    try:
+        return mp4_info.read_info(f), None
+    except mp4_info.Mp4Error as e:
+        return None, str(e)
+    except (OSError, ValueError, struct.error) as e:
+        return None, f"the video's index could not be read ({e})"
+    finally:
+        try:
+            f.close()
+        except (OSError, ValueError):
+            pass
+
+
 class QtMultimediaPlayer(QObject):
     frameReady = Signal(int, QImage, float)           # frame index, picture, time in ms from the frame table (GUI thread)
     playingChanged = Signal(bool)                      # the user's intent changed (play / pause / the end of the video); internal runs forward do not count
@@ -162,20 +215,36 @@ class QtMultimediaPlayer(QObject):
     errorOccurred = Signal(str)
     settled = Signal(int)                              # idle while not playing: every request is answered; the argument is the index shown
     released = Signal()                                # close() is complete: Qt's player, sink and audio output are deleted and the zip is closed
+    unavailable = Signal(int)                          # a picture that was asked for cannot be shown (it never arrives, or the player cannot open this video with this table)
+    warning = Signal(str)                              # something about this video that the user should see (see `warnings`)
     _hop = Signal(int, QImage, float, float, bool)     # converter thread -> GUI thread: index (-1 cleared, -2 matches no frame), picture, start ms, end ms, counted
 
     def __init__(self, source, frame_ms, parent: QObject | None = None, *, loop: bool = False, audio: str = "off", cache_bytes: int = DEFAULT_CACHE_BYTES,
                  exact: bool = True, hardware_decoding: bool | None = None, image_format: QImage.Format = QImage.Format.Format_RGB32):
         """`source`: a zipmember.StoredMember (video inside the zip, read in place) or a path. `frame_ms`: the frame table. `audio`: "off" (no audio output),
-        "muted" (an output that is muted) or "on". `exact=False` is a DIAGNOSTIC: the picture that a plain setPosition lands on is shown as the answer (still
+        "muted" (an output that is muted) or "on". `hardware_decoding`: None lets the video's index decide (software for full-range video, if no player has started yet),
+        False / True insist. `exact=False` is a DIAGNOSTIC: the picture that a plain setPosition lands on is shown as the answer (still
         labelled by its own start time) and never corrected; the tests use it to show that the correction is what makes seeks exact."""
         super().__init__(parent)
         if audio not in ("off", "muted", "on"):
             raise ValueError("audio must be 'off', 'muted' or 'on'")
-        if hardware_decoding is not None:
-            configure_decoding(hardware_decoding)
         self._table = FrameTable(frame_ms)
         self._n = len(self._table)
+        self._failed: str | None = None
+        self._messages: list[tuple[str, str]] = []     # ("warning" | "error", text) found at open; sent when the caller has had the chance to connect
+        self._warnings: list[str] = []
+        self.info, read_error = read_video_info(source)
+        self._advice = mp4_info.decoding_advice(self.info, self._n, read_error)
+        self.hardware_wanted = hardware_decoding
+        if hardware_decoding is not None:
+            configure_decoding(hardware_decoding)
+        elif self._advice.needs_software and _PROCESS["mode"] is None:
+            configure_decoding(False)
+        if self._advice.errors:
+            self._failed = self._advice.errors[0]
+            self._messages.append(("error", self._failed))
+        for text in self._advice.warnings:
+            self._messages.append(("warning", text))
         gaps = [b - a for a, b in zip(self._table.t, self._table.t[1:])]
         self._tol_ms = max(0.002, min(gaps) / 4.0) if gaps else 1.0
         self._off_ms = 0.0
@@ -188,6 +257,7 @@ class QtMultimediaPlayer(QObject):
         self._goal: int | None = None                  # the picture the decoder must reach
         self._goal_emit = True                         # emit it (a request) or only get there (positioning before playing on)
         self._goal_fill = 0
+        self._goal_seeks = 0                           # seeks made for the current goal (planned and repeated): at most MAX_SEEKS_PER_GOAL
         self._next_goal: int | None = None             # the newest request that arrived while Qt was busy with another one (that one is finished first: live scrubbing)
         self._goal_started = False                     # Qt has been sent towards the current goal (a seek or a run forward was started for it)
         self._retries = 0
@@ -201,6 +271,8 @@ class QtMultimediaPlayer(QObject):
         self._want = (0, 0)                            # pictures in this range of numbers are converted when they arrive (the others only move the cursor)
         self._intent_play = False
         self._steady = False                           # Qt is playing and every picture that arrives is shown
+        self._discard_upto = -1                        # playing on: pictures up to this number that Qt still delivers were shown before and are passed over
+        self._skip_positioning = False                 # playing on could not be positioned: go on from where Qt is
         self._speed = 1.0
         self._ready = False
         self._closed = False
@@ -208,6 +280,7 @@ class QtMultimediaPlayer(QObject):
         self._settled = False
         self._first_frame = True
         self.pixel_format: str | None = None            # Qt's pixel format of the first picture (NV12 = hardware decoding, YUV420P = software), for the measurements
+        self._hardware_in_use: bool | None = None       # known after the first picture
         self._last_error = 0.0
         self._pending = 0                              # pictures handed to the converter thread FOR CONVERSION and not yet back in the GUI thread (GUI thread only)
         self._jobs_pending = 0                         # every picture handed to the converter thread (converted or not) and not yet back: planning waits until it is 0
@@ -243,8 +316,13 @@ class QtMultimediaPlayer(QObject):
             app.aboutToQuit.connect(self.close)                                    # an application that quits without closing the player still shuts it down in order
         self._mp.mediaStatusChanged.connect(self._on_status)
         self._mp.errorOccurred.connect(self._on_qt_error)
-        self._watchdog.start(OPEN_TIMEOUT_MS)
-        self._mp.setSourceDevice(self._device, QUrl.fromLocalFile("/" + (name or "video.mp4")))
+        if self._messages:
+            QTimer.singleShot(0, self._flush_messages)                             # nobody is connected yet: the messages go out on the next turn of the event loop
+        if self._failed is None:
+            self._watchdog.start(OPEN_TIMEOUT_MS)
+            if _PROCESS["mode"] is None:
+                _PROCESS["mode"] = _env_mode()                                     # Qt reads the choice now, when the first player starts decoding: it is fixed from here
+            self._mp.setSourceDevice(self._device, QUrl.fromLocalFile("/" + (name or "video.mp4")))
 
     @classmethod
     def from_recording(cls, rec, parent: QObject | None = None, **options) -> "QtMultimediaPlayer":
@@ -284,6 +362,26 @@ class QtMultimediaPlayer(QObject):
     @property
     def ready(self) -> bool:
         return self._ready
+
+    @property
+    def failed(self) -> bool:
+        """True when this video cannot be played with this frame table (or cannot be shown correctly in this process): `failure` says why; every request is answered
+        with `unavailable`."""
+        return self._failed is not None
+
+    @property
+    def failure(self) -> str | None:
+        return self._failed
+
+    @property
+    def warnings(self) -> list[str]:
+        """Every warning so far (the signal `warning` sends each one once, on the turn of the event loop after the player was made, or when it is found)."""
+        return list(self._warnings)
+
+    @property
+    def decoding(self) -> str:
+        """"software" or "hardware" once the first picture has arrived, else "unknown"."""
+        return "unknown" if self._hardware_in_use is None else ("hardware" if self._hardware_in_use else "software")
 
     @property
     def isReleased(self) -> bool:
@@ -328,12 +426,15 @@ class QtMultimediaPlayer(QObject):
         """Pause and move `n` pictures (negative: backwards) from the picture that was asked for last (repeated steps add up before the pictures are there)."""
         base = self._next_goal if self._next_goal is not None else (self._goal if (self._goal is not None and self._goal_emit) else self._shown)
         base = max(0, self._cursor) if base < 0 else base
-        self.pause()
+        self._set_paused(pump=False)                                           # the goal comes first: nothing may report "settled" for the old picture in between
         self._request(max(0, min(base + int(n), self._n - 1)))
 
     @Slot()
     def play(self) -> None:
         if self._closed or self._intent_play:
+            return
+        if self._failed is not None:
+            self._error(f"The video cannot be played: {self._failed}")
             return
         self._intent_play = True
         self._settled = False
@@ -342,13 +443,19 @@ class QtMultimediaPlayer(QObject):
 
     @Slot()
     def pause(self) -> None:
+        self._set_paused(pump=True)
+
+    def _set_paused(self, pump: bool) -> None:
         if self._closed or not self._intent_play:
             return
         self._intent_play = False
+        if self._goal is not None and not self._goal_emit and self._op is None:
+            self._goal = None                                                   # playing on was still being positioned: that is not wanted any more
         if self._steady:
             self._leave_steady()
         self.playingChanged.emit(False)
-        self._pump()
+        if pump:
+            self._pump()
 
     @Slot(float)
     def setSpeed(self, speed: float) -> None:
@@ -427,11 +534,55 @@ class QtMultimediaPlayer(QObject):
         except (RuntimeError, TypeError):
             pass
 
+    # ---- messages
+    def _flush_messages(self) -> None:
+        pending, self._messages = self._messages, []
+        for kind, text in pending:
+            if self._closed:
+                return
+            if kind == "error":
+                self._error(text)
+            else:
+                self._warn(text)
+
+    def _warn(self, text: str) -> None:
+        if text not in self._warnings:
+            self._warnings.append(text)
+        if not self._closed:
+            self.warning.emit(text)
+
+    def _fail(self, text: str) -> None:
+        """This video cannot be shown correctly here: stop, say so, and answer every request with `unavailable` from now on."""
+        if self._failed is not None:
+            return
+        self._failed = text
+        self._goal = self._next_goal = None
+        self._op = None
+        self._steady = False
+        self._intent_play = False
+        self._watchdog.stop()
+        self._gate_timer.stop()
+        try:
+            self._mp.pause()
+        except RuntimeError:
+            pass
+        self._error(text)
+
+    def _answer_unavailable(self, index: int) -> None:
+        self.stats.unavailable += 1
+        self._error(f"Picture {index} cannot be shown: {self._failed}")
+        self.unavailable.emit(index)
+        self._settled = True
+        self.settled.emit(self._shown)
+
     # ---- the planner: called after every command and every event
     def _request(self, index: int) -> None:
         if self._closed:
             return
         self.stats.goals += 1
+        if self._failed is not None:
+            self._answer_unavailable(index)
+            return
         self._settled = False
         if index in self._cache:
             self.stats.cache_hits += 1
@@ -445,9 +596,13 @@ class QtMultimediaPlayer(QObject):
         self._set_goal(index)
         self._pump()
 
+    def _assign_goal(self, index: int, emit: bool, fill: int = 0) -> None:
+        """The one place where a goal is set: a new goal starts with no retries, no seeks and nothing started."""
+        self._goal, self._goal_emit, self._goal_fill = index, emit, fill
+        self._retries, self._goal_seeks, self._goal_started = 0, 0, False
+
     def _set_goal(self, index: int) -> None:
-        self._goal, self._goal_emit, self._retries, self._goal_started = index, True, 0, False
-        self._goal_fill = self._backfill if (self._shown >= 0 and 0 < self._shown - index <= self._backfill) else 0
+        self._assign_goal(index, True, self._backfill if (self._shown >= 0 and 0 < self._shown - index <= self._backfill) else 0)
 
     def _promote_next(self) -> bool:
         """The request in progress is finished: the newest request that arrived meanwhile (if any) becomes the goal."""
@@ -457,8 +612,33 @@ class QtMultimediaPlayer(QObject):
         self._set_goal(index)
         return True
 
+    def _target(self, g: int) -> int:
+        """The picture the decoder is run (or seeked) to for goal `g`: the picture itself, or for positioning before playing on the first one of the window."""
+        return g if self._goal_emit else max(0, g - POS_BACK)
+
+    def _in_window(self, shown: int) -> bool:
+        return shown - POS_BACK <= self._cursor <= shown
+
+    def _passed_over(self, idx: int) -> bool:
+        """Playing on: is picture `idx` one that Qt delivers again although it was shown before? Only the pictures just below the shown one are (Qt was put at most POS_BACK
+        pictures before it, and a late picture of the old run is the same: so the window is small). Pictures far below are not: after the wrap of a loop the numbers are low."""
+        u = self._discard_upto
+        return u >= 0 and u - POS_BACK - 1 <= idx <= u
+
+    def _positioned(self, g: int) -> bool:
+        """Is Qt in a place from which playing on starts right after picture `g`? Qt may be up to POS_BACK pictures before it, or up to CATCHUP_MAX after it when
+        those pictures are in the cache (they are shown now, in order)."""
+        if self._in_window(g):
+            return True
+        c = self._cursor
+        if g < c <= g + CATCHUP_MAX and all(i in self._cache for i in range(g + 1, c + 1)):
+            for i in range(g + 1, c + 1):
+                self._emit(i, self._cache.get(i))
+            return True
+        return False
+
     def _pump(self) -> None:
-        if self._closed or not self._ready or self._op == "seek":
+        if self._closed or self._failed is not None or not self._ready or self._op == "seek":
             return
         if self._jobs_pending > 0 and not self._steady and self._op != "nudge":
             if not self._gate_timer.isActive():
@@ -471,15 +651,18 @@ class QtMultimediaPlayer(QObject):
                 if hit is not None:
                     self._emit(g, hit)
                     self._goal = g = None
+                    if self._steady:
+                        self._leave_steady()                                  # Qt went on playing from its old place: stop it, and play on from the picture just shown
                     if self._promote_next():
                         self._pump()
                         return
-            elif self._cursor == g:
+            elif self._positioned(g):
                 self._goal = g = None
         if self._op == "nudge":
             if g is not None:
-                if self._cursor < g <= self._cursor + NUDGE_MAX:
-                    self._nudge_hi = max(self._nudge_hi, g)
+                t = self._target(g)
+                if self._cursor < t <= self._cursor + NUDGE_MAX:
+                    self._nudge_hi = max(self._nudge_hi, t)
                     self._want = (self._want[0], max(self._want[1], g + KEEP_AHEAD))
                 else:
                     self._end_nudge()
@@ -493,8 +676,8 @@ class QtMultimediaPlayer(QObject):
             return
         if self._steady:
             self._leave_steady()
-        c = self._cursor
-        if 0 <= c < g <= c + NUDGE_MAX and self._mp.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
+        c, t = self._cursor, self._target(g)
+        if 0 <= c < t <= c + NUDGE_MAX and self._mp.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
             self._start_nudge(g)
         else:
             self._start_seek(g)
@@ -510,10 +693,20 @@ class QtMultimediaPlayer(QObject):
             self.settled.emit(self._shown)
 
     def _give_up(self, g: int) -> None:
-        self._error(f"Picture {g} of the video could not be shown (the video and the frame table may not belong together).")
+        """The goal cannot be reached (Qt never delivers the picture, or does not stay where it was put). A request: a plain error and `unavailable`, nothing is shown in
+        its place and the picture that is on the screen stays. Positioning for playing on: a plain error, and playing goes on from where Qt is."""
+        was_request = self._goal_emit
         self._goal = None
         self._op = None
         self._watchdog.stop()
+        if was_request:
+            self.stats.unavailable += 1
+            self._error(f"Picture {g} of the video could not be shown (the video and the frame table may not belong together, or Qt does not deliver this picture).")
+            self.unavailable.emit(g)
+        else:
+            self.stats.position_failed += 1
+            self._skip_positioning = True
+            self._error(f"Playing could not be started exactly after picture {g}; it goes on from the picture after the one Qt is at ({self._cursor}).")
         if self._promote_next():
             self._pump()
         elif self._intent_play and not self._steady:
@@ -533,30 +726,35 @@ class QtMultimediaPlayer(QObject):
         return int(here + (nxt - here) * 0.5 / (1 + self._retries))
 
     def _start_seek(self, g: int) -> None:
-        if self._retries > MAX_RETRIES:
+        if self._retries > MAX_RETRIES or self._goal_seeks >= MAX_SEEKS_PER_GOAL:
             self._give_up(g)
             return
+        self._goal_seeks += 1
         fill = self._goal_fill if self._goal_emit else 0
         lo = max(0, g - fill)
         aim = g if not self._exact else max(0, lo - (MARGIN + 2 * self._retries))
         position = self._position_for(aim) if self._exact else int(self._table.t[g] + self._off_ms + 0.999999)
         self._goal_started = True
-        self._want, self._op, self._aim = ((lo, g) if self._exact else (max(0, g - 3), g + 3)), "seek", aim
+        self._want = (lo, g) if self._exact else (max(0, g - 3), g + 3)
+        if self._exact and not self._goal_emit:
+            self._want = (max(0, lo - POS_BACK), g + CATCHUP_MAX)             # a landing a little late is then shown from the cache (catch-up)
+        self._op, self._aim = "seek", aim
         self._seek_t0 = time.perf_counter()
         self._watchdog.start(WATCHDOG_MS)
         was_stopped = self._mp.playbackState() == QMediaPlayer.PlaybackState.StoppedState
         self.stats.seeks += 1
-        if self._retries:
+        if self._goal_seeks > 1:
             self.stats.retries += 1
         self._mp.setPosition(position)
         if was_stopped:                                                    # in the stopped state (after the end) only setPosition + pause shows a picture
             self._mp.pause()
 
     def _start_nudge(self, g: int) -> None:
+        t = self._target(g)
         keep = max(self._goal_fill if self._goal_emit else 0, KEEP_BEHIND)
-        self._want = (max(self._cursor + 1, g - keep), g + KEEP_AHEAD)
+        self._want = (max(self._cursor + 1, t - keep), g + (KEEP_AHEAD if self._goal_emit else CATCHUP_MAX))
         self._goal_started = True
-        self._op, self._nudge_hi = "nudge", g
+        self._op, self._nudge_hi = "nudge", t
         self.stats.nudges += 1
         self._watchdog.start(WATCHDOG_MS)
         self._mp.setPlaybackRate(NUDGE_RATES[self._nudge_level])
@@ -569,17 +767,19 @@ class QtMultimediaPlayer(QObject):
         self._watchdog.stop()
 
     def _begin_steady(self) -> None:
-        if self._steady or self._op is not None:
+        if self._steady or self._op is not None or self._failed is not None:
             return
         if self._at_end and self._goal is None:
             self._at_end = False                                                # play at the end plays from the start (an explicit seek: no picture of the
-            self._goal, self._goal_emit, self._goal_fill, self._retries, self._goal_started = 0, True, 0, 0, False       # old run that is still on its way can be taken for the new one)
+            self._assign_goal(0, True, 0)                                       # old run that is still on its way can be taken for the new one)
             self._pump()
             return
-        if self._shown >= 0 and self._cursor != self._shown and self._goal is None:
-            self._goal, self._goal_emit, self._goal_fill, self._retries, self._goal_started = self._shown, False, 0, 0, False          # play on from the picture that is shown
+        if self._shown >= 0 and self._goal is None and not self._skip_positioning and not self._in_window(self._shown):
+            self._assign_goal(self._shown, False, 0)                            # play on from the picture that is shown: Qt must be a picture or two before it
             self._pump()
             return
+        self._skip_positioning = False
+        self._discard_upto = self._shown                                        # (Qt delivers the pictures up to the shown one again: they are passed over)
         self._want = (0, self._n)
         self._steady = True
         self._mp.setPlaybackRate(self._speed)
@@ -590,7 +790,7 @@ class QtMultimediaPlayer(QObject):
         self._mp.pause()
 
     def _on_watchdog(self) -> None:
-        if self._closed:
+        if self._closed or self._failed is not None:
             return
         if not self._ready:
             self._error("The video did not start (no picture arrived).")
@@ -613,7 +813,7 @@ class QtMultimediaPlayer(QObject):
     def _on_video_frame(self, frame: QVideoFrame) -> None:
         """GUI thread (Qt's video thread only queued the picture): identify it by its start time, decide whether it is wanted, hand it to the converter thread.
         Every picture goes through the one converter thread, so the order in which they arrive is kept."""
-        if self._closed:
+        if self._closed or self._failed is not None:
             return
         if not frame.isValid():
             self._enqueue((-1, None, 0.0, 0.0))
@@ -624,6 +824,9 @@ class QtMultimediaPlayer(QObject):
             off = start_ms - self._table.t[0]
             self._off_ms = 0.0 if abs(off) <= self._tol_ms else off
             self.pixel_format = frame.pixelFormat().name
+            self._check_decoding()
+            if self._failed is not None:
+                return
         idx = match_start(self._table.t, start_ms - self._off_ms, self._tol_ms) if frame.startTime() >= 0 else None
         if idx is None:
             self._enqueue((-2, None, start_ms, end_ms))
@@ -632,12 +835,33 @@ class QtMultimediaPlayer(QObject):
             self._nudge_over(idx)
         lo, hi = self._want
         convert = lo <= idx <= hi
+        if convert and self._steady and self._passed_over(idx):
+            convert = False                                                  # playing on: Qt delivers pictures that were shown before, they are passed over (not worth a conversion)
         if convert and self._steady and self._pending >= MAX_IN_FLIGHT:      # playing, and the converter or the GUI thread is behind: drop this one
             convert = False
             self.stats.dropped += 1
         if convert:
             self._pending += 1
         self._enqueue((idx, frame if convert else None, start_ms, end_ms))
+
+    def _check_decoding(self) -> None:
+        """The first picture says how Qt really decodes (the choice is made once per process): a video that needs software decoding but gets hardware decoding is
+        told to the user; where hardware decoding can show a wrong PICTURE, it is not shown at all."""
+        name = self.pixel_format or ""
+        self._hardware_in_use = any(name.endswith(f) for f in HARDWARE_PIXEL_FORMATS)
+        if self.hardware_wanted is False and self._hardware_in_use:
+            self._warn("Software decoding was asked for, but this program already decodes on the graphics card: Qt makes that choice once per program run.")
+        adv = self._advice
+        if not (adv.needs_software and self._hardware_in_use):
+            return
+        why = "; ".join(adv.software)
+        if adv.picture_risk:
+            self._fail(f"This video cannot be shown correctly by decoding on the graphics card ({'; '.join(adv.picture_risk)}), and this program has already started decoding on "
+                       f"the graphics card, so Qt cannot be switched to software decoding any more. Open this video first after starting the program, or start it with software "
+                       f"decoding (gazewake_qt.qt_player.configure_decoding(False) before the first video).")
+        else:
+            self._warn(f"The colours of this video are not exact: it needs software decoding ({why}), but this program has already started decoding on the graphics card, "
+                       f"which cannot be switched any more. Open this video first after starting the program, or start it with software decoding.")
 
     def _enqueue(self, job) -> None:
         self._jobs_pending += 1
@@ -651,14 +875,18 @@ class QtMultimediaPlayer(QObject):
         self._pump()
 
     def _nudge_over(self, idx: int) -> None:
-        """The first picture at or after the nudge's goal has come out of Qt (`idx`): pause at once, and learn whether the goal itself was delivered."""
-        goal = self._nudge_hi
+        """The first picture at or after the nudge's target has come out of Qt (`idx`): pause at once, and learn whether the target itself was delivered."""
+        hi = self._nudge_hi
         self._end_nudge()
-        if idx == goal:
+        g = self._goal
+        if g is None:
+            return
+        reached = (idx == hi) if self._goal_emit else (idx <= g)               # (positioning: anywhere from the target to the shown picture is right)
+        if reached:
             self._nudge_ok += 1
             if self._nudge_ok >= NUDGE_RECOVER and self._nudge_level:
                 self._nudge_level, self._nudge_ok = self._nudge_level - 1, 0
-        elif self._goal is not None:                                          # Qt passed the wanted picture without delivering it (Qt drops late pictures): slower next time
+        else:                                                                 # Qt passed the wanted picture without delivering it (Qt drops late pictures): slower next time
             self.stats.nudge_skips += 1
             self._nudge_level, self._nudge_ok = min(self._nudge_level + 1, len(NUDGE_RATES) - 1), 0
             self._retries += 1
@@ -698,6 +926,8 @@ class QtMultimediaPlayer(QObject):
             self._pending = max(0, self._pending - 1)
             if not has_image:
                 self.stats.convert_failed += 1
+        if self._failed is not None:
+            return
         if idx == -1:
             self.stats.cleared += 1
             self._pump()
@@ -750,6 +980,9 @@ class QtMultimediaPlayer(QObject):
             self._pump()                                                      # (the run forward is ended in _on_video_frame, when Qt delivers the goal)
             return
         if self._steady:
+            if self._passed_over(idx):
+                return                                                        # playing on: Qt delivers the pictures up to the shown one again, they were shown before
+            self._discard_upto = -1
             if has_image:
                 if self._shown >= 0 and idx > self._shown + 1:
                     self.stats.skipped += idx - self._shown - 1
@@ -789,6 +1022,8 @@ class QtMultimediaPlayer(QObject):
             self._error("The video cannot be played by Qt Multimedia (it may use a format that is not supported).")
 
     def _on_end(self) -> None:
+        if self._failed is not None:
+            return
         if self._op == "nudge":                                                # the nudge ran to the end of the video: the last picture is the goal's best
             self._op = None
             self._watchdog.stop()
@@ -805,7 +1040,7 @@ class QtMultimediaPlayer(QObject):
                 if item is not None:
                     self._emit(last, item)
                 else:
-                    self._goal, self._goal_emit, self._goal_fill, self._retries, self._goal_started = last, True, 0, 0, False
+                    self._assign_goal(last, True, 0)
         self._pump()
         if was_playing and self._goal is None:
             self._idle()

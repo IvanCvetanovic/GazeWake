@@ -6,8 +6,15 @@ picture, the nearest oracle frame, and the size of the pixel difference (Qt conv
 
 Which tests run depends on what is installed, so the normal standard-library suite stays green:
   * the matching rule needs PySide6 (the module imports QtMultimedia) but no video: skipped without PySide6;
-  * everything else needs PySide6 with QtMultimedia, PyAV (clip maker and oracle) and a working FFmpeg backend: skipped without them.
-No test sleeps or checks a wall-clock threshold: they wait on signals and conditions with a timeout that only bounds a failure.
+  * everything else needs PySide6 with QtMultimedia, PyAV (clip maker and oracle) and a working FFmpeg backend: skipped without them;
+  * the tests on the public sample recordings (PublicSampleGate and one mutation proof) need the environment variable GAZEWAKE_SAMPLE_ZIP_DIR, the folder that holds
+    simple.zip, audiovisual.zip, PLR.zip, simple1-*.zip and simple2-*.zip (also in the sub-folders osf_simple, osf_more, osf_work); they are read only, re-packed into
+    a temporary folder that is removed, and never copied into the repository.
+No test sleeps or checks a wall-clock threshold: they wait on signals and conditions with a timeout that only bounds a failure (8 to 12 seconds on the new tests,
+so that a broken player fails within seconds). Qt chooses hardware or software decoding once per process: what depends on it runs in a child process
+(DecodingPolicy, AccuracyGate, PublicSampleGate; the gate is gazewake_qt/qt_bench.py, quick mode).
+The classes FailuresOfTheIndependentCheck and WarningsAndUnavailablePictures hold the tests of the failures that the independent check of the previous round found;
+GateChecksCanFail holds the mutation proofs of the content check.
 Run (default Python, everything skips):   python -I -B -X utf8 tests/test_qt_decoder.py
 Run (the virtual environment of the spike):   <venv>/Scripts/python.exe -I -B -X utf8 tests/test_qt_decoder.py
 """
@@ -619,6 +626,21 @@ class ScrubbingAndTheEnd(unittest.TestCase):
         self.assertTrue(d.wait(lambda: d.pl.isSettled, 10000))
         self.assertEqual(d.finished, 0)
 
+    def test_a_looping_player_that_stands_on_the_last_picture_plays_on_from_the_start(self):
+        """Playing on passes over pictures that were shown before; after the wrap of a loop the numbers are LOWER than the shown one and must be shown."""
+        clip = clip_of("t_cfr")
+        d = self.driver("t_cfr", loop=True)
+        d.run(d.pl.seekToFrame, clip.n - 1)
+        d.frames.clear()
+        d.pl.setSpeed(2.0)
+        d.pl.play()
+        got = d.wait(lambda: len(d.frames) >= 4, 8000)
+        d.pl.pause()
+        labels = [f[0] for f in d.frames]
+        self.assertTrue(got, f"nothing was shown after the wrap of the loop: {labels}")
+        self.assertEqual(labels[:3], [0, 1, 2])
+        self.assertEqual(d.finished, 0)
+
     def test_open_use_close_cycles_do_not_leak_threads_or_handles(self):
         from gazewake_qt import qt_bench
         clip = clip_of("t_cfr")
@@ -852,6 +874,8 @@ class StalePicturesAtTheEnd(unittest.TestCase):
             d.pl._at_end = False                                       # the player as it was before it restarted by a seek
         d.frames.clear()
         d.pl.play()
+        if force_old_behaviour:
+            d.pl._discard_upto = -1                                    # (and without the guard that passes over pictures up to the shown one, which came later: it also stops this hazard)
         late = QImage(8, 8, QImage.Format.Format_RGB32)
         d.pl._hop.emit(clip.n - 2, late, clip.table[clip.n - 2], clip.table[clip.n - 1], False)       # the old run's picture, arriving after play() was called
         self.assertTrue(d.wait(lambda: len(d.frames) >= (1 if force_old_behaviour else 3), 20000))        # (the control only needs the first picture)
@@ -962,6 +986,587 @@ class WithoutPyAV(unittest.TestCase):
                               capture_output=True, text=True, timeout=180, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
         self.assertEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-1500:])
         self.assertIn("OK", done.stdout)
+
+
+def recipe_clip(key: str, recipe: str, width: int, height: int, n: int, seed: int = 1):
+    """A clip of one of the recipes of gazewake_qt/qt_clips.py (neon_like, cloud_like), made once per key, with its oracle."""
+    from gazewake_qt import qt_bench, qt_clips
+    if key not in STATE["clips"]:
+        qt_clips.make_recipe(STATE["folder"], recipe, n=n, width=width, height=height, seed=seed, file_name=key)
+        clip = qt_bench.Clip(STATE["folder"], key)
+        clip.build_oracle(random.Random(5))
+        STATE["clips"][key] = clip
+    return STATE["clips"][key]
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "PySide6 with QtMultimedia and PyAV (clip maker and oracle) are needed")
+class FailuresOfTheIndependentCheck(unittest.TestCase):
+    """The failures that the independent check of the previous round found (gazewake_qt/README.txt), each reproduced here before it was fixed:
+    1 playing on after a pause seeks again and again, 2 a seek during play to a cached picture resumes at the old place, 3 a frame table with one row more than the
+    video wedges the player, 4 `settled` of the old picture comes before the answer to a step made during play."""
+
+    def driver(self, clip, **options):
+        from gazewake_qt import qt_bench
+        d = qt_bench.Driver(clip, **options)
+        self.addCleanup(d.close)
+        return d
+
+    def laggy_qt(self, late: int = 3):
+        """Qt that pauses `late` pictures late at the end of every run forward (measured at 1600 x 1200: Qt delivers several more pictures before the pause takes
+        effect): deterministic, so the test does not depend on the speed of the PC."""
+        from gazewake_qt import qt_player
+        original_frame = qt_player.QtMultimediaPlayer._on_video_frame
+
+        def end_nudge(player):
+            player._op = None
+            player._watchdog.stop()
+            player._test_late = late
+
+        def frame(player, f):
+            original_frame(player, f)
+            left = getattr(player, "_test_late", 0)
+            if left:
+                player._test_late = left - 1
+                if left == 1:
+                    player._mp.pause()
+                    player._mp.setPlaybackRate(player._speed)
+        for patch in (mock.patch.object(qt_player.QtMultimediaPlayer, "_end_nudge", end_nudge), mock.patch.object(qt_player.QtMultimediaPlayer, "_on_video_frame", frame)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    # ---- 1
+    def test_playing_on_when_qt_is_ahead_of_the_shown_picture_starts_at_once_and_does_not_seek_again_and_again(self):
+        clip = clip_of("t_cfr")
+        self.laggy_qt()
+        d = self.driver(clip)
+        d.run(d.pl.seekToFrame, 40)
+        frames, _ms, settled = d.run(d.pl.step, -1)
+        self.assertEqual([f[0] for f in frames], [39])
+        self.assertGreater(d.pl.cursor, 39, "the test needs Qt to be ahead of the picture that is shown")
+        d.pl.cache.clear()
+        d.frames.clear()
+        seeks0 = d.pl.stats.seeks
+        d.pl.play()
+        started = d.wait(lambda: len(d.frames) >= 4, 8000)
+        d.pl.pause()
+        self.assertTrue(started, f"playing did not start within 8 s ({d.pl.stats.seeks - seeks0} seeks, errors {d.errors[-2:]})")
+        self.assertEqual([f[0] for f in d.frames[:4]], [40, 41, 42, 43], "playing goes on with the picture after the shown one")
+        self.assertLessEqual(d.pl.stats.seeks - seeks0, 4, "starting to play may cost a few seeks, not a loop of them")
+        self.assertEqual([problems(clip, [f], f[0]) for f in d.frames[:4]], [[]] * 4)
+
+    # ---- 2
+    def test_a_seek_during_play_to_a_picture_in_the_cache_goes_on_playing_from_that_picture(self):
+        clip = clip_of("t_cfr")
+        d = self.driver(clip)
+        d.run(d.pl.seekToFrame, 5)
+        d.pl.setSpeed(2.0)
+        d.frames.clear()
+        d.pl.play()
+        self.assertTrue(d.wait(lambda: len(d.frames) >= 30, 20000))
+        target = d.frames[8][0]
+        self.assertIn(target, d.pl.cache, "pictures that were played are in the cache")
+        d.frames.clear()
+        d.pl.seekToFrame(target)
+        got = d.wait(lambda: len(d.frames) >= 11, 8000)
+        d.pl.pause()
+        labels = [f[0] for f in d.frames[:11]]
+        self.assertTrue(got, f"only {labels} came after the seek")
+        self.assertEqual(labels, list(range(target, target + 11)), "the picture from the cache, then playing on from it")
+        self.assertEqual([problems(clip, [f], f[0]) for f in d.frames[:11]], [[]] * 11)
+
+    def test_a_step_during_play_to_a_picture_in_the_cache_stays_there(self):
+        clip = clip_of("t_cfr")
+        d = self.driver(clip)
+        d.run(d.pl.seekToFrame, 5)
+        d.pl.setSpeed(2.0)
+        d.frames.clear()
+        d.pl.play()
+        self.assertTrue(d.wait(lambda: len(d.frames) >= 20, 20000))
+        before = d.pl.shown
+        d.events.clear()
+        d.frames.clear()
+        d.pl.step(-3)
+        self.assertTrue(d.wait(lambda: any(e[0] == "settled" for e in d.events), 8000))
+        self.assertEqual(d.pl.shown, before - 3)
+        self.assertFalse(d.pl.playing)
+        d.wait(lambda: len(d.frames) > 1, 300)                           # (bounds a wait for something that must NOT happen)
+        self.assertEqual([f[0] for f in d.frames], [before - 3], "one picture, and no playing on afterwards")
+
+    # ---- 4
+    def test_settled_comes_after_the_answer_to_a_step_made_during_play(self):
+        clip = clip_of("t_cfr")
+        d = self.driver(clip)
+        d.run(d.pl.seekToFrame, 5)
+        d.pl.setSpeed(2.0)
+        d.frames.clear()
+        d.pl.play()
+        self.assertTrue(d.wait(lambda: len(d.frames) >= 12, 20000))
+        before = d.pl.shown
+        d.events.clear()
+        d.pl.step(1)
+        self.assertTrue(d.wait(lambda: any(e[0] == "settled" for e in d.events), 20000))
+        first_settled = next(i for i, e in enumerate(d.events) if e[0] == "settled")
+        self.assertEqual(d.events[first_settled], ("settled", before + 1), f"settled must carry the picture that answered the step: {d.events[:6]}")
+        self.assertIn(("frame", before + 1), d.events[:first_settled], "the picture comes before settled")
+
+    def test_settled_comes_after_the_answer_when_the_step_has_to_decode_the_picture(self):
+        clip = clip_of("t_cfr")
+        d = self.driver(clip)
+        d.run(d.pl.seekToFrame, 5)
+        d.pl.setSpeed(2.0)
+        d.frames.clear()
+        d.pl.play()
+        self.assertTrue(d.wait(lambda: len(d.frames) >= 12, 20000))
+        d.pl.cache.clear()
+        before = d.pl.shown
+        d.events.clear()
+        d.pl.step(-2)
+        self.assertTrue(d.wait(lambda: any(e[0] == "settled" for e in d.events), 20000))
+        first_settled = next(i for i, e in enumerate(d.events) if e[0] == "settled")
+        self.assertEqual(d.events[first_settled], ("settled", before - 2), d.events[:6])
+        self.assertEqual(problems(clip, d.frames[-1:], before - 2), [])
+
+    def test_a_picture_that_was_shown_before_is_passed_over_when_playing_on(self):
+        """Playing on may start Qt a picture or two before the shown one; a picture of the old run that arrives late is passed over too, never shown again."""
+        from PySide6.QtGui import QImage
+        clip = clip_of("t_cfr")
+        d = self.driver(clip)
+        d.run(d.pl.seekToFrame, 30)
+        stop = d.pl.shown
+        d.frames.clear()
+        d.pl.play()
+        late = QImage(8, 8, QImage.Format.Format_RGB32)
+        d.pl._hop.emit(stop - 1, late, clip.table[stop - 1], clip.table[stop], False)
+        d.pl._hop.emit(stop, late, clip.table[stop], clip.table[stop + 1], False)
+        self.assertTrue(d.wait(lambda: len(d.frames) >= 4, 8000))
+        d.pl.pause()
+        self.assertEqual([f[0] for f in d.frames[:4]], [stop + 1, stop + 2, stop + 3, stop + 4])
+        self.assertEqual(problems(clip, d.frames[:1], stop + 1), [])
+
+    # ---- 3
+    def test_a_frame_table_with_one_row_more_than_the_video_is_refused_with_both_numbers_and_every_request_is_answered(self):
+        clip = clip_of("t_cfr")
+        table = list(clip.table) + [clip.table[-1] + 33.3]
+        d = self.driver(clip, table=table)
+        self.assertTrue(d.pl.failed)
+        self.assertFalse(d.pl.ready)
+        self.assertTrue(d.wait(lambda: any("The frame table has 91 rows but the video has 90 pictures." in e for e in d.errors), 5000), d.errors)
+        before = d.settled
+        for want in (5, 90, 0):
+            frames, _ms, settled = d.run(d.pl.seekToFrame, want)
+            self.assertTrue(settled, f"the request for picture {want} was never answered")
+            self.assertEqual([f[0] for f in frames], [])
+            self.assertIn(want, d.unavailable)
+        self.assertEqual(d.settled, before + 3)
+        d.pl.close()
+
+    def test_a_goal_that_can_never_be_reached_ends_with_an_error_and_the_player_goes_on(self):
+        """The backstop that does not depend on the index of the video: with the up-front check out of action, the one row more is found out by trying, in a few seeks."""
+        from gazewake_qt import mp4_info
+        clip = clip_of("t_cfr")
+        table = list(clip.table) + [clip.table[-1] + 33.3]
+        with mock.patch.object(mp4_info, "read_info", side_effect=mp4_info.Mp4Error("test: no index")):
+            d = self.driver(clip, table=table)
+        self.assertTrue(d.wait(lambda: d.pl.ready, 20000))
+        frames, _ms, settled = d.run(d.pl.seekToFrame, 90, timeout_ms=8000)
+        self.assertTrue(settled, "a picture that does not exist must end with an answer, not with silence")
+        self.assertEqual([f[0] for f in frames], [])
+        self.assertEqual(d.unavailable, [90])
+        self.assertTrue(any("could not be shown" in e for e in d.errors), d.errors)
+        self.assertLessEqual(d.pl.stats.seeks, 8, "the goal is given up after a few planned seeks")
+        frames, _ms, settled = d.run(d.pl.seekToFrame, 5, timeout_ms=8000)
+        self.assertTrue(settled)
+        self.assertEqual(problems(clip, frames, 5), [])
+        self.assertEqual(d.finished, 0)
+
+    def test_a_shorter_table_than_the_video_is_fine(self):
+        clip = clip_of("t_cfr")
+        d = self.driver(clip, table=list(clip.table[:80]))
+        self.assertFalse(d.pl.failed)
+        for want in (0, 79, 40, 10):
+            frames, _ms, settled = d.run(d.pl.seekToFrame, want)
+            self.assertTrue(settled)
+            self.assertEqual(problems(clip, frames, want), [], want)
+
+
+def run_python(script_or_args, *args, timeout=300, env_extra=None):
+    """Run a child Python (isolated, UTF-8) and return the finished process; a hang is a failure after `timeout` seconds."""
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", **(env_extra or {})}
+    return subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", *script_or_args, *args], capture_output=True, text=True, timeout=timeout, env=env)
+
+
+POLICY_SCRIPT = r"""
+import json, os, random, sys
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[1] + "/tests")
+from pathlib import Path
+from unittest import mock
+from gazewake_qt import appearance, mp4_info, qt_bench, qt_player
+appearance.prepare_offscreen()
+appearance.make_app()
+folder, case = Path(sys.argv[2]), sys.argv[3]
+out = {"case": case}
+
+
+def open_driver(name, **options):
+    clip = qt_bench.Clip(folder, name)
+    clip.build_oracle(random.Random(1), full=2)
+    return qt_bench.Driver(clip, **options)
+
+
+def content(d, want):
+    frames, _ms, _ok = d.run(d.pl.seekToFrame, want, timeout_ms=10000)
+    if not frames:
+        return {"unavailable": list(d.unavailable)}
+    c = qt_bench.check_picture(d.clip, frames[0][1], want)
+    return {"label": frames[0][0], "mad": round(c["mad"], 2), "number_ok": c["number_ok"]}
+
+
+def facts(d):
+    return {"decoding": d.pl.decoding, "process": qt_player.process_decoding(), "pixel_format": d.pl.pixel_format, "warnings": d.warnings, "errors": d.errors,
+            "failed": d.pl.failed, "range": None if d.pl.info is None else d.pl.info.color_range}
+
+
+def with_info(**changes):
+    real = mp4_info.read_info
+
+    def patched(f):
+        info = real(f)
+        for k, v in changes.items():
+            setattr(info, k, v)
+        return info
+    return mock.patch.object(mp4_info, "read_info", patched)
+
+
+if case == "full_range_first":
+    d = open_driver("fullrange")
+    out.update(facts(d), results=[content(d, w) for w in (0, 17, 40)])
+elif case == "full_range_asked_for_hardware":
+    d = open_driver("fullrange", hardware_decoding=True)
+    out.update(facts(d), results=[content(d, w) for w in (0, 17, 40)])
+elif case == "full_range_after_hardware":
+    d1 = open_driver("limited")
+    out["first"] = facts(d1)
+    d1.close()
+    d = open_driver("fullrange")
+    out.update(facts(d), results=[content(d, w) for w in (0, 17, 40)])
+elif case == "leading_pictures_after_hardware":
+    d1 = open_driver("limited")
+    out["first"] = facts(d1)
+    d1.close()
+    with with_info(reordered=True, leading_pictures=3):
+        d = open_driver("limited")
+    out.update(facts(d))
+    d.wait(lambda: d.pl.failed, 5000)
+    out.update(facts(d))
+    out["results"] = [content(d, w) for w in (5, 30)]
+    out["settled"] = d.settled
+elif case == "leading_pictures_first":
+    with with_info(reordered=True, leading_pictures=3):
+        d = open_driver("limited")
+    out.update(facts(d), results=[content(d, w) for w in (0, 17, 40)])
+elif case == "unreadable_index_first":
+    with mock.patch.object(mp4_info, "read_info", side_effect=mp4_info.Mp4Error("test: the index is broken")):
+        d = open_driver("limited")
+    out.update(facts(d), results=[content(d, w) for w in (0, 17, 40)])
+d.close()
+print("RESULT " + json.dumps(out))
+"""
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "PySide6 with QtMultimedia and PyAV (clip maker and oracle) are needed")
+class DecodingPolicy(unittest.TestCase):
+    """What the player does with what the video's own index says (gazewake_qt/mp4_info.py). Qt chooses hardware or software decoding once per process, so each case
+    runs in a child process of its own."""
+
+    @classmethod
+    def setUpClass(cls):
+        from gazewake_qt import qt_clips
+        qt_clips.make_recipe(STATE["folder"], "full_range_like", n=60, width=320, height=240, file_name="fullrange")
+        qt_clips.make_recipe(STATE["folder"], "cloud_like", n=60, width=320, height=240, file_name="limited")
+
+    def case(self, name):
+        done = run_python(["-c", POLICY_SCRIPT, str(ROOT), str(STATE["folder"]), name], timeout=240)
+        lines = [ln for ln in done.stdout.splitlines() if ln.startswith("RESULT ")]
+        self.assertEqual(done.returncode, 0, done.stdout[-800:] + done.stderr[-1500:])
+        self.assertTrue(lines, done.stdout[-800:])
+        import json
+        return json.loads(lines[-1][7:])
+
+    def test_a_full_range_video_gets_software_decoding_when_it_comes_first_and_its_colours_are_right(self):
+        r = self.case("full_range_first")
+        self.assertEqual(r["range"], "full")
+        self.assertEqual((r["decoding"], r["process"], r["pixel_format"]), ("software", "software", "Format_YUV420P"), r)
+        self.assertEqual(r["warnings"], [], "nothing to warn about: the colours are right")
+        for res in r["results"]:
+            self.assertTrue(res["number_ok"] and res["mad"] <= 3.0, r["results"])
+
+    def test_a_full_range_video_that_is_asked_for_hardware_decoding_is_shown_with_a_warning_about_colours(self):
+        r = self.case("full_range_asked_for_hardware")
+        if r["decoding"] != "hardware":
+            self.skipTest("this PC does not decode this video on the graphics card, so there is nothing to warn about")
+        self.assertTrue(any("colours" in w and "not exact" in w for w in r["warnings"]), r["warnings"])
+        self.assertFalse(r["failed"])
+        for res in r["results"]:
+            self.assertTrue(res["number_ok"], r["results"])                    # the picture is the right one; only its colours are off
+        self.assertGreater(max(res["mad"] for res in r["results"]), 3.0, "the colour error of hardware decoding of full-range video is what the warning is about")
+
+    def test_a_full_range_video_after_hardware_decoding_has_started_is_shown_with_a_warning(self):
+        r = self.case("full_range_after_hardware")
+        if r["first"]["decoding"] != "hardware":
+            self.skipTest("this PC does not decode on the graphics card")
+        self.assertEqual(r["process"], "hardware")
+        self.assertEqual(r["decoding"], "hardware")
+        self.assertTrue(any("colours" in w and "not exact" in w and "Open this video first" in w for w in r["warnings"]), r["warnings"])
+        self.assertFalse(r["failed"])
+        self.assertTrue(all(res["number_ok"] for res in r["results"]), r["results"])
+
+    def test_leading_pictures_of_an_open_gop_are_refused_when_the_graphics_card_has_already_been_chosen(self):
+        """(The index is patched: x264 could not be made to write an open GOP here, see the README.) Hardware decoding can show a WRONG picture there: never shown."""
+        r = self.case("leading_pictures_after_hardware")
+        if r["first"]["decoding"] != "hardware":
+            self.skipTest("this PC does not decode on the graphics card")
+        self.assertTrue(r["failed"], r)
+        self.assertTrue(any("graphics card" in e and "open GOP" in e for e in r["errors"]), r["errors"])
+        self.assertTrue(all("unavailable" in res for res in r["results"]), r["results"])
+        self.assertEqual(r["settled"], 2, "every request is answered")
+
+    def test_leading_pictures_of_an_open_gop_get_software_decoding_when_the_video_comes_first(self):
+        r = self.case("leading_pictures_first")
+        self.assertEqual((r["decoding"], r["process"], r["failed"]), ("software", "software", False), r)
+        self.assertTrue(any("B-frames" in w for w in r["warnings"]), r["warnings"])
+        self.assertTrue(all(res["number_ok"] and res["mad"] <= 3.0 for res in r["results"]), r["results"])
+
+    def test_an_index_that_cannot_be_read_is_a_warning_with_the_reason_and_software_decoding(self):
+        r = self.case("unreadable_index_first")
+        self.assertEqual((r["decoding"], r["failed"], r["range"]), ("software", False, None), r)
+        self.assertTrue(any("test: the index is broken" in w for w in r["warnings"]), r["warnings"])
+        self.assertTrue(all(res["number_ok"] and res["mad"] <= 3.0 for res in r["results"]), r["results"])
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "PySide6 with QtMultimedia and PyAV (clip maker and oracle) are needed")
+class WarningsAndUnavailablePictures(unittest.TestCase):
+    def driver(self, name, **options):
+        from gazewake_qt import qt_bench
+        d = qt_bench.Driver(clip_of(name), **options)
+        self.addCleanup(d.close)
+        return d
+
+    def test_a_video_with_b_frames_warns_once_and_says_what_happens_to_pictures_qt_does_not_deliver(self):
+        d = self.driver("t_vfr")
+        self.assertTrue(d.pl.info.reordered)
+        self.assertEqual(len([w for w in d.warnings if "B-frames" in w]), 1, d.warnings)
+        self.assertIn("unavailable", d.warnings[0])
+        self.assertEqual(d.pl.warnings, d.warnings, "the property holds what the signal sent")
+
+    def test_a_video_without_b_frames_has_no_warning(self):
+        d = self.driver("t_cfr")
+        self.assertEqual((d.warnings, d.pl.info.reordered, d.pl.info.picture_count), ([], False, 90))
+
+    def test_a_picture_that_qt_never_delivers_is_reported_unavailable_quickly_and_the_picture_before_it_stays(self):
+        from gazewake_qt import qt_player
+        clip = clip_of("t_cfr")
+        original = qt_player.QtMultimediaPlayer._on_video_frame
+
+        def frame(player, f):
+            if f.isValid() and f.startTime() >= 0 and qt_player.match_start(player._table.t, f.startTime() / 1000.0 - player._off_ms, player._tol_ms) == 50:
+                return                                                         # Qt never delivers picture 50 (at any speed): what the README describes for VFR clips with B-frames
+            original(player, f)
+        with mock.patch.object(qt_player.QtMultimediaPlayer, "_on_video_frame", frame):
+            d = self.driver("t_cfr")
+            frames, _ms, settled = d.run(d.pl.seekToFrame, 30)
+            self.assertEqual(problems(clip, frames, 30), [])
+            frames, _ms, settled = d.run(d.pl.seekToFrame, 50, timeout_ms=8000)
+            self.assertTrue(settled, "a picture that never comes must end with an answer within seconds")
+            self.assertEqual([f[0] for f in frames], [], "nothing is shown in its place")
+            self.assertEqual(d.unavailable, [50])
+            self.assertEqual(d.pl.shown, 30, "the picture before it stays")
+            self.assertTrue(any("could not be shown" in e for e in d.errors), d.errors)
+            self.assertLessEqual(d.pl.stats.seeks, 8)
+            for want in (51, 49, 10):
+                frames, _ms, settled = d.run(d.pl.seekToFrame, want, timeout_ms=8000)
+                self.assertTrue(settled)
+                self.assertEqual(problems(clip, frames, want), [], want)
+            frames, _ms, settled = d.run(d.pl.step, 1, timeout_ms=8000)                  # stepping on from 10 works, stepping onto 50 is reported again
+            d.run(d.pl.seekToFrame, 49, timeout_ms=8000)
+            frames, _ms, settled = d.run(d.pl.step, 1, timeout_ms=8000)
+            self.assertTrue(settled)
+            self.assertEqual(d.unavailable, [50, 50])
+
+
+GATE_STREAM_NAMES = ("neon_1600", "neon_cb_1600", "cloud_1600")
+
+
+def read_gate(out_dir, decode, name):
+    import json
+    return json.loads((Path(out_dir) / f"qt_{decode}_gate_{name}.json").read_text(encoding="utf-8"))
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "PySide6 with QtMultimedia and PyAV (clip maker and oracle) are needed")
+class AccuracyGate(unittest.TestCase):
+    """The accuracy gate of gazewake_qt/qt_bench.py (quick mode), on made-up clips that look like what the cameras write (qt_clips.py: neon_like 1600 x 1200 Baseline,
+    its constrained twin that the graphics card decodes, cloud_like): seeks, steps and playing, every picture judged by the number written in it. Hardware and software
+    decoding are fixed once per process, so each runs in a child process; each child runs the gate with the default cache and with none."""
+
+    @classmethod
+    def setUpClass(cls):
+        from gazewake_qt import qt_bench
+        cls.out = Path(tempfile.mkdtemp(prefix="gw_gate_out_", dir=STATE["folder"]))
+        for name in GATE_STREAM_NAMES:
+            qt_bench.make_clip_files(STATE["folder"], name)
+
+    def gate(self, decode):
+        done = run_python([str(ROOT / "gazewake_qt" / "qt_bench.py"), "run", "--dir", str(STATE["folder"]), "--out-dir", str(self.out), "--decode", decode, "--sections", "gate",
+                           "--streams", *GATE_STREAM_NAMES], timeout=900)
+        self.assertIn(done.returncode, (0, 1), done.stdout[-600:] + done.stderr[-1500:])
+        results = {name: read_gate(self.out, decode, name) for name in GATE_STREAM_NAMES}
+        for name, r in results.items():
+            self.assertEqual(done.returncode == 0, all(x["bad"] == 0 for x in results.values()))
+            self.assertFalse(r["aborted"], (name, r["runs"]))
+            self.assertEqual(r["bad"], 0, (name, [run["failures"] for run in r["runs"].values()], [run["errors"] for run in r["runs"].values()]))
+            self.assertGreaterEqual(r["checked"], 300, name)
+            self.assertEqual(r["counts"].get("ok", 0), r["checked"], f"{name}: every picture of a made-up clip can be told by its number")
+            self.assertGreaterEqual(r["sequence_checked"], 8, name)
+            self.assertEqual(r["sequence_counts"].get("ok", 0) + r["sequence_counts"].get("dropped", 0), r["sequence_checked"],
+                             f"{name}: pictures must go on from the right place while playing (a few dropped because the GUI thread was behind are `dropped`, not wrong)")
+        return results
+
+    def test_software_decoding(self):
+        results = self.gate("sw")
+        for name, r in results.items():
+            for run in r["runs"].values():
+                self.assertEqual((run["decoding"], run["pixel_format"]), ("software", "Format_YUV420P"), name)
+
+    def test_default_decoding(self):
+        """The default is the graphics card where the PC offers it. (The camera's own non-constrained Baseline is decoded by software even then: the stream
+        neon_1600 says so in its `decoding`, and that is a result, not a failure.)"""
+        results = self.gate("default")
+        seen = {name: sorted({run["decoding"] for run in r["runs"].values()}) for name, r in results.items()}
+        for name in GATE_STREAM_NAMES:
+            self.assertIn(seen[name], (["software"], ["hardware"]), seen)          # (on the PC of the builder: neon_1600 software, neon_cb_1600 and cloud_1600 hardware)
+
+
+SAMPLE_STREAMS = ("simple", "audiovisual", "PLR", "simple1", "simple2")
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "PySide6 with QtMultimedia and PyAV (clip maker and oracle) are needed")
+class PublicSampleGate(unittest.TestCase):
+    """The same gate on the camera streams of the public sample recordings (read only, re-packed into a scratch zip with the video stored; never copied into the
+    repository). They have no number in the picture: each picture is compared with a sequential PyAV decode of the same stream, and its ordinal is only counted as
+    verified where the oracle's own neighbouring pictures differ (nearly static scenes cannot be told apart by their content: those are counted as `ambiguous`)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from gazewake_qt import qt_clips
+        if qt_clips.sample_dir() is None or any(qt_clips.find_sample(k) is None for k in SAMPLE_STREAMS):
+            raise unittest.SkipTest("the public sample recordings are not here (set GAZEWAKE_SAMPLE_ZIP_DIR)")
+        cls.out = Path(tempfile.mkdtemp(prefix="gw_sample_out_", dir=STATE["folder"]))
+
+    def gate(self, decode):
+        done = run_python([str(ROOT / "gazewake_qt" / "qt_bench.py"), "run", "--dir", str(STATE["folder"]), "--out-dir", str(self.out), "--decode", decode, "--sections", "gate",
+                           "--streams", *[f"sample:{k}" for k in SAMPLE_STREAMS]], timeout=1500)
+        self.assertIn(done.returncode, (0, 1), done.stdout[-600:] + done.stderr[-1500:])
+        results = {k: read_gate(self.out, decode, f"sample_{k}") for k in SAMPLE_STREAMS}
+        for key, r in results.items():
+            self.assertFalse(r["aborted"], (key, r["runs"]))
+            self.assertEqual(r["bad"], 0, (key, [run["failures"] for run in r["runs"].values()], [run["errors"] for run in r["runs"].values()]))
+            self.assertGreaterEqual(r["checked"], 300, key)
+            self.assertGreaterEqual(r["counts"].get("ok", 0), 3 if key == "PLR" else 150, (key, r["counts"]))
+            self.assertEqual(r["counts"].get("ok", 0) + r["counts"].get("ambiguous", 0), r["checked"], key)
+            self.assertEqual(r["sequence_counts"].get("ok", 0) + r["sequence_counts"].get("dropped", 0), r["sequence_checked"], key)
+        return results
+
+    def test_software_decoding(self):
+        for key, r in self.gate("sw").items():
+            for run in r["runs"].values():
+                self.assertEqual(run["decoding"], "software", key)
+
+    def test_default_decoding(self):
+        self.gate("default")
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "PySide6 with QtMultimedia and PyAV (clip maker and oracle) are needed")
+class GateChecksCanFail(unittest.TestCase):
+    """Mutation proof of the content check: a player that gives the RIGHT label to the WRONG picture must fail the gate within seconds (the labels alone look fine)."""
+
+    def run_gate(self, name="t_cfr", max_bad=1):
+        from gazewake_qt import qt_bench
+        import time
+        t0 = time.perf_counter()
+        r = qt_bench.gate_run(clip_of(name), True, max_bad=max_bad)
+        return r, time.perf_counter() - t0
+
+    def test_the_sequence_verdict_tells_dropped_pictures_from_playing_on_at_another_place(self):
+        from gazewake_qt import qt_bench
+        verdict = qt_bench.playing_verdict
+        self.assertEqual(verdict([17, 18, 19, 20, 21, 22, 23, 24], 17, 2), "ok")
+        self.assertEqual(verdict([17, 18, 20, 21, 22, 23, 24, 25], 17, 2), "ok", "a picture or two dropped is fine")
+        self.assertEqual(verdict([17, 18, 19, 20, 25, 26, 27, 28], 17, 2), "dropped", "more were dropped: counted, not a failure")
+        self.assertEqual(verdict([17, 40, 41, 42, 43, 44, 45, 46], 17, 2), "wrong_label", "playing on at the old place is a failure")
+        self.assertEqual(verdict([17, 18, 18, 19], 17, 2), "wrong_label", "a picture shown twice")
+        self.assertEqual(verdict([17, 19, 18, 20], 17, 2), "wrong_label", "out of order")
+        self.assertEqual(verdict([18, 19, 20], 17, 2), "wrong_label", "the first picture must be the one asked for")
+        self.assertEqual(verdict([18, 19, 20], 17, 2, max_first_gap=8), "ok")
+        self.assertEqual(verdict([], 17, 2), "wrong_label")
+
+    def test_an_unbroken_player_passes_the_gate_on_a_small_clip(self):
+        r, seconds = self.run_gate(max_bad=3)
+        self.assertEqual((r["bad"], r["aborted"]), (0, False), r["failures"])
+        self.assertGreaterEqual(r["checked"], 120)
+
+    def test_pictures_cached_under_the_next_number_are_caught_by_their_content_not_their_label(self):
+        from gazewake_qt import qt_player
+        real_keep = qt_player.QtMultimediaPlayer._keep
+
+        def keep(player, idx, image):                                         # the cache hands out picture idx - 1 under the number idx
+            real_keep(player, idx + 1, image)
+        with mock.patch.object(qt_player.QtMultimediaPlayer, "_keep", keep):
+            r, seconds = self.run_gate()
+        self.assertTrue(r["aborted"] and r["bad"] >= 1, r)
+        verdicts = {f["verdict"] for f in r["failures"]}
+        self.assertTrue(verdicts & {"wrong_content", "wrong_label", "timeout", "wrong_count"}, r["failures"])
+        self.assertLess(seconds, 60, "a broken player must fail within seconds")
+
+    def test_an_emitted_picture_that_is_the_one_before_is_caught_by_the_number_in_it(self):
+        from gazewake_qt import qt_player
+        real_emit = qt_player.QtMultimediaPlayer._emit
+
+        def emit(player, idx, image):
+            earlier = player._cache.get(idx - 1)
+            real_emit(player, idx, earlier if earlier is not None else image)
+        with mock.patch.object(qt_player.QtMultimediaPlayer, "_emit", emit):
+            r, seconds = self.run_gate()
+        self.assertTrue(r["aborted"] and r["bad"] >= 1, r)
+        self.assertIn("wrong_content", {f["verdict"] for f in r["failures"]}, r["failures"])
+        self.assertLess(seconds, 60)
+
+    def test_a_label_that_is_one_off_is_caught_within_seconds(self):
+        from gazewake_qt import qt_player
+        original = qt_player.match_start
+
+        def broken(times, start_ms, tol):
+            i = original(times, start_ms, tol)
+            return None if i is None else min(i + 1, len(times) - 1)
+        with mock.patch.object(qt_player, "match_start", broken):
+            r, seconds = self.run_gate()
+        self.assertTrue(r["aborted"] and r["bad"] >= 1, r)
+        self.assertLess(seconds, 90, "a broken player must fail within seconds, not hang")
+
+    def test_the_content_check_of_a_public_sample_catches_a_wrong_picture_under_the_right_label(self):
+        from gazewake_qt import qt_bench, qt_clips, qt_player
+        found = qt_clips.find_sample("simple")
+        if found is None:
+            self.skipTest("the public sample recordings are not here (set GAZEWAKE_SAMPLE_ZIP_DIR)")
+        clip = qt_bench.SampleClip(qt_clips.sample_stream(found, STATE["folder"], "simple"))
+        clip.build_oracle(random.Random(1))
+        real_keep = qt_player.QtMultimediaPlayer._keep
+
+        def keep(player, idx, image):
+            real_keep(player, idx + 1, image)
+        with mock.patch.object(qt_player.QtMultimediaPlayer, "_keep", keep):
+            r = qt_bench.gate_run(clip, True, max_bad=1)
+        self.assertTrue(r["aborted"] and r["bad"] >= 1, r)
+        self.assertIn("wrong_content", {f["verdict"] for f in r["failures"]}, r["failures"])
 
 
 if __name__ == "__main__":

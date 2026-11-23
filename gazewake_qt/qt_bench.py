@@ -16,6 +16,14 @@ before the first player and one run measures one mode. What is measured, by sect
   stale      (e) the first picture after open and after every seek: what a plain setPosition lands on (open loop) against the closed loop
   scrub      (f) hundreds of requests in a second, a random mix of commands, the end of the file, and threads / handles / memory over open-use-close cycles
   audio      (g) a clip with an AAC track and a muted audio output: does it start, stay in sync, and stay exact
+  gate       (h) the accuracy gate: seeded seeks to numbers and times, step chains, steps across key frames, playing (play on after a pause, a seek and a step during
+             play to a cached picture), each picture judged by its CONTENT (the number written in the made-up clips, the oracle's pixels for a public sample) and
+             counted as ok / ambiguous / unavailable / wrong; with the default cache and with none; exit code 1 when anything is wrong or unavailable.
+             The streams of the recipes (neon_1600 neon_640 cloud_1600 cloud_640) and public samples (sample:simple sample:audiovisual sample:PLR sample:simple1
+             sample:simple2; they need GAZEWAKE_SAMPLE_ZIP_DIR or --sample-dir and are only read). Quick is the default; --full runs thousands of checks.
+
+    python -B -X utf8 gazewake_qt/qt_bench.py make-clips --dir <folder> neon_1600 cloud_1600 neon_640 cloud_640
+    python -B -X utf8 gazewake_qt/qt_bench.py run --dir <folder> --out-dir <folder> --decode sw --sections gate --streams neon_1600 sample:simple
 """
 from __future__ import annotations
 
@@ -55,7 +63,14 @@ CLIPS = {                                    # name: width, height, frames, key 
     "c642_odd": dict(w=642, h=482, n=300, gop=50, b=2, seed=7, noise=40),
     "c1600_b2": dict(w=1600, h=1200, n=600, gop=100, b=2, seed=3, noise=150),
     "c640_aac": dict(w=640, h=480, n=450, gop=50, b=2, seed=9, noise=40, audio=True),
+    # the recipes of qt_clips.py (what a real recording's camera makes): the accuracy gate uses these
+    "neon_1600": dict(recipe="neon_like", w=1600, h=1200, n=240, seed=1),
+    "neon_640": dict(recipe="neon_like", w=640, h=480, n=240, seed=1),
+    "cloud_1600": dict(recipe="cloud_like", w=1600, h=1200, n=240, seed=1),
+    "cloud_640": dict(recipe="cloud_like", w=640, h=480, n=240, seed=1),
+    "neon_cb_1600": dict(recipe="neon_like_cb", w=1600, h=1200, n=240, seed=1),
 }
+GATE_STREAMS = ("neon_1600", "neon_640", "neon_cb_1600", "cloud_1600", "cloud_640")
 
 
 def log(*args) -> None:
@@ -102,6 +117,12 @@ def make_clip_files(folder: Path, name: str, spec: dict | None = None) -> dict:
     """Make `name`.mp4 and a made-up export zip `name`.zip (the video stored, the frame table = the clip's frame times) in `folder`. `spec`: like a CLIPS entry."""
     import synthetic                                                   # the made-up export builder of the existing tests
     s = spec or CLIPS[name]
+    if s.get("recipe"):
+        t = time.perf_counter()
+        from gazewake_qt import qt_clips
+        made = qt_clips.make_recipe(folder, s["recipe"], n=s["n"], width=s["w"], height=s["h"], seed=s.get("seed") or 1, file_name=name)
+        log(f"made {name} ({s['recipe']}): {made['bytes'] / 1e6:.1f} MB, {made['frames']} frames, {time.perf_counter() - t:.1f} s")
+        return {"zip": made["zip"], "mp4": made["mp4"], "frames": made["frames"]}
     pts = makeclip.irregular_times(s["n"], s["seed"]) if s["seed"] else [i * 1000.0 / 30 for i in range(s["n"])]
     pts = [t + s.get("first_pts_ms", 0.0) for t in pts]                  # a video track that starts later than 0 (the frame table below still starts at 0)
     t = time.perf_counter()
@@ -126,8 +147,12 @@ class Oracle:
     """One sequential decode of the clip with PyAV: for every frame the RGB values on a grid (to find which picture a delivered one is), the key frames, and for a
     sample of frames the whole picture (to compare pixels)."""
 
-    def __init__(self, clip: "Clip", full_sample: set[int]):
-        self.grid = sample_grid(clip.width, clip.height)
+    def __init__(self, clip: "Clip", full_sample: set[int], limit: int | None = None, step: int | None = None):
+        step = step or max(4, clip.width // 80)
+        self.xs = list(range(step // 2, clip.width, step))
+        self.ys = list(range(step // 2, clip.height, step))
+        self.grid = [(x, y) for y in self.ys for x in self.xs]
+        self._xs3 = [x * 3 for x in self.xs]
         self.sig: list[bytes] = []
         self.full: dict[int, bytes] = {}
         self.digest: dict[int, str] = {}
@@ -139,6 +164,8 @@ class Oracle:
         tb = float(vs.time_base)
         self.max_pts_err = 0.0
         for i, fr in enumerate(c.decode(vs)):
+            if limit is not None and i >= limit:
+                break
             if fr.key_frame:
                 self.keys.append(i)
             if i < clip.n:
@@ -146,7 +173,7 @@ class Oracle:
             rgb = fr.reformat(format="rgb24")
             plane = rgb.planes[0]
             view, stride = memoryview(plane), plane.line_size
-            self.sig.append(bytes(b for x, y in self.grid for b in view[y * stride + x * 3:y * stride + x * 3 + 3]))
+            self.sig.append(self.sample(view, stride))
             if i in full_sample:
                 w3 = rgb.width * 3
                 packed = b"".join(view[y * stride:y * stride + w3] for y in range(rgb.height))
@@ -155,9 +182,35 @@ class Oracle:
         c.close()
         f.close()
         self.frames = len(self.sig)
+        self._separation: dict[int, float] = {}
+
+    def sample(self, view, stride: int) -> bytes:
+        """The RGB bytes of the grid points of a picture (`view`: its packed rows, `stride` bytes apart)."""
+        xs3 = self._xs3
+        rows = []
+        for y in self.ys:
+            base = y * stride
+            rows.append(b"".join([view[base + a:base + a + 3] for a in xs3]))
+        return b"".join(rows)
+
+    def distance(self, mine: bytes, j: int) -> float:
+        """Mean absolute difference (per sampled byte) between a grid sample and oracle picture j."""
+        ref = self.sig[j]
+        a, b = mine[::7], ref[::7]
+        return sum(abs(x - y) for x, y in zip(a, b)) / max(1, len(a))
+
+    def separation(self, i: int) -> float:
+        """How different picture i is from its nearest neighbours (two each side) in the oracle itself: a picture that is hardly different from its neighbours cannot
+        be told from them by its content (a nearly static scene), whatever the player does."""
+        if i not in self._separation:
+            near = [j for j in (i - 2, i - 1, i + 1, i + 2) if 0 <= j < self.frames]
+            self._separation[i] = min((self.distance(self.sig[i], j) for j in near), default=0.0)
+        return self._separation[i]
 
 
 class Clip:
+    burned = True                                    # the picture number is written into the picture (the made-up clips); public samples have no number
+
     def __init__(self, folder: Path, name: str):
         self.name = name
         self.zip_path = folder / f"{name}.zip"
@@ -167,9 +220,42 @@ class Clip:
         self.width, self.height = self.rec.width, self.rec.height
         self.oracle: Oracle | None = None
 
-    def build_oracle(self, rng: random.Random) -> Oracle:
-        sample = set(rng.sample(range(self.n), min(30, self.n))) | {0, self.n - 1}
-        self.oracle = Oracle(self, sample)
+    def build_oracle(self, rng: random.Random, limit: int | None = None, full: int = 30) -> Oracle:
+        count = self.n if limit is None else min(limit, self.n)
+        sample = set(rng.sample(range(count), min(full, count))) | ({0, count - 1} if full else set())
+        self.oracle = Oracle(self, sample, limit=limit)
+        return self.oracle
+
+
+class SampleClip(Clip):
+    """A public sample recording re-packed by `qt_clips.sample_stream` (the video stored in a scratch zip, the frame table from its time file). It has no picture
+    number in the picture: pictures are told apart by comparing them with the oracle's. `limit` keeps the first pictures only (a quick run)."""
+    burned = False
+
+    def __init__(self, stream, limit: int | None = None):
+        self.name = stream.name
+        self.zip_path = Path(stream.zip_path)
+        self.rec = stream.rec
+        self.table = list(stream.table)
+        self.n = len(self.table)
+        self.limit = None if limit is None else min(limit, self.n)
+        if self.limit is not None:
+            self.table = self.table[:self.limit]                  # (the player then has a shorter table than the video: allowed)
+            self.rec = type(stream.rec)(video=stream.rec.video, frame_ms=self.table)
+            self.n = len(self.table)
+        info = None
+        try:
+            from gazewake_qt import mp4_info
+            with player.open_source(stream.rec.video) as f:
+                info = mp4_info.read_info(f)
+        except Exception:                                          # noqa: BLE001 - the size is only needed for the comparison grid
+            pass
+        self.width, self.height = (info.width, info.height) if info else (1600, 1200)
+        self.oracle = None
+
+    def build_oracle(self, rng: random.Random, limit: int | None = None, full: int = 0) -> Oracle:
+        count = self.n if limit is None else min(limit, self.n)
+        self.oracle = Oracle(self, set(), limit=self.limit if limit is None else limit, step=8)      # a denser grid: a dark, nearly static scene differs from picture to picture in few places
         return self.oracle
 
 
@@ -189,18 +275,17 @@ def check_picture(clip: Clip, image, expected: int, full: bool = False) -> dict:
     im = image.convertToFormat(QImage.Format.Format_RGB888)
     bpl, w = im.bytesPerLine(), im.width()
     raw = memoryview(bytes(im.constBits())[:bpl * im.height()])
-    number = makeclip.picture_number(raw, bpl, w)
-    grid = clip.oracle.grid
-    mine = bytes(b for x, y in grid for b in raw[y * bpl + x * 3:y * bpl + x * 3 + 3])
-    sigs = clip.oracle.sig
-
-    def dist(j: int) -> float:
-        ref = sigs[j]
-        return sum(abs(a - b) for a, b in zip(mine[::7], ref[::7])) / len(mine[::7])
-    d0 = dist(expected)
-    rivals = [j for j in (expected - 2, expected - 1, expected + 1, expected + 2) if 0 <= j < clip.n]
-    nearest_ok = all(d0 < dist(j) for j in rivals)
-    out = {"number": number, "number_ok": number == expected, "mad": d0, "nearest_ok": nearest_ok}
+    burned = getattr(clip, "burned", True)
+    number = makeclip.picture_number(raw, bpl, w) if burned else None
+    oracle = clip.oracle
+    mine = oracle.sample(raw, bpl)
+    d0 = oracle.distance(mine, expected)
+    rivals = [j for j in (expected - 2, expected - 1, expected + 1, expected + 2) if 0 <= j < min(clip.n, oracle.frames)]
+    rival_d = [oracle.distance(mine, j) for j in rivals]
+    nearest_ok = all(d0 < d for d in rival_d)
+    out = {"number": number, "number_ok": (number == expected) if burned else None, "mad": d0, "nearest_ok": nearest_ok, "margin": (min(rival_d) - d0) if rival_d else None}
+    if not burned:
+        out["separation"] = oracle.separation(expected)
     if full and expected in clip.oracle.full:
         packed = b"".join(raw[y * bpl:y * bpl + w * 3] for y in range(im.height()))
         ref = clip.oracle.full[expected]
@@ -243,25 +328,33 @@ def process_counts() -> dict:
 class Driver:
     """A QtMultimediaPlayer with an event loop that waits on conditions (never on fixed sleeps) and records what it emits."""
 
-    def __init__(self, clip: Clip, **options):
+    def __init__(self, clip: Clip, *, table=None, **options):
+        """`table`: a frame table to use in place of the clip's own (a test of a table that does not belong to the video)."""
         from PySide6.QtGui import QGuiApplication
         from gazewake_qt.qt_player import QtMultimediaPlayer
         self.app = QGuiApplication.instance() or QGuiApplication([])
         self.clip = clip
         t = time.perf_counter()
-        self.pl = QtMultimediaPlayer.from_recording(clip.rec, **options)
+        self.pl = QtMultimediaPlayer.from_recording(clip.rec, **options) if table is None else QtMultimediaPlayer(clip.rec.video, table, **options)
         self.frames: list[tuple] = []                 # (index, image, time_ms, perf_counter)
         self.errors: list[str] = []
         self.settled = 0
         self.finished = 0
         self.keep_images = True                       # False for long runs: the harness itself must not hold on to every picture (7.7 MB each at 1600 x 1200)
         self.playing_events: list[bool] = []
-        self.pl.frameReady.connect(lambda i, img, ms: self.frames.append((i, img if self.keep_images else None, ms, time.perf_counter())))
-        self.pl.errorOccurred.connect(self.errors.append)
-        self.pl.settled.connect(lambda i: self._settled())
+        self.unavailable: list[int] = []              # numbers of the pictures the player said it cannot show
+        self.warnings: list[str] = []
+        self.events: list[tuple] = []                 # everything in the order it happened: ("frame", i), ("settled", i), ("unavailable", i), ("error", text), ("warning", text)
+        self.pl.frameReady.connect(lambda i, img, ms: (self.frames.append((i, img if self.keep_images else None, ms, time.perf_counter())), self.events.append(("frame", i))))
+        self.pl.errorOccurred.connect(lambda text: (self.errors.append(text), self.events.append(("error", text))))
+        self.pl.settled.connect(lambda i: (self.events.append(("settled", i)), self._settled()))
         self.pl.finished.connect(lambda: self._finished())
         self.pl.playingChanged.connect(self.playing_events.append)
-        self.wait(lambda: self.pl.ready, 20000)
+        if hasattr(self.pl, "unavailable"):
+            self.pl.unavailable.connect(lambda i: (self.unavailable.append(i), self.events.append(("unavailable", i))))
+        if hasattr(self.pl, "warning"):
+            self.pl.warning.connect(lambda text: (self.warnings.append(text), self.events.append(("warning", text))))
+        self.wait(lambda: self.pl.ready or getattr(self.pl, "failed", False), 20000)
         self.open_ms = (time.perf_counter() - t) * 1000.0
 
     def _settled(self) -> None:
@@ -295,6 +388,18 @@ class Driver:
         ok = self.wait(lambda: self.settled > before, timeout_ms)
         done = self.frames[-1][3] if self.frames else time.perf_counter()
         return list(self.frames), (done - t0) * 1000.0, ok
+
+    def drain(self) -> None:
+        """Let every signal that is already on its way reach the player (pictures that Qt delivered before it was paused)."""
+        for _ in range(3):
+            self.app.processEvents()
+
+    def stop_playing(self, timeout_ms: float = 10000.0) -> None:
+        """Pause, wait until the player has settled, and let the pictures that were already on their way arrive."""
+        before = self.settled
+        self.pl.pause()
+        self.wait(lambda: self.settled > before, timeout_ms)
+        self.drain()
 
     def close(self) -> None:
         """Close the player and run the event loop until Qt's objects are really deleted (close() itself only asks for the deletion)."""
@@ -775,7 +880,249 @@ def audio_checks(clip: Clip, quick: bool, **options) -> dict:
     return out
 
 
-SECTIONS = ("accuracy", "latency", "playback", "memory", "stale", "scrub", "audio")
+# --------------------------------------------------------------------------------------------------------- (h) the accuracy gate
+MAD_TOLERANCE = 3.0                    # a delivered picture may differ from the oracle's by this much on average per sampled byte (Qt converts YUV to RGB by its own path)
+AMBIGUOUS_SEPARATION = 0.005           # an oracle picture closer than this to a neighbour cannot be told from it by its content (a black, nearly static scene)
+GATE_WAIT_MS = 12000                   # every wait of the gate: a hang is a failure within seconds, not minutes
+
+
+def judge(clip: Clip, d: "Driver", wanted: int, frames: list, settled: bool, unavailable_before: int) -> tuple[str, dict]:
+    """The verdict on one request, by what the picture CONTAINS (the number written in it for the made-up clips, the oracle's pixels for a public sample), not only
+    by its label. Returns (word, details). Words: ok, ambiguous (the right picture as far as its content can tell, but the oracle's neighbours look the same),
+    unavailable (the player said so and showed nothing), timeout, wrong_count, wrong_label, wrong_time, wrong_content."""
+    if not settled:
+        return "timeout", {}
+    if wanted in d.unavailable[unavailable_before:]:
+        return ("unavailable" if not frames else "wrong_count"), {"pictures": [f[0] for f in frames]}
+    if len(frames) != 1:
+        return "wrong_count", {"pictures": [f[0] for f in frames]}
+    index, image, time_ms, _ = frames[0]
+    if index != wanted:
+        return "wrong_label", {"label": index}
+    if abs(time_ms - clip.table[wanted]) > 1e-9:
+        return "wrong_time", {"time_ms": time_ms}
+    c = check_picture(clip, image, wanted)
+    detail = {"mad": round(c["mad"], 4), "margin": None if c["margin"] is None else round(c["margin"], 4), "number": c["number"]}
+    if clip.burned:
+        return ("ok" if c["number_ok"] and c["nearest_ok"] and c["mad"] <= MAD_TOLERANCE else "wrong_content"), detail
+    sep = c["separation"]
+    detail["separation"] = round(sep, 4)
+    if c["mad"] > MAD_TOLERANCE:
+        return "wrong_content", detail
+    if sep < AMBIGUOUS_SEPARATION:
+        return "ambiguous", detail
+    return ("ok" if c["nearest_ok"] and c["margin"] is not None and c["margin"] >= 0.5 * sep else "wrong_content"), detail
+
+
+class Tally:
+    """`counts`: one verdict per PICTURE or request, judged by content (ok, ambiguous, wrong_content, ...). `sequence_counts`: one verdict per run of pictures while
+    playing (do they go on from the right place: ok, dropped, wrong_label, timeout); these say nothing about content and are kept apart so that `ok` means a picture."""
+
+    NEUTRAL = ("ok", "ambiguous", "dropped")
+
+    def __init__(self):
+        self.counts: dict[str, int] = {}
+        self.sequence_counts: dict[str, int] = {}
+        self.failures: list[dict] = []
+
+    def add(self, kind: str, wanted: int, verdict: str, detail: dict, sequence: bool = False) -> str:
+        target = self.sequence_counts if sequence else self.counts
+        target[verdict] = target.get(verdict, 0) + 1
+        if verdict not in self.NEUTRAL and len(self.failures) < 20:
+            self.failures.append({"kind": kind, "wanted": wanted, "verdict": verdict, **detail})
+        return verdict
+
+    @property
+    def checked(self) -> int:
+        return sum(self.counts.values())
+
+    @property
+    def sequence_checked(self) -> int:
+        return sum(self.sequence_counts.values())
+
+    @property
+    def bad(self) -> int:
+        return sum(v for k, v in list(self.counts.items()) + list(self.sequence_counts.items()) if k not in self.NEUTRAL)
+
+
+class GateAbort(Exception):
+    """Enough bad answers: the gate stops at once (a broken player must fail within seconds, not after hundreds of requests that each wait for a timeout)."""
+
+
+def playing_verdict(labels: list, first: int, slack: int, max_first_gap: int = 0, max_gap: int = 8) -> str:
+    """How do these pictures, in the order they were shown, go on from picture `first` while playing? "ok": they rise and at most `slack` pictures were dropped in
+    all; "dropped": they rise from the right place but more pictures were dropped (playing drops a picture when the GUI thread is behind, as it should: counted, not a
+    failure) - no gap longer than `max_gap` pictures, so a player that goes on from another place (the old one) is still found; "wrong_label": anything else (a picture
+    shown twice or out of order, the first one not where it should be, a jump). The first picture may be `max_first_gap` pictures after `first`."""
+    if not labels or not first <= labels[0] <= first + max_first_gap:
+        return "wrong_label"
+    gaps = [b - a - 1 for a, b in zip(labels, labels[1:])]
+    if any(g < 0 or g > max_gap for g in gaps):
+        return "wrong_label"
+    return "ok" if labels[0] - first + sum(gaps) <= slack else "dropped"
+
+
+def gate_run(clip: Clip, quick: bool, max_bad: int = 5, **options) -> dict:
+    """One pass of the accuracy gate with one player (so one cache setting): seeks to numbers and to times, chains of steps, steps across key frames, and playing
+    (play on after a pause, a seek and a step during play to a cached picture). Every picture is judged by its content (`judge`). Seeded."""
+    rng = random.Random(SEED + 7)
+    d = Driver(clip, **options)
+    tally = Tally()
+    plain_add = tally.add
+
+    def add(kind, wanted, verdict, detail, sequence=False):
+        plain_add(kind, wanted, verdict, detail, sequence)
+        if tally.bad >= max_bad:
+            raise GateAbort()
+        return verdict
+    tally.add = add
+    keys, n = clip.oracle.keys, clip.n
+    n_idx, n_time, chain = (36, 14, 14) if quick else (400, 300, 120)
+    chain = min(chain, max(8, n // 4))
+
+    def request(kind: str, fn, wanted: int, *args) -> str:
+        before = len(d.unavailable)
+        frames, _ms, settled = d.run(fn, *args, timeout_ms=GATE_WAIT_MS)
+        verdict, detail = judge(clip, d, wanted, frames, settled, before)
+        return tally.add(kind, wanted, verdict, detail)
+
+    def judge_pictures(kind: str, pictures: list) -> None:
+        for f in pictures:
+            verdict, detail = judge(clip, d, f[0], [f], True, len(d.unavailable))
+            tally.add(kind, f[0], verdict, detail)
+
+    aborted = False
+    try:
+        for i in index_targets(n, keys, rng, n_idx):
+            request("seek_to_frame", d.pl.seekToFrame, i, i)
+        for t in time_targets(clip.table, keys, rng, n_time):
+            request("seek_to_time", d.pl.seekToTime, expected_index(clip.table, t), t)
+        start = max(0, min(n - chain - 2, (keys[len(keys) // 2] - chain // 2) if keys else 0))
+        for name, step, begin in (("step_plus_1", 1, start), ("step_minus_1", -1, min(n - 1, start + chain))):
+            request("seek_to_frame", d.pl.seekToFrame, begin, begin)
+            cur = begin
+            for _ in range(chain):
+                cur += step
+                request(name, d.pl.step, cur, step)
+        for k in rng.sample(keys, min(len(keys), 2 if quick else 24)):
+            for step in (1, -1):
+                lo, hi = max(0, k - 3), min(n - 1, k + 3)
+                cur = lo if step > 0 else hi
+                request("seek_to_frame", d.pl.seekToFrame, cur, cur)
+                while lo <= cur + step <= hi:
+                    cur += step
+                    request("step_across_key", d.pl.step, cur, step)
+        # playing: pictures arrive in order and each is the right content; a seek during play to a cached picture goes on from there; pause then play goes on with the
+        # picture after the shown one; a step during play answers with one picture and settles with its number. The pictures are judged AFTER the player is paused: judging
+        # a 1600 x 1200 picture takes longer than a picture lasts, and a GUI thread that is busy while Qt plays makes the player drop pictures (as it should)
+        for _round in range(2 if quick else 12):
+            begin = rng.randrange(0, max(1, n - 40))
+            request("seek_to_frame", d.pl.seekToFrame, begin, begin)
+            d.pl.setSpeed(rng.choice((1.0, 2.0)))
+            d.frames.clear()
+            d.pl.play()
+            if not d.wait(lambda: len(d.frames) >= 12, GATE_WAIT_MS):
+                tally.add("play", begin, "timeout", {"pictures": len(d.frames)}, sequence=True)
+                d.stop_playing(GATE_WAIT_MS)
+                continue
+            played = list(d.frames)
+            target = played[1][0]
+            d.frames.clear()
+            d.pl.seekToFrame(target)                                    # a picture that was played: in the cache unless the cache is off
+            got_seek = d.wait(lambda: len(d.frames) >= 8, GATE_WAIT_MS)
+            sought = list(d.frames[:8])
+            d.stop_playing(GATE_WAIT_MS)
+            labels = [f[0] for f in played]
+            rises = all(b > a for a, b in zip(labels, labels[1:]))
+            tally.add("play", begin, "ok" if rises else "wrong_label", {} if rises else {"labels": labels[:20]}, sequence=True)
+            judge_pictures("play", played)
+            if not got_seek:
+                tally.add("seek_during_play", target, "timeout", {"pictures": [f[0] for f in sought]}, sequence=True)
+            else:
+                verdict = playing_verdict([f[0] for f in sought], target, 2)
+                tally.add("seek_during_play", target, verdict, {"labels": [f[0] for f in sought]}, sequence=True)
+                judge_pictures("seek_during_play", sought)
+            stop = d.pl.shown
+            d.frames.clear()
+            d.pl.play()
+            got_on = d.wait(lambda: len(d.frames) >= 5, GATE_WAIT_MS)
+            on = list(d.frames[:5])
+            d.stop_playing(GATE_WAIT_MS)
+            if not got_on:
+                tally.add("play_on", stop, "timeout", {"pictures": [f[0] for f in d.frames], "shown_before": stop}, sequence=True)
+            else:
+                verdict = playing_verdict([f[0] for f in on], stop + 1, 2, max_first_gap=8)
+                tally.add("play_on", stop, verdict, {"labels": [f[0] for f in on], "shown_before": stop}, sequence=True)
+                judge_pictures("play_on", on)
+            d.frames.clear()
+            d.pl.play()
+            if not d.wait(lambda: len(d.frames) >= 3, GATE_WAIT_MS):
+                tally.add("step_during_play", stop, "timeout", {"pictures": [f[0] for f in d.frames]}, sequence=True)
+                d.stop_playing(GATE_WAIT_MS)
+                continue
+            # pause and play again AT ONCE, nothing cached: Qt is ahead of the shown picture and its pictures are still on their way (round 1: playing never started)
+            shown_at = d.pl.shown
+            d.pl.pause()
+            d.pl.cache.clear()
+            d.frames.clear()
+            d.pl.play()
+            if not d.wait(lambda: len(d.frames) >= 5, GATE_WAIT_MS):
+                tally.add("resume_after_pause", shown_at, "timeout", {"pictures": [f[0] for f in d.frames], "shown_before": shown_at}, sequence=True)
+                d.stop_playing(GATE_WAIT_MS)
+                continue
+            resumed = list(d.frames[:5])
+            d.stop_playing(GATE_WAIT_MS)
+            tally.add("resume_after_pause", shown_at, playing_verdict([f[0] for f in resumed], shown_at + 1, 2, max_first_gap=8), {"labels": [f[0] for f in resumed], "shown_before": shown_at},
+                      sequence=True)
+            judge_pictures("resume_after_pause", resumed)
+            d.frames.clear()
+            d.pl.play()
+            if not d.wait(lambda: len(d.frames) >= 3, GATE_WAIT_MS):
+                tally.add("step_during_play", stop, "timeout", {"pictures": [f[0] for f in d.frames]}, sequence=True)
+                d.stop_playing(GATE_WAIT_MS)
+                continue
+            shown_before = d.pl.shown
+            d.events.clear()
+            d.frames.clear()
+            d.pl.step(-1)
+            if d.wait(lambda: any(e[0] == "settled" for e in d.events), GATE_WAIT_MS):
+                d.drain()
+                first = next(e for e in d.events if e[0] == "settled")
+                if first[1] != d.pl.shown or d.pl.shown != shown_before - 1 or d.pl.playing:
+                    tally.add("step_during_play", shown_before, "wrong_label", {"settled": first[1], "shown": d.pl.shown, "playing": d.pl.playing}, sequence=True)
+                else:
+                    tally.add("step_during_play", shown_before, "ok", {}, sequence=True)
+                    judge_pictures("step_during_play", [f for f in d.frames if f[0] == d.pl.shown][-1:])
+            else:
+                tally.add("step_during_play", shown_before, "timeout", {}, sequence=True)
+    except GateAbort:
+        aborted = True
+
+    out = {"options": {k: str(v) for k, v in options.items()}, "checked": tally.checked, "counts": dict(tally.counts), "sequence_checked": tally.sequence_checked, "sequence_counts": dict(tally.sequence_counts),
+           "bad": tally.bad, "aborted": aborted, "failures": tally.failures,
+           "unavailable_pictures": list(d.unavailable)[:20], "errors": d.errors[:5], "warnings": list(d.warnings), "decoding": getattr(d.pl, "decoding", "unknown"), "pixel_format": d.pl.pixel_format,
+           "stats": {k: v for k, v in d.pl.stats.__dict__.items() if k not in ("landed", "seek_ms")}}
+    d.close()
+    return out
+
+
+def gate(clip: Clip, quick: bool, max_bad: int = 5, **options) -> dict:
+    """The accuracy gate for one stream in this process (the process fixes hardware or software decoding): once with the default cache, once without cache.
+    A pass stops at once after `max_bad` bad answers."""
+    runs = {"cache": gate_run(clip, quick, max_bad, **options), "no_cache": gate_run(clip, quick, max_bad, cache_bytes=1, **options)}
+    counts: dict[str, int] = {}
+    sequence_counts: dict[str, int] = {}
+    for r in runs.values():
+        for k, v in r["counts"].items():
+            counts[k] = counts.get(k, 0) + v
+        for k, v in r["sequence_counts"].items():
+            sequence_counts[k] = sequence_counts.get(k, 0) + v
+    return {"stream": clip.name, "frames": clip.n, "burned_in_numbers": clip.burned, "checked": sum(r["checked"] for r in runs.values()),
+            "sequence_checked": sum(r["sequence_checked"] for r in runs.values()), "bad": sum(r["bad"] for r in runs.values()), "aborted": any(r["aborted"] for r in runs.values()),
+            "counts": counts, "sequence_counts": sequence_counts, "runs": runs}
+
+
+SECTIONS = ("accuracy", "latency", "playback", "memory", "stale", "scrub", "audio", "gate")
 
 
 def run_section(section: str, clip: Clip, quick: bool, **options) -> dict:
@@ -793,6 +1140,8 @@ def run_section(section: str, clip: Clip, quick: bool, **options) -> dict:
         return scrub(clip, quick, **options)
     if section == "audio":
         return audio_checks(clip, quick, **options)
+    if section == "gate":
+        return gate(clip, quick, **options)
     raise ValueError(section)
 
 
@@ -808,40 +1157,61 @@ def main(argv=None) -> int:
     rn.add_argument("--decode", choices=("default", "hw", "sw"), default="default")
     rn.add_argument("--sections", nargs="*", default=list(SECTIONS))
     rn.add_argument("--streams", nargs="*", default=["c640_b2"])
-    rn.add_argument("--quick", action="store_true")
+    rn.add_argument("--quick", action="store_true", help="the default (kept so that old command lines still work)")
+    rn.add_argument("--full", action="store_true", help="many more checks and repetitions (thousands of checks; take the time)")
+    rn.add_argument("--sample-dir", type=Path, default=None, help="the folder of the public sample recordings (default: GAZEWAKE_SAMPLE_ZIP_DIR); streams named sample:<key> need it")
     args = ap.parse_args(argv)
+    quick = not getattr(args, "full", False)
     if args.cmd == "make-clips":
         args.dir.mkdir(parents=True, exist_ok=True)
         for name in args.names:
             make_clip_files(args.dir, name)
         return 0
-    from gazewake_qt import qt_player
+    from gazewake_qt import qt_clips, qt_player
+    if args.sample_dir is not None:
+        os.environ["GAZEWAKE_SAMPLE_ZIP_DIR"] = str(args.sample_dir)
     mode = qt_player.configure_decoding({"default": None, "hw": True, "sw": False}[args.decode])
     args.out_dir.mkdir(parents=True, exist_ok=True)
     import PySide6
     from PySide6 import QtCore
     env = {"python": sys.version.split()[0], "platform": platform.platform(), "cpu_count": os.cpu_count(), "free_ram_mb": free_ram_mb(), "av": av.__version__,
-           "PySide6": PySide6.__version__, "Qt": QtCore.qVersion(), "decoding": mode, "decode_arg": args.decode, "quick": args.quick}
+           "PySide6": PySide6.__version__, "Qt": QtCore.qVersion(), "decoding": mode, "decode_arg": args.decode, "quick": quick}
     log("environment", env)
+    worst = 0
     for name in args.streams:
-        clip = Clip(args.dir, name)
-        clip.build_oracle(random.Random(SEED))
+        if name.startswith("sample:"):
+            key = name.split(":", 1)[1]
+            zp = qt_clips.find_sample(key)
+            if zp is None:
+                log(f"skipped {name}: the public sample is not found (set GAZEWAKE_SAMPLE_ZIP_DIR or --sample-dir)")
+                continue
+            clip = SampleClip(qt_clips.sample_stream(zp, args.dir, key))
+            clip.build_oracle(random.Random(SEED))
+        else:
+            clip = Clip(args.dir, name)
+            clip.build_oracle(random.Random(SEED))
         log(f"oracle {name}: {clip.oracle.frames} pictures decoded by PyAV, key frames {len(clip.oracle.keys)}, table off by at most {clip.oracle.max_pts_err:.6f} ms")
         for section in args.sections:
             if section == "audio" and "aac" not in name:
                 continue
             if section != "audio" and "aac" in name:
                 continue
+            if section != "gate" and name.startswith("sample:"):
+                continue
             log("section", section, name, args.decode)
             t = time.perf_counter()
             load = system_load_percent()
-            result = run_section(section, clip, args.quick)
+            result = run_section(section, clip, quick)
+            if section == "gate":
+                worst += result["bad"]
+                log(f"gate {name} {args.decode}: {result['checked']} picture checks {result['counts']}, {result['sequence_checked']} sequence checks {result['sequence_counts']}, "
+                    f"{result['bad']} bad")
             result["_meta"] = {"stream": name, "decode": args.decode, "environment": env, "system_load_percent_before": load, "seconds": round(time.perf_counter() - t, 1),
                                "oracle": {"frames": clip.oracle.frames, "key_frames": len(clip.oracle.keys), "max_pts_vs_table_ms": clip.oracle.max_pts_err}}
-            path = args.out_dir / f"qt_{args.decode}_{section}_{name}.json"
+            path = args.out_dir / f"qt_{args.decode}_{section}_{name.replace(':', '_')}.json"
             path.write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
             log("wrote", path)
-    return 0
+    return 1 if worst else 0                                           # (only the gate judges: a wrong, missing or unavailable picture makes the exit code 1)
 
 
 if __name__ == "__main__":

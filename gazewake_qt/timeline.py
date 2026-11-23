@@ -8,26 +8,41 @@ and these gestures:
     double click                      show the whole recording again
     hover                             a hairline with its time; the tool tip names the fixation, saccade, blink or event under the pointer
 
-Speed: the tracks, lanes, grid and ruler are drawn once into a cached picture (`_layer`), which is rebuilt only when the zoom, the pan, the size, the shown tracks
-or the theme change; each new video frame only repaints the playhead and the readouts on top of that picture. Tracks are decimated to one (min, max) pair per pixel
-column (`scale.column_minmax`), so minutes of 200 Hz data cost milliseconds. `last_layer_ms` and `last_paint_ms` hold the measured times.
+How it is drawn (the guarantee is a count, not a time: a redraw reads at most one entry per pixel column per track, however long the recording is):
+
+* PER PIXEL COLUMN. A signal is drawn from its `scale.Pyramid` (built once, on the loader's worker thread): the window is covered by bins of one level, at most one per
+  pixel column, each with its minimum, maximum and mean. A bin is a one-pixel-wide bar from its minimum to its maximum with the mean as a thin line through the bars; an
+  empty bin is a gap and stays a gap (a line is not drawn across it). When the window holds no more samples than columns, the samples themselves are drawn as a line
+  (with dots when far zoomed in). Either way a redraw reads at most one entry per pixel column per track (`last_touched` against `last_columns`), whatever the length of
+  the recording.
+* THREE LAYERS. The ruler, grid, tracks and lanes are drawn into a picture that is THREE windows wide (the visible window and one more on each side) and blitted
+  to the screen with an offset; the gutter (names and band backgrounds) is a second picture; each new video frame only draws the playhead and the readouts on top.
+  Panning and zooming out of the playhead's page inside the wide picture draw nothing (`blits`); when the view gets near the edge of the wide picture a new one is built in
+  the next turn of the event loop, centred on the view (`deferred_builds`), so that the page that comes next is already there when the playhead reaches the end of
+  the window, and playing is not held up by a redraw. A build inside a paint (`sync_builds`) happens only when the view has left the wide picture or the zoom,
+  the size, the shown tracks or the theme changed.
+* Counters for the tests: `layers_built`, `sync_builds`, `deferred_builds`, `blits`, `columns_drawn` (bins and intervals drawn so far), `last_touched`, `last_columns`,
+  `last_layer_ms`, `last_paint_ms`.
 """
 from __future__ import annotations
 
+import bisect
 import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from . import theme
 from .controller import INTERVAL_KEYS
-from .scale import MIN_SPAN_MS, column_minmax, format_time, interval_range, nice_step, pan_view, split_runs, visible_points, zoom_about
+from .scale import MIN_SPAN_MS, break_runs, format_time, interval_range, nice_step, pan_view, split_runs, visible_points, zoom_about
 
-__all__ = ["TimelineView", "draw_track", "GUTTER", "RULER_H", "LANE_H"]
+__all__ = ["TimelineView", "draw_track", "GUTTER", "RULER_H", "LANE_H", "WIDE_FACTOR"]
 
 GUTTER, RIGHT_PAD, RULER_H, LANE_H, ROW_GAP, MIN_TRACK_H, MAX_TRACK_H, BOTTOM_PAD = 180, 14, 30, 22, 6, 50, 150, 8
 LANE_LABELS = {"fixations": "Fixations", "saccades": "Saccades", "blinks": "Blinks"}
+WIDE_FACTOR = 3                                       # the cached picture is this many windows wide (one more on each side of the visible one)
+RECENTER_FRACTION = 0.3                               # a new wide picture is built when the view is within this part of a window of the edge of the cached one
 
 
 def _font(base: QFont, px: int, bold: bool = False) -> QFont:
@@ -37,74 +52,92 @@ def _font(base: QFont, px: int, bold: bool = False) -> QFont:
     return f
 
 
-def draw_track(p: QPainter, td, x0: float, y0: float, w: float, h: float, v0: float, v1: float, colour: QColor) -> tuple[str, int]:
-    """Draw one signal into the rectangle (x0, y0, w, h) for the time window [v0, v1]. Returns ('line' or 'envelope', number of points drawn). Few samples per
-    pixel: a polyline (with dots when zoomed far in), broken at gaps. Many: an envelope of one (min, max) pair per pixel column."""
+def _line_pen(p: QPainter, colour: QColor, width: float) -> QPen:
+    """A cosmetic pen (`width` logical pixels wide on any screen scale) with flat caps and bevel joins: thousands of round joins in one polyline cost most of a second."""
+    pen = QPen(colour, width * max(1.0, p.device().devicePixelRatioF()), Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.BevelJoin)
+    pen.setCosmetic(True)
+    return pen
+
+
+def draw_track(p: QPainter, td, x0: float, y0: float, w: float, h: float, v0: float, v1: float, colour: QColor, stats: dict | None = None) -> tuple[str, int]:
+    """Draw one signal into the rectangle (x0, y0, w, h) for the time window [v0, v1]. Returns ('line' or 'envelope', entries read): the number of samples
+    (line) or of pyramid bins (envelope) that the drawing read, never more than the number of pixel columns `int(w)`. `stats` (a dict, optional) gets 'columns' (int(w))
+    and 'touched'. Few samples (no more than columns): the samples as a polyline, broken at gaps, with dots when far zoomed in. Otherwise one bar per bin from its
+    minimum to its maximum with the mean as a line through them, broken where the empty bins add up to a gap."""
+    ncols = max(1, int(w))
+    if stats is not None:
+        stats["columns"], stats["touched"] = ncols, 0
     if len(td) == 0 or w <= 2 or v1 <= v0:
         return "line", 0
     inset = 5.0
     top, height = y0 + inset, max(1.0, h - 2 * inset)
     vlo, vhi = td.lo, td.hi
     k = height / (vhi - vlo)
+    scale_x = w / (v1 - v0)
 
     def y_of(v: float) -> float:
         return top + height - (min(max(v, vlo), vhi) - vlo) * k
 
     def x_of(ms: float) -> float:
-        return x0 + (ms - v0) / (v1 - v0) * w
+        return x0 + (ms - v0) * scale_x
 
+    n_in = bisect.bisect_right(td.t, v1) - bisect.bisect_left(td.t, v0)
     p.save()
     p.setClipRect(QRectF(x0, y0, w, h))
-    first, last = td.t[0], td.t[-1]
-    inside = (min(last, v1) - max(first, v0)) / max(td.gap_ms / 4.0, 1e-9)       # about how many samples lie in the window
-    pen = QPen(colour, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-    fill = QColor(colour)
-    fill.setAlphaF(0.30)
-    if inside > 2.0 * w:
-        cols = column_minmax(td.t, td.v, v0, v1, int(w))
-        step = w / int(w)
-        drawn = 0
-        runs, cur = [], []
-        for c in cols:
-            if cur and c[0] != cur[-1][0] + 1:
-                runs.append(cur)
-                cur = []
-            cur.append(c)
-        if cur:
-            runs.append(cur)
-        p.setPen(QPen(colour, 1.0))
-        p.setBrush(fill)
+    if n_in + 2 > ncols:                                                  # more samples than columns: bins
+        cols = td.pyramid.columns(v0, v1, ncols)
+        fill = QColor(colour)
+        fill.setAlphaF(0.34)
+        bars = []
+        runs = break_runs(cols.entries, cols.width_ms, td.gap_ms)
         for run in runs:
-            path = QPainterPath()
-            path.moveTo(x0 + (run[0][0] + 0.5) * step, y_of(run[0][2]))
-            for c, lo, hi in run:
-                path.lineTo(x0 + (c + 0.5) * step, y_of(hi))
-            for c, lo, hi in reversed(run):
-                path.lineTo(x0 + (c + 0.5) * step, y_of(lo))
-            path.closeSubpath()
-            p.drawPath(path)
-            drawn += len(run) * 2
+            for kbin, lo, hi, _mean, _count in run:
+                xa = x_of(kbin * cols.width_ms)
+                xb = x_of((kbin + 1) * cols.width_ms)
+                ya, yb = y_of(hi), y_of(lo)
+                bars.append(QRectF(xa, ya, max(1.0, xb - xa), max(1.0, yb - ya)))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(fill)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        p.drawRects(bars)                                                 # one bar per bin: a column that has samples is never blank
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(_line_pen(p, colour, 1.0))
+        for run in runs:
+            poly = QPolygonF([QPointF(x_of((e[0] + 0.5) * cols.width_ms), y_of(e[3])) for e in run])
+            if poly.size() == 1:
+                p.drawPoint(poly.at(0))
+            else:
+                p.drawPolyline(poly)
         p.restore()
-        return "envelope", drawn
+        if stats is not None:
+            stats["touched"] = cols.touched
+        return "envelope", cols.touched
     ts, vs = visible_points(td.t, td.v, v0, v1)
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.setPen(pen)
+    p.setPen(_line_pen(p, colour, 1.5))
     for a, b in split_runs(ts, td.gap_ms):
         if b - a == 1:
             p.drawPoint(QPointF(x_of(ts[a]), y_of(vs[a])))
             continue
-        path = QPainterPath()
-        path.moveTo(x_of(ts[a]), y_of(vs[a]))
-        for i in range(a + 1, b):
-            path.lineTo(x_of(ts[i]), y_of(vs[i]))
-        p.drawPath(path)
-    if w / max(len(ts), 1) > 7.0:                                 # far enough in to show the samples themselves
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(colour)
-        for t, v in zip(ts, vs):
-            p.drawEllipse(QPointF(x_of(t), y_of(v)), 2.2, 2.2)
+        p.drawPolyline(QPolygonF([QPointF(x_of(ts[i]), y_of(vs[i])) for i in range(a, b)]))
+    if w / max(len(ts), 1) > 7.0:                                 # far enough in to show the samples themselves: one call, round dots made by a thick round-capped pen
+        dots = _line_pen(p, colour, 4.4)
+        dots.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(dots)
+        p.drawPoints(QPolygonF([QPointF(x_of(t), y_of(v)) for t, v in zip(ts, vs)]))
     p.restore()
+    if stats is not None:
+        stats["touched"] = len(ts)
     return "line", len(ts)
+
+
+class _Wide:
+    """The picture of the ruler, grid, tracks and lanes for the time range [t0, t0 + width / ppm]: `pm` is `width` logical pixels wide, `ppm` pixels per millisecond."""
+    __slots__ = ("pm", "t0", "t1", "ppm", "key", "cols", "touched")
+
+    def __init__(self, pm: QPixmap, t0: float, t1: float, ppm: float, key, cols: int, touched: int):
+        self.pm, self.t0, self.t1, self.ppm, self.key, self.cols, self.touched = pm, t0, t1, ppm, key, cols, touched
 
 
 class TimelineView(QWidget):
@@ -115,11 +148,19 @@ class TimelineView(QWidget):
         self.hover_x: float | None = None
         self.drag: str | None = None
         self._pan_start = (0.0, 0.0, 0.0)
-        self._layer: QPixmap | None = None
-        self._layer_key = None
+        self._static: QPixmap | None = None
+        self._static_key = None
+        self._wide: _Wide | None = None
+        self._recenter_scheduled = False
         self.last_layer_ms = 0.0
         self.last_paint_ms = 0.0
         self.layers_built = 0
+        self.sync_builds = 0
+        self.deferred_builds = 0
+        self.blits = 0
+        self.columns_drawn = 0
+        self.last_touched = 0
+        self.last_columns = 0
         self.setMouseTracking(True)
         self.setMinimumSize(360, 150)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -172,7 +213,6 @@ class TimelineView(QWidget):
         return out
 
     def minimumSizeHint(self):
-        from PySide6.QtCore import QSize
         return QSize(360, 150)
 
     # ---- the view window
@@ -195,13 +235,32 @@ class TimelineView(QWidget):
             self.set_view(ms - 0.1 * span, ms + 0.9 * span)                 # page to the playhead when it leaves the window
         self.update()
 
-    # ---- painting
-    def _key(self):
-        return (self.width(), self.height(), round(self.devicePixelRatioF(), 3), self.v0, self.v1, tuple(sorted(self.ctl.visible)), theme.current().name,
-                len(self.ctl.tracks))
+    def invalidate_layer(self) -> None:
+        """Throw the cached pictures away (the next paint draws everything again)."""
+        self._static = self._wide = None
+        self._static_key = None
 
-    def _build_layer(self) -> QPixmap:
-        t0 = time.perf_counter()
+    # ---- what the cached pictures depend on
+    def _rows_key(self):
+        return tuple((kind, key, round(y, 2), round(h, 2)) for kind, key, y, h in self.rows())
+
+    def _base_key(self):
+        """Everything but the place of the view: when it is the same and the view is inside the wide picture, nothing needs drawing."""
+        return (self.width(), self.height(), round(self.devicePixelRatioF(), 3), theme.current().name, self._rows_key(), len(self.ctl.tracks))
+
+    @staticmethod
+    def _same_scale(a: float, b: float) -> bool:
+        return abs(a - b) <= 1e-9 * max(abs(a), abs(b), 1e-12)
+
+    def _covers(self, wide: _Wide | None, key, ppm: float, v0: float, v1: float) -> bool:
+        return wide is not None and wide.key == key and self._same_scale(wide.ppm, ppm) and wide.t0 <= v0 and v1 <= wide.t1
+
+    def _near_edge(self, wide: _Wide, v0: float, v1: float) -> bool:
+        margin = RECENTER_FRACTION * (v1 - v0)
+        return v0 - wide.t0 < margin or wide.t1 - v1 < margin
+
+    # ---- the static picture: the panel, the bands, the names in the gutter
+    def _build_static(self) -> QPixmap:
         dpr = self.devicePixelRatioF()
         pm = QPixmap(round(self.width() * dpr), round(self.height() * dpr))
         pm.setDevicePixelRatio(dpr)
@@ -209,27 +268,20 @@ class TimelineView(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         t = theme.current()
         p.fillRect(QRectF(0, 0, self.width(), self.height()), QColor(t.panel))
-        self._paint_ruler(p, t)
         x0, w = self.plot_x0(), self.plot_w()
         base = self.font()
         for kind, key, y, h in self.rows():
-            band = QRectF(x0, y, w, h)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(t.sunken))
-            p.drawRoundedRect(band, theme.RADIUS["s"], theme.RADIUS["s"])
-            self._paint_grid(p, t, y, h)
+            p.drawRoundedRect(QRectF(x0, y, w, h), theme.RADIUS["s"], theme.RADIUS["s"])
             if kind == "track":
                 idx = [d.id for d in self.ctl.tracks].index(key)
                 td, colour = self.ctl.tracks[idx], QColor(t.series[idx % len(t.series)])
-                draw_track(p, td, x0, y, w, h, self.v0, self.v1, colour)
                 self._label(p, t, y, td.label, colour, base, two_lines=True)
             else:
                 colour = QColor({"fixations": t.lane_fixation, "saccades": t.lane_saccade, "blinks": t.lane_blink}[key])
-                self._paint_lane(p, key, y, h, colour)
                 self._label(p, t, y, LANE_LABELS[key], colour, base, two_lines=False, h=h)
         p.end()
-        self.last_layer_ms = (time.perf_counter() - t0) * 1000.0
-        self.layers_built += 1
         return pm
 
     def _label(self, p: QPainter, t: theme.Tokens, y: float, text: str, colour: QColor, base: QFont, two_lines: bool, h: float = 0.0) -> None:
@@ -244,37 +296,70 @@ class TimelineView(QWidget):
         shown = fm.elidedText(text, Qt.TextElideMode.ElideRight, GUTTER - 36)
         p.drawText(QPointF(26, cy + fm.ascent() / 2.0 - 1), shown)
 
-    def _paint_grid(self, p: QPainter, t: theme.Tokens, y: float, h: float) -> None:
+    # ---- the wide picture: ruler, grid, tracks, lanes for a range three windows wide
+    def _build_wide(self, v0: float, v1: float) -> _Wide:
+        t_start = time.perf_counter()
+        span, pw = v1 - v0, self.plot_w()
+        ppm = pw / span
+        t0, t1 = v0 - (WIDE_FACTOR // 2) * span, v0 + (WIDE_FACTOR - WIDE_FACTOR // 2) * span
+        wide_w = pw * WIDE_FACTOR
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(round(wide_w * dpr), round(self.height() * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        t = theme.current()
+        self._paint_ruler(p, t, t0, t1, ppm, wide_w)
+        columns = touched = bars = 0
+        for kind, key, y, h in self.rows():
+            self._paint_grid(p, t, y, h, t0, t1, ppm)
+            if kind == "track":
+                idx = [d.id for d in self.ctl.tracks].index(key)
+                td, colour = self.ctl.tracks[idx], QColor(t.series[idx % len(t.series)])
+                st: dict = {}
+                draw_track(p, td, 0.0, y, wide_w, h, t0, t1, colour, st)
+                columns += st["columns"]
+                touched += st["touched"]
+            else:
+                colour = QColor({"fixations": t.lane_fixation, "saccades": t.lane_saccade, "blinks": t.lane_blink}[key])
+                bars += self._paint_lane(p, key, y, h, colour, t0, t1, ppm)
+        p.end()
+        self.last_layer_ms = (time.perf_counter() - t_start) * 1000.0
+        self.layers_built += 1
+        self.columns_drawn += touched + bars
+        self.last_touched, self.last_columns = touched, columns
+        return _Wide(pm, t0, t1, ppm, self._base_key(), columns, touched)
+
+    def _paint_grid(self, p: QPainter, t: theme.Tokens, y: float, h: float, t0: float, t1: float, ppm: float) -> None:
         step = nice_step(self.v1 - self.v0, max(2, int(self.plot_w() // 110)))
         p.setPen(QPen(QColor(t.grid), 1))
-        k = int(self.v0 // step) + (0 if self.v0 % step == 0 else 1)
-        while k * step <= self.v1:
-            x = round(self.x_at(k * step)) + 0.5
+        k = int(t0 // step) + (0 if t0 % step == 0 else 1)
+        while k * step <= t1:
+            x = round((k * step - t0) * ppm) + 0.5
             p.drawLine(QPointF(x, y + 1), QPointF(x, y + h - 1))
             k += 1
 
-    def _paint_ruler(self, p: QPainter, t: theme.Tokens) -> None:
-        span = self.v1 - self.v0
-        step = nice_step(span, max(2, int(self.plot_w() // 110)))
+    def _paint_ruler(self, p: QPainter, t: theme.Tokens, t0: float, t1: float, ppm: float, wide_w: float) -> None:
+        step = nice_step(self.v1 - self.v0, max(2, int(self.plot_w() // 110)))
         decimals = 0 if step >= 1000 else (1 if step >= 100 else (2 if step >= 10 else 3))
         f = _font(self.font(), theme.FONT_PX["caption"])
         p.setFont(f)
         fm = QFontMetrics(f)
-        x0, w = self.plot_x0(), self.plot_w()
         p.setPen(QPen(QColor(t.border_strong), 1))
-        p.drawLine(QPointF(x0, RULER_H - 3.5), QPointF(x0 + w, RULER_H - 3.5))
-        k = int(self.v0 // step) + (0 if self.v0 % step == 0 else 1)
-        while k * step <= self.v1:
+        p.drawLine(QPointF(0, RULER_H - 3.5), QPointF(wide_w, RULER_H - 3.5))
+        k = int(t0 // step) + (0 if t0 % step == 0 else 1)
+        while k * step <= t1:
             ms = k * step
-            x = round(self.x_at(ms)) + 0.5
+            x = round((ms - t0) * ppm) + 0.5
             p.setPen(QPen(QColor(t.border_strong), 1))
             p.drawLine(QPointF(x, RULER_H - 9), QPointF(x, RULER_H - 3.5))
             p.setPen(QColor(t.text_dim))
             p.drawText(QPointF(x + 4, RULER_H - 12 + fm.ascent() / 2.0 - 1), format_time(ms, decimals))
             k += 1
         for e in self.ctl.rec.events:                                  # events as small diamonds on the ruler
-            if self.v0 <= e["t_ms"] <= self.v1:
-                x = self.x_at(e["t_ms"])
+            if t0 <= e["t_ms"] <= t1:
+                x = (e["t_ms"] - t0) * ppm
                 d = QPainterPath()
                 d.moveTo(x, RULER_H - 11)
                 d.lineTo(x + 4, RULER_H - 7)
@@ -285,36 +370,78 @@ class TimelineView(QWidget):
                 p.setBrush(QColor(t.series[3]))
                 p.drawPath(d)
 
-    def _paint_lane(self, p: QPainter, key: str, y: float, h: float, colour: QColor) -> None:
+    def _paint_lane(self, p: QPainter, key: str, y: float, h: float, colour: QColor, t0: float, t1: float, ppm: float) -> int:
+        """The intervals of a lane as bars. An interval narrower than 1.5 px is drawn 1.5 px wide, and the intervals that start inside it are skipped by a jump (a
+        search, not a loop), so that at most one bar per 1.5 px column is drawn however many tiny intervals there are. Returns the number of bars."""
         iv = getattr(self.ctl.rec, key)
-        a, b = interval_range(iv.t0_ms, iv.t1_ms, self.v0, self.v1)
+        starts, ends = iv.t0_ms, iv.t1_ms
+        a, b = interval_range(starts, ends, t0, t1)
         p.setPen(Qt.PenStyle.NoPen)
         c = QColor(colour)
         c.setAlphaF(0.92)
         p.setBrush(c)
-        last_right = -1e18
-        for i in range(a, b):
-            x1, x2 = self.x_at(iv.t0_ms[i]), self.x_at(iv.t1_ms[i])
-            narrow = (x2 - x1) < 1.5
-            if narrow:
+        i, drawn = a, 0
+        while i < b:
+            x1, x2 = (starts[i] - t0) * ppm, (ends[i] - t0) * ppm
+            if x2 - x1 < 1.5:
                 x2 = x1 + 1.5
-                if x1 < last_right:
-                    continue
-            last_right = max(last_right, x2)
-            p.drawRoundedRect(QRectF(x1, y + 4, x2 - x1, h - 8), 2.0, 2.0)
+                p.drawRect(QRectF(x1, y + 4, x2 - x1, h - 8))
+                i = max(i + 1, bisect.bisect_left(starts, t0 + x2 / ppm, i + 1, b))
+            else:
+                p.drawRoundedRect(QRectF(x1, y + 4, x2 - x1, h - 8), 2.0, 2.0)
+                i += 1
+            drawn += 1
+        return drawn
+
+    # ---- painting
+    def _ensure_static(self) -> QPixmap:
+        key = (self.width(), self.height(), round(self.devicePixelRatioF(), 3), theme.current().name, self._rows_key(), len(self.ctl.tracks))
+        if self._static is None or key != self._static_key:
+            self._static, self._static_key = self._build_static(), key
+        return self._static
+
+    def _ensure_wide(self, sync: bool) -> _Wide:
+        v0, v1 = self.v0, self.v1
+        ppm = self.plot_w() / (v1 - v0)
+        key = self._base_key()
+        if not self._covers(self._wide, key, ppm, v0, v1):
+            self._wide = self._build_wide(v0, v1)
+            if sync:
+                self.sync_builds += 1
+            else:
+                self.deferred_builds += 1
+        elif self._near_edge(self._wide, v0, v1) and not self._recenter_scheduled and sync:
+            self._recenter_scheduled = True
+            QTimer.singleShot(0, self._recenter)                           # not inside this paint: the next turn of the event loop
+        return self._wide
+
+    def _recenter(self) -> None:
+        self._recenter_scheduled = False
+        if not self.isVisible():
+            return
+        ppm = self.plot_w() / (self.v1 - self.v0)
+        if self._wide is not None and self._covers(self._wide, self._base_key(), ppm, self.v0, self.v1) and self._near_edge(self._wide, self.v0, self.v1):
+            self._wide = self._build_wide(self.v0, self.v1)
+            self.deferred_builds += 1
 
     def paintEvent(self, _event) -> None:
-        t0 = time.perf_counter()
-        key = self._key()
-        if self._layer is None or key != self._layer_key:
-            self._layer, self._layer_key = self._build_layer(), key
+        t_start = time.perf_counter()
+        static = self._ensure_static()
+        built = self.layers_built
+        wide = self._ensure_wide(sync=True)
+        if self.layers_built == built:
+            self.blits += 1
         t = theme.current()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.drawPixmap(0, 0, self._layer)
+        p.drawPixmap(0, 0, static)
+        dpr = self.devicePixelRatioF()
+        pw = self.plot_w()
+        sx = round((self.v0 - wide.t0) * wide.ppm * dpr)                    # whole device pixels: the picture is never resampled
+        p.drawPixmap(QPointF(self.plot_x0(), 0.0), wide.pm, QRectF(sx, 0, round(pw * dpr), wide.pm.height()))
         self._paint_overlay(p, t)
         p.end()
-        self.last_paint_ms = (time.perf_counter() - t0) * 1000.0
+        self.last_paint_ms = (time.perf_counter() - t_start) * 1000.0
 
     def _paint_overlay(self, p: QPainter, t: theme.Tokens) -> None:
         ms = self.ctl.playhead_ms

@@ -16,12 +16,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 __all__ = ["Tokens", "LIGHT", "DARK", "THEME_CHOICES", "SPACING", "RADIUS", "FONT_PX", "tokens_for", "resolve", "current", "set_current", "mix", "with_alpha",
-           "contrast_ratio", "relative_luminance", "build_stylesheet", "build_palette", "choose_font_family", "FONT_CANDIDATES", "rgba_css"]
+           "contrast_ratio", "relative_luminance", "build_stylesheet", "build_palette", "choose_font_family", "FONT_CANDIDATES", "rgba_css", "VIDEO_TEXT_BG_ALPHA",
+           "VIDEO_HALO_ALPHA", "VIDEO_EDGE_ALPHA"]
 
 SPACING = (4, 8, 12, 16)                              # the spacing scale: 4 / 8 / 12 / 16 px
 RADIUS = {"s": 4, "m": 6, "l": 10}                    # corner radius in px
 FONT_PX = {"caption": 11, "small": 12, "body": 13, "title": 15}     # font sizes in px
 THEME_CHOICES = ("light", "dark", "system")           # what the person can choose
+VIDEO_TEXT_BG_ALPHA = 0.69                            # the box behind the frame and time readout on the video (the picture shows through)
+VIDEO_HALO_ALPHA = 0.80                               # the dark halo under the gaze ring and the trail, so that they stay visible on a white picture too
+VIDEO_EDGE_ALPHA = 0.11                               # the hairline round the picture
 FONT_CANDIDATES = ("Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Inter", "Roboto", "Noto Sans", "Cantarell", "DejaVu Sans", "Arial")
 
 
@@ -97,6 +101,14 @@ class Tokens:
     gaze_trail: str
     playhead: str
     video_bg: str
+    # what is drawn ON the video (the picture is dark, white or anything: these are chosen to be seen on all of them, see the tests)
+    video_ring: str                                   # the gaze ring
+    video_ring_core: str                              # its centre dot
+    video_trail: str                                  # the fading trail behind the ring
+    video_text: str                                   # the frame and time readout
+    video_text_bg: str                                # the box behind it (drawn with VIDEO_TEXT_BG_ALPHA)
+    video_halo: str                                   # the dark halo under ring and trail (drawn with VIDEO_HALO_ALPHA)
+    video_edge: str                                   # the hairline round the picture (drawn with VIDEO_EDGE_ALPHA)
 
     @property
     def hover(self) -> str:
@@ -124,7 +136,8 @@ DARK = Tokens(
     accent="#ff7a2f", accent_hover="#ff8d4c", accent_pressed="#e8681e", accent_text="#ff9a4d", on_accent="#0b1220",
     series=("#3ccad6", "#a78bfa", "#5ad39b", "#f2c14e", "#f472b6", "#7aa2ff"),
     lane_fixation="#4cc9a0", lane_saccade="#f2b84b", lane_blink="#f27a9c",
-    gaze_trail="#3ccad6", playhead="#ff8a3d", video_bg="#070b12")
+    gaze_trail="#3ccad6", playhead="#ff8a3d", video_bg="#070b12",
+    video_ring="#ff7a2f", video_ring_core="#fff1e0", video_trail="#3ccad6", video_text="#eaf0f8", video_text_bg="#080d16", video_halo="#000000", video_edge="#ffffff")
 
 LIGHT = Tokens(
     name="light", dark=False,
@@ -134,7 +147,8 @@ LIGHT = Tokens(
     accent="#ff7a2f", accent_hover="#ff8d4c", accent_pressed="#e8681e", accent_text="#b13d08", on_accent="#0b1220",
     series=("#0b93a6", "#7557ec", "#1a935f", "#a86d00", "#cf3b7a", "#2f64d8"),
     lane_fixation="#1a935f", lane_saccade="#b37300", lane_blink="#cf3b7a",
-    gaze_trail="#10a8b9", playhead="#e2560b", video_bg="#0b1220")
+    gaze_trail="#10a8b9", playhead="#e2560b", video_bg="#0b1220",
+    video_ring="#ff7a2f", video_ring_core="#fff1e0", video_trail="#33d0e0", video_text="#eaf0f8", video_text_bg="#080d16", video_halo="#000000", video_edge="#ffffff")
 
 _CURRENT: list = [DARK]
 
@@ -245,6 +259,10 @@ QSlider::sub-page:horizontal {{ background: {t.accent}; border-radius: 2px; }}
 QSlider::add-page:horizontal {{ background: {t.border}; border-radius: 2px; }}
 QSlider::handle:horizontal {{ background: {t.text}; border: 3px solid {t.panel}; width: 12px; height: 12px; margin: -8px 0; border-radius: 9px; }}
 QSlider::handle:horizontal:hover {{ background: {t.accent_text if not t.dark else t.accent}; }}
+
+QProgressBar {{ background: {t.sunken}; border: 1px solid {t.border}; border-radius: {r['m'] - 1}px; }}
+QProgressBar::chunk {{ background: {t.accent}; border-radius: {r['s']}px; }}
+QWidget#LoadWindow {{ background: {t.panel}; }}
 
 QTabBar {{ background: transparent; qproperty-drawBase: 0; }}
 QTabBar::tab {{ background: transparent; color: {t.text_dim}; padding: {s1 + 2}px {s3}px; margin: 0 2px 0 0; border: 0; border-bottom: 2px solid transparent; font-size: {fs['small']}px; }}

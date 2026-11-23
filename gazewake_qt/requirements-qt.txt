@@ -1,13 +1,13 @@
 # Pinned packages of the Qt spike (Python 3.14, Windows x64 wheels). Install into a virtual environment kept OUTSIDE the repository:
 #   py -3.14 -m venv <folder>  then  <folder>/Scripts/python.exe -m pip install -r gazewake_qt/requirements-qt.txt
-# PySide6 pulls its own parts (Essentials, Addons, Pdf, WebEngine and shiboken6); they are pinned too so that an install is the same every time.
-# The window needs only QtCore, QtGui, QtWidgets, QtSvg and QtTest (the self test), which all live in PySide6_Essentials (about 222 MB installed here; Addons 105 MB and
-# WebEngine 349 MB are pulled in by the PySide6 meta package but not imported by this prototype). A packaged app can ship Essentials + shiboken6 + av (about 296 MB).
+#
+# The meta package "PySide6" is NOT listed on purpose: it pulls PySide6_Pdf and PySide6_WebEngine too (QtWebEngine alone is about 349 MB installed), and
+# nothing here imports them. The window needs QtCore, QtGui, QtWidgets, QtSvg and QtTest, which are in PySide6_Essentials (about 221 MB installed), and
+# QtMultimedia with its FFmpeg plugin, which is in PySide6_Addons (about 105 MB installed). shiboken6 (3 MB) is the binding layer both need.
+# (Which wheel holds which module was read from the RECORD files of the installed wheels.)
+# av (PyAV) is only needed for the PyAV player, the benchmarks and the tests (the oracle and the clip maker); a program that plays with Qt Multimedia does not need it.
 # numpy and Pillow are NOT used: PyAV frames reach Qt as plain bytes (see gazewake_qt/player.py and gazewake_qt/player_qt.py).
-PySide6==6.12.0
 PySide6_Essentials==6.12.0
 PySide6_Addons==6.12.0
-PySide6_Pdf==6.12.0.140
-PySide6_WebEngine==6.12.0.140
 shiboken6==6.12.0
 av==19.0.2

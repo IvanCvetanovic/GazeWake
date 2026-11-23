@@ -50,7 +50,11 @@ def ui_font() -> QFont:
 class ThemeManager(QObject):
     """Owns the theme of the program. `choice` is 'light', 'dark' or 'system'; `name` is what is shown ('light' or 'dark'). `set_choice` re-applies the style
     sheet and the palette to the running program and emits `changed(name)`. 'system' follows the operating system's colour scheme (Qt 6.5+), and a change of
-    that scheme while the program runs. Where Qt cannot tell (the headless platform) the system is taken as light."""
+    that scheme while the program runs. Where Qt cannot tell (the headless platform) the system is taken as light.
+
+    Qt gives back from `QStyleHints.colorScheme()` the scheme that the program itself set with `setColorScheme` (a fixed light or dark choice, so that the native title
+    bar follows), as if the system had said it. So the manager lifts its own override FIRST whenever the choice is 'system' and only then asks what the system says;
+    with a fixed choice it never asks. (`ThemeManager` asks `app.styleHints()` every time, so a test can hand it a double.)"""
 
     changed = Signal(str)
 
@@ -74,6 +78,7 @@ class ThemeManager(QObject):
         return self._choice
 
     def system_is_dark(self) -> bool | None:
+        """What the system says now (True: dark, False: light, None: it does not say). Only meaningful while the program's own override is lifted (see above)."""
         try:
             scheme = self.app.styleHints().colorScheme()
         except AttributeError:
@@ -97,18 +102,23 @@ class ThemeManager(QObject):
     def apply(self) -> None:
         self._busy = True
         try:
-            name = theme.resolve(self._choice, self.system_is_dark())
+            if self._choice == "system":                            # lift our own override first: only then does colorScheme() tell what the SYSTEM says
+                try:
+                    self.app.styleHints().setColorScheme(Qt.ColorScheme.Unknown)
+                except (AttributeError, RuntimeError):
+                    pass
+            name = theme.resolve(self._choice, self.system_is_dark() if self._choice == "system" else None)
             t = theme.tokens_for(name)
             theme.set_current(t)
             self.name, self.tokens = name, t
             self.stylesheet = theme.build_stylesheet(t)
             self.app.setPalette(theme.build_palette(t))
             self.app.setStyleSheet(self.stylesheet)
-            try:                                                    # makes the native title bar and dialogs follow, where the platform can (Qt 6.8+)
-                scheme = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark, "system": Qt.ColorScheme.Unknown}[self._choice]
-                self.app.styleHints().setColorScheme(scheme)
-            except (AttributeError, RuntimeError):
-                pass
+            if self._choice != "system":
+                try:                                                # makes the native title bar and dialogs follow a fixed choice, where the platform can (Qt 6.8+)
+                    self.app.styleHints().setColorScheme(Qt.ColorScheme.Light if self._choice == "light" else Qt.ColorScheme.Dark)
+                except (AttributeError, RuntimeError):
+                    pass
         finally:
             self._busy = False
         self.changed.emit(self.name)

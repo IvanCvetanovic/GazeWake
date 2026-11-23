@@ -27,15 +27,23 @@ from gazewake import signals as signal_files
 from gazewake.neon import Gaze, Intervals, NeonError
 from gazewake.session import ALIGN_EYE, EYE_SOURCE, Session, Track
 
-__all__ = ["Recording", "load", "find_recordings", "LoadError", "TZ"]
+from .scale import TrackData, gaze_speed
+
+__all__ = ["Recording", "LoadedRecording", "load", "load_all", "find_recordings", "LoadError", "LoadCancelled", "TZ", "IMU_MAX_ROWS"]
 
 TZ = "UTC"
+IMU_MAX_ROWS = 2_000_000                # an IMU table with more rows (about 5 hours at 110 Hz) is not read: its tracks would need most of a GB
+IMU_CHUNK_BYTES = 40 * 1024 * 1024      # the signals parser takes at most 50 MB, 2,000,000 rows and 4,000,000 numbers per file: the IMU table is handed over in pieces below that
 INTERVAL_KINDS = ("fixations", "saccades", "blinks")
 DEFAULT_GAZE_MAX_AGE_MS = 50.0       # a gaze sample older than this is not "the gaze at that moment" (the table runs at 200 Hz: one sample is 5 ms)
 
 
 class LoadError(Exception):
     """The recording cannot be used. The message is the plain sentence of the existing code (what is wrong and what to do)."""
+
+
+class LoadCancelled(Exception):
+    """The caller's `cancelled()` said stop: raised between the steps of `load` (a table that is being read cannot be interrupted: the parsers of `gazewake` have no hook)."""
 
 
 @dataclass
@@ -103,29 +111,117 @@ def find_recordings(folder: str):
         raise LoadError(str(e)) from None
 
 
-def _imu_tracks(zip_path: str, start_ns: int) -> tuple[list, list]:
-    """The columns of imu.csv as tracks, read by the existing signals parser (the session does not read the IMU table). Returns (tracks, plain notes)."""
+def _imu_pieces(f, header_cols: int):
+    """The lines of the IMU table in pieces, each with the header line in front: at most 4,000,000 numbers (rows x columns) and IMU_CHUNK_BYTES bytes, which is what
+    `gazewake.signals` accepts from one file. A table that fits in one piece is handed over whole, as it was before."""
+    header = b""
+    for line in f:
+        if line.strip():
+            header = line
+            break
+    if not header:
+        return
+    rows_per_piece = max(1000, signal_files.MAX_CELLS // max(1, header_cols) - 1000)
+    lines, size = [], 0
+    for line in f:
+        if not line.strip():
+            continue
+        lines.append(line)
+        size += len(line)
+        if len(lines) >= rows_per_piece or size >= IMU_CHUNK_BYTES:
+            yield header + b"".join(lines)
+            lines, size = [], 0
+    if lines:
+        yield header + b"".join(lines)
+
+
+def _imu_tracks(zip_path: str, start_ns: int, check=None) -> tuple[list, list]:
+    """The columns of imu.csv as tracks, read by the existing signals parser (the session does not read the IMU table). A long table (more than about 30 minutes
+    at 110 Hz) is more than the parser takes from one file, so it is parsed in pieces and the pieces are joined (same parser, same rules for every piece).
+    Returns (tracks, plain notes). `check()` is called before each piece and may raise."""
     try:
         with zipfile.ZipFile(zip_path) as zf:
             names = [n for n in zf.namelist() if n.replace("\\", "/").rsplit("/", 1)[-1].lower() == "imu.csv" and not library.is_archive_junk(n)]
             if len(names) != 1:
                 return [], []
             with zf.open(names[0]) as f:
-                data = f.read(signal_files.MAX_BYTES + 1)                 # a lying size in the zip index cannot make this read more
-        parsed = signal_files.parse_signals(data, TZ, name="imu")
+                cols = f.readline().count(b",") + 1
+            pieces_parsed = []
+            rows = 0
+            with zf.open(names[0]) as f:
+                for piece in _imu_pieces(f, cols):
+                    if check is not None:
+                        check()
+                    one = signal_files.parse_signals(piece, TZ, name="imu")
+                    rows += one.rows
+                    if rows > IMU_MAX_ROWS:
+                        return [], [f"The IMU table has more than {IMU_MAX_ROWS:,} rows, so the movement signals are not shown."]
+                    pieces_parsed.append(one)
     except signal_files.SignalError as e:
         return [], [f"The IMU table could not be used, so the movement signals are not shown. {e}"]
     except (zipfile.BadZipFile, OSError):
         return [], ["The IMU table could not be read."]
-    t_ms = array.array("d", ((ns - start_ns) / 1e6 for ns in parsed.t_ns))               # one time axis for all columns of the file
-    tracks = [Track(id=st.id, group="IMU", label=st.label, unit=st.unit, kind=st.kind, dt_ms=st.dt_ms, t_ms=t_ms, v=st.v, source=EYE_SOURCE, align=ALIGN_EYE,
-                    description=st.description) for st in parsed]
-    return tracks, []
+    if not pieces_parsed:
+        return [], []
+    notes: list[str] = []
+    ids = [t.id for t in pieces_parsed[0]]
+    for one in pieces_parsed[1:]:                                                    # a column that is a number in one piece and text in another is dropped
+        ids = [i for i in ids if any(t.id == i for t in one)]
+    if len(ids) != len(pieces_parsed[0]):
+        notes.append("Some IMU columns changed their kind inside the table, so they are not shown.")
+    t_ns = array.array("q")
+    for one in pieces_parsed:
+        t_ns.extend(one.t_ns)
+    t_ms = array.array("d", ((ns - start_ns) / 1e6 for ns in t_ns))                 # one time axis for all columns of the file
+    tracks = []
+    for i in ids:
+        parts = [next(t for t in one if t.id == i) for one in pieces_parsed]
+        first = parts[0]
+        v = parts[0].v if len(parts) == 1 else array.array("d")
+        if len(parts) > 1:
+            for part in parts:
+                v.extend(part.v)
+        tracks.append(Track(id=first.id, group="IMU", label=first.label, unit=first.unit, kind=first.kind, dt_ms=first.dt_ms, t_ms=t_ms, v=v, source=EYE_SOURCE,
+                            align=ALIGN_EYE, description=first.description))
+    return tracks, notes
 
 
-def load(zip_path, *, label: str | None = None, signals=(), imu: bool = True) -> Recording:
+def _table_sizes(zip_path: str) -> dict:
+    """Uncompressed size in bytes of the tables of a zip by lower-case file name (for the progress of a load; {} when the zip cannot be listed)."""
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            return {i.filename.replace("\\", "/").rsplit("/", 1)[-1].lower(): i.file_size for i in zf.infolist() if not i.is_dir()}
+    except (zipfile.BadZipFile, OSError):
+        return {}
+
+
+def load(zip_path, *, label: str | None = None, signals=(), imu: bool = True, progress=None, cancelled=None) -> Recording:
     """Open one eye-tracker export (a .zip file) and read its tables. Raises LoadError with a plain sentence when the export cannot be used.
-    `signals`: CSV files with extra signals (gazewake/signals.py); their tracks join `tracks`. `imu`: also read the IMU table into tracks."""
+    `signals`: CSV files with extra signals (gazewake/signals.py); their tracks join `tracks`. `imu`: also read the IMU table into tracks.
+
+    `progress(fraction, text, rows, nbytes)` (optional) is called after each step: the share of the work that is done (0..1, by the size of the tables), a plain
+    sentence about the step that comes next, and the rows and bytes of the tables read so far. The steps are the ones the existing code has (it has no hook inside a
+    table): the gaze and eye-state tables together are the longest. `cancelled()` (optional) is asked between the steps and between the pieces of the IMU table;
+    when it answers True `LoadCancelled` is raised (a table that is being read is read to its end first)."""
+    watch = progress is not None or cancelled is not None
+    sizes = _table_sizes(str(zip_path)) if watch else {}
+    gaze_work = sizes.get("gaze.csv", 0) + sizes.get("3d_eye_states.csv", 0) + sizes.get("world_timestamps.csv", 0)
+    imu_work = sizes.get("imu.csv", 0) if imu else 0
+    small_work = 1_000_000                                                           # the small tables and the checks, as bytes of work
+    total = max(1, gaze_work + imu_work + small_work)
+    done = [0]
+
+    def check() -> None:
+        if cancelled is not None and cancelled():
+            raise LoadCancelled()
+
+    def step(work: int, text: str, rows: int) -> None:
+        check()
+        done[0] += work
+        if progress is not None:
+            progress(min(1.0, done[0] / total), text, rows, done[0])
+
+    step(0, "Reading the gaze and eye-state tables", 0)
     try:
         localpath.require_local(str(zip_path), "The zip file")
         entry = library.make_entry(zip_path, label=label, signals=tuple(str(s) for s in signals))
@@ -136,16 +232,75 @@ def load(zip_path, *, label: str | None = None, signals=(), imu: bool = True) ->
         raise LoadError(str(e)) from None
     neon = session.neon
     frame_ms = neon.world_ms()
+    gaze = neon.gaze()
+    rows = len(gaze.t_ms) + len(frame_ms)
+    step(gaze_work, "Reading the fixations, saccades, blinks and events", rows)
     span = frame_ms[-1] - frame_ms[0]
     fps = (len(frame_ms) - 1) * 1000.0 / span if len(frame_ms) > 1 and span > 0 else float(neon.video_info.get("fps") or 0.0)
-    gaze = neon.gaze()
+    fixations, saccades, blinks, events = neon.intervals("fixations"), neon.intervals("saccades"), neon.intervals("blinks"), neon.events()
     tracks, notes = list(session.tracks), list(session.notes)
+    rows += len(fixations.t0_ms) + len(saccades.t0_ms) + len(blinks.t0_ms) + len(events)
+    step(small_work, "Reading the movement (IMU) table", rows)
     if imu:
-        imu_tracks, imu_notes = _imu_tracks(entry.zip_path, neon.start_ns)
+        imu_tracks, imu_notes = _imu_tracks(entry.zip_path, neon.start_ns, check)
         tracks += imu_tracks
         notes += imu_notes
+        rows += len(imu_tracks[0].t_ms) if imu_tracks else 0
+    step(imu_work, "Preparing the signals", rows)
     return Recording(
         path=str(zip_path), label=session.label, rid=session.rid, start_ns=neon.start_ns, start_iso=timeutil.ns_to_iso(neon.start_ns),
         duration_ms=neon.duration_ns / 1e6, width=gaze.width_px, height=gaze.height_px, fps=fps, frame_ms=frame_ms, gaze=gaze,
-        fixations=neon.intervals("fixations"), saccades=neon.intervals("saccades"), blinks=neon.intervals("blinks"), events=neon.events(),
+        fixations=fixations, saccades=saccades, blinks=blinks, events=events,
         tracks=tracks, video=neon.video, notes=notes, session=session)
+
+
+@dataclass
+class LoadedRecording:
+    """A recording together with the signal tracks that the timeline draws, all built (on the loader's worker thread): `tracks` are `scale.TrackData`, the tracks of
+    the export, the IMU columns and the one derived from the gaze table, each with its pyramid."""
+    rec: Recording
+    tracks: list
+    pyramid_bytes: int = 0
+    seconds: float = 0.0
+
+
+def load_all(zip_path, *, label: str | None = None, signals=(), imu: bool = True, progress=None, cancelled=None) -> LoadedRecording:
+    """Everything the window needs from a zip, in one call that can run on any thread: `load` (the tables), then the `TrackData` of every track, the speed of the
+    gaze and the pyramids that the timeline draws from. `progress(fraction, text, rows, nbytes)` and `cancelled()` as in `load` (the second part checks `cancelled`
+    every few thousand rows); the tables take the first 65 % of the fraction, the tracks the rest by their number of samples."""
+    import time
+    started = time.perf_counter()
+    first_part = 0.65
+
+    seen_rows = [0]
+
+    def scaled(fraction: float, text: str, rows: int, nbytes: int) -> None:
+        seen_rows[0] = max(seen_rows[0], rows)
+        progress(fraction * first_part, text, rows, nbytes)
+
+    rec = load(zip_path, label=label, signals=signals, imu=imu, progress=scaled if progress is not None else None, cancelled=cancelled)
+
+    def check() -> None:
+        if cancelled is not None and cancelled():
+            raise LoadCancelled()
+
+    total = max(1, sum(len(t.t_ms) for t in rec.tracks) + len(rec.gaze.t_ms))
+    done, out, nbytes = 0, [], 0
+    rows = seen_rows[0] or len(rec.gaze.t_ms)
+    for t in rec.tracks:
+        check()
+        if progress is not None:
+            progress(first_part + (1.0 - first_part) * done / total, f"Preparing the signal '{t.label}'", rows, 0)
+        td = TrackData.from_track(t)
+        nbytes += td.build_pyramid(check).nbytes
+        out.append(td)
+        done += len(t.t_ms)
+    check()
+    if progress is not None:
+        progress(first_part + (1.0 - first_part) * done / total, "Preparing the speed of the gaze", rows, 0)
+    speed = gaze_speed(rec.gaze, check)
+    nbytes += speed.build_pyramid(check).nbytes
+    out.append(speed)
+    if progress is not None:
+        progress(1.0, "Done", rows, nbytes)
+    return LoadedRecording(rec=rec, tracks=out, pyramid_bytes=nbytes, seconds=time.perf_counter() - started)

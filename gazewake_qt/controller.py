@@ -1,28 +1,34 @@
-"""One decoder, one clock, many views: the `Controller` is the only owner of the `QtPlayer` of a recording. Every view (the scene video in the main window, in a
+"""One decoder, one clock, many views: the `Controller` is the only owner of the video player of a recording. Every view (the scene video in the main window, in a
 floating dock, in a second window; the timeline; the playback bar) is a subscriber: it listens to the controller's signals and asks it to seek, step or play.
 
-    ctl = Controller(rec)                                  # makes the player (one worker thread) from the recording
+    ctl = Controller(rec)                                  # makes the player from the recording (player_factory: "auto", or kind="pyav" / "qtmm")
     ctl.frameShown.connect(view.set_frame)                 # (index, QImage, time_ms) in the GUI thread, the same picture object for every view
     ctl.positionChanged.connect(timeline.on_position)      # (playhead_ms, frame_index) at once when a seek or a step is asked (before the picture is there)
     ctl.seek_time(12_345.6); ctl.step(1); ctl.toggle_play()
 
 The playhead is what the person asked for (a click on the timeline is at an exact millisecond); the picture shown is always the one of the frame table for that
-time (`rec.frame_index_at`), delivered by the decoder a moment later. While playing, the playhead follows the delivered pictures.
+time (`rec.frame_index_at`), delivered by the decoder a moment later. While playing, the playhead follows the delivered pictures, except for pictures that were asked
+for before the last seek (they are still on their way when the seek is made): those are dropped, so that the playhead never steps back (or jumps ahead) because of them.
+
+The controller knows the player only by its surface (signals frameReady, playingChanged, finished, errorOccurred; methods seekToFrame, seekToTime, play, pause, setSpeed,
+close). What only one of the players has is used when it is there and left out when it is not (no isinstance): `settled`, a signal for a picture that cannot be shown
+(`player_factory.UNAVAILABLE_SIGNAL_NAMES`) and warnings (a `warning` signal with a text, or a `warning` text, and a `warnings` list).
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QImage
 
-from .player_qt import QtPlayer
+from .player_factory import UNAVAILABLE_SIGNAL_NAMES, make_player, optional_signal, player_warning
 from .scale import TrackData, gaze_speed
 
-__all__ = ["Controller", "INTERVAL_KEYS", "DEFAULT_VISIBLE_TRACKS", "SPEEDS", "TRAIL_MS"]
+__all__ = ["Controller", "INTERVAL_KEYS", "DEFAULT_VISIBLE_TRACKS", "SPEEDS", "TRAIL_MS", "STALE_GIVE_UP_MS"]
 
 INTERVAL_KEYS = ("fixations", "saccades", "blinks")
 SPEEDS = (0.25, 0.5, 1.0, 1.5, 2.0)
 TRAIL_MS = 400.0
 DEFAULT_VISIBLE_TRACKS = ("gaze_pupil_left_mm", "gaze_pupil_right_mm", "derived_gaze_speed")
+STALE_GIVE_UP_MS = 3000                                     # a seek that is not answered by its own picture for this long (and gave no error) stops holding pictures back
 
 
 class Controller(QObject):
@@ -33,17 +39,28 @@ class Controller(QObject):
     visibleChanged = Signal()                         # the set of shown tracks and lanes changed
     overlayChanged = Signal()                         # gaze ring or trail switched
     errorOccurred = Signal(str)
+    settled = Signal(int)                             # the player (if it says so) answered every request; the argument is the index shown
+    pictureUnavailable = Signal(int, str)             # the player (if it says so) cannot show this picture: index, plain reason
+    warningRaised = Signal(str)                       # the player (if it says so) has something about this video that the person should know (a plain sentence)
 
-    def __init__(self, rec, player: QtPlayer | None = None, parent: QObject | None = None):
+    def __init__(self, rec, player=None, parent: QObject | None = None, *, tracks=None, kind: str = "auto"):
+        """`player`: an object with the player surface (a test double, say); without one the factory makes the player `kind` ("auto": PyAV on Windows, Qt
+        Multimedia elsewhere, see player_factory.auto_order). `tracks`: the signal tracks as `scale.TrackData` list when the loader has built them (with their pyramids) on its worker thread; without them they are built here."""
         super().__init__(parent)
         self.rec = rec
-        self.player = player if player is not None else QtPlayer.from_recording(rec, self)
-        self.tracks = [TrackData.from_track(t) for t in rec.tracks] + [gaze_speed(rec.gaze)]       # the tracks of the export and one derived from the gaze table
+        self.player = player if player is not None else make_player(kind, rec, self)
+        self.tracks = list(tracks) if tracks is not None else [TrackData.from_track(t) for t in rec.tracks] + [gaze_speed(rec.gaze)]
         self.current: tuple[int, QImage, float] | None = None
         self.playhead_ms = 0.0
         self.target_index = 0
         self.playing = False
         self._intent_playing = False
+        self._pending: list[int] = []                 # the pictures that were asked for by a seek or a step and have not come yet, oldest first
+        self.stale_dropped = 0                        # pictures dropped because they were asked for before a seek
+        self.warnings: list[str] = []                 # what the player has said about this video, each sentence once
+        self._give_up = QTimer(self)
+        self._give_up.setSingleShot(True)
+        self._give_up.timeout.connect(self._clear_pending)
         self.speed = 1.0
         self.show_gaze, self.show_trail = True, True
         ids = [t.id for t in self.tracks]
@@ -52,7 +69,19 @@ class Controller(QObject):
         self.player.frameReady.connect(self._on_frame)
         self.player.playingChanged.connect(self._on_playing)
         self.player.finished.connect(self._on_finished)
-        self.player.errorOccurred.connect(self.errorOccurred)
+        self.player.errorOccurred.connect(self._on_error)
+        sig = optional_signal(self.player, "settled")
+        if sig is not None:
+            sig.connect(self.settled)
+        sig = optional_signal(self.player, *UNAVAILABLE_SIGNAL_NAMES)
+        if sig is not None:
+            sig.connect(self._on_unavailable)
+        sig = optional_signal(self.player, "warning")
+        if sig is not None:                                                  # a signal with the text: sentences come now (found at open) or later
+            sig.connect(self._on_warning)
+        said = getattr(self.player, "warnings", None)
+        if isinstance(said, (list, tuple)):
+            self.warnings.extend(str(w) for w in said if str(w) not in self.warnings)
 
     # ---- facts
     @property
@@ -69,14 +98,29 @@ class Controller(QObject):
         """The picture that is on screen now (-1 before the first)."""
         return self.current[0] if self.current else -1
 
+    @property
+    def warning(self) -> str:
+        """What the player says about this video that the person should know (plain words; the sentences so far, one after another), "" when it has nothing to say."""
+        text = player_warning(self.player)                                      # a player whose `warning` is a plain text
+        return " ".join(([text] if text and text not in self.warnings else []) + self.warnings)
+
     def frame_time(self, index: int) -> float:
         return float(self.rec.frame_ms[index])
 
     # ---- asking for a place (applied at once to the playhead, the picture follows)
+    def _expect(self, index: int) -> None:
+        self._pending.append(index)
+        self._give_up.start(STALE_GIVE_UP_MS)
+
+    def _clear_pending(self) -> None:
+        self._pending.clear()
+        self._give_up.stop()
+
     def seek_time(self, ms: float) -> None:
         ms = max(0.0, min(float(ms), self.duration_ms))
         self.playhead_ms = ms
         self.target_index = self.rec.frame_index_at(ms)
+        self._expect(self.target_index)
         self.player.seekToTime(ms)
         self.positionChanged.emit(self.playhead_ms, self.target_index)
 
@@ -84,6 +128,7 @@ class Controller(QObject):
         index = max(0, min(int(index), self.n_frames - 1))
         self.playhead_ms = self.frame_time(index)
         self.target_index = index
+        self._expect(index)
         self.player.seekToFrame(index)
         self.positionChanged.emit(self.playhead_ms, self.target_index)
 
@@ -133,8 +178,17 @@ class Controller(QObject):
 
     # ---- the player's answers (GUI thread)
     def _on_frame(self, index: int, image: QImage, ms: float) -> None:
+        if self._pending:
+            if index in self._pending:                                 # the answer to a seek (to the newest one, or to an older one that live scrubbing passed)
+                last = len(self._pending) - 1 - self._pending[::-1].index(index)
+                del self._pending[:last + 1]
+                if not self._pending:
+                    self._give_up.stop()
+            elif self.playing or self._intent_playing:                 # a picture of the old play position, asked for before the seek: it must not show or move the playhead
+                self.stale_dropped += 1
+                return
         self.current = (index, image, ms)
-        if self.playing and self._intent_playing:                 # while playing the playhead follows the pictures (not a late picture of a pause or a step)
+        if self.playing and self._intent_playing and not self._pending:   # while playing the playhead follows the pictures (not a late picture of a pause or a step)
             self.playhead_ms, self.target_index = ms, index
             self.positionChanged.emit(ms, index)
         self.frameShown.emit(index, image, ms)
@@ -147,5 +201,20 @@ class Controller(QObject):
     def _on_finished(self) -> None:
         self._intent_playing = False
 
+    def _on_error(self, message: str) -> None:
+        self._clear_pending()                                          # the answer that was waited for will not come: pictures count again
+        self.errorOccurred.emit(message)
+
+    def _on_warning(self, text: str) -> None:
+        if text and text not in self.warnings:
+            self.warnings.append(str(text))
+            self.warningRaised.emit(str(text))
+
+    def _on_unavailable(self, index: int, reason: str = "") -> None:
+        if index in self._pending:
+            self._pending.remove(index)
+        self.pictureUnavailable.emit(int(index), str(reason))
+
     def close(self) -> None:
+        self._give_up.stop()
         self.player.close()

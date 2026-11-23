@@ -22,19 +22,41 @@ import threading
 import time
 from pathlib import Path
 
-__all__ = ["run", "pump", "composite", "Report"]
+__all__ = ["run", "pump", "composite", "Report", "PLAYER_THREADS"]
+
+PLAYER_THREADS = ("gazewake-player", "gazewake-convert")                   # the worker thread of the PyAV player and the converter thread of the Qt Multimedia player
 
 
 def pump(app, condition=None, timeout: float = 5.0, step: float = 0.004) -> bool:
-    """Run the event loop until `condition()` is true or the time is up (frames come from a worker thread: never assert right after asking). True when it held."""
-    end = time.perf_counter() + timeout
-    while time.perf_counter() < end:
+    """Run the Qt event loop until `condition()` is true or `timeout` seconds are up (frames come from a worker thread: never assert right after asking). True when it
+    held. The loop is woken by Qt timers; nothing sleeps. With no condition there is nothing to wait for: everything that is queued is delivered (a few trips through
+    the loop: posted events, queued signals, layout requests, zero-length timers) and True is returned at once."""
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    def settle(rounds: int = 4) -> None:
+        for _ in range(rounds):
+            loop = QEventLoop()
+            QTimer.singleShot(0, loop.quit)
+            loop.exec()
         app.processEvents()
-        if condition is not None and condition():
-            return True
-        time.sleep(step)
-    app.processEvents()
-    return bool(condition()) if condition is not None else True
+    if condition is None:
+        settle()
+        return True
+    if condition():
+        return True
+    loop = QEventLoop()
+    poll, limit = QTimer(), QTimer()
+    poll.setInterval(max(1, int(step * 1000)))
+    limit.setSingleShot(True)
+    poll.timeout.connect(lambda: condition() and loop.quit())
+    limit.timeout.connect(loop.quit)
+    poll.start()
+    limit.start(max(1, int(timeout * 1000)))
+    loop.exec()
+    poll.stop()
+    limit.stop()
+    settle(1)
+    return bool(condition())
 
 
 class Report:
@@ -76,8 +98,12 @@ def composite(app, windows, path, desktop: str = "#20252d", margin: int = 24) ->
 
 
 def _independent_frame(rec, index: int):
-    """The pixels of frame `index` by plain sequential decoding from the start of the video (no seeking, no cache): bytes of the RGB picture, rows without padding."""
-    import av
+    """The pixels of frame `index` by plain sequential decoding from the start of the video (no seeking, no cache): bytes of the RGB picture, rows without padding.
+    Needs PyAV (the oracle); returns None when it is not installed."""
+    try:
+        import av
+    except ImportError:
+        return None
     from .player import open_source
     container = av.open(open_source(rec.video))
     try:
@@ -97,13 +123,16 @@ def _independent_frame(rec, index: int):
 
 
 def _image_bytes(img) -> bytes:
+    from PySide6.QtGui import QImage
+    if img.format() != QImage.Format.Format_RGB888:                    # the Qt Multimedia player hands over RGB32 pictures
+        img = img.convertToFormat(QImage.Format.Format_RGB888)
     row = img.width() * 3
     bits = memoryview(img.constBits())
     return b"".join(bits[y * img.bytesPerLine():y * img.bytesPerLine() + row] for y in range(img.height()))
 
 
-def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool = True) -> int:
-    """Run the whole self test. Returns 0 when every check passed."""
+def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool = True, player_kind: str = "auto") -> int:
+    """Run the whole self test with the video player `player_kind` ("auto", "pyav" or "qtmm"). Returns 0 when every check passed."""
     from . import appearance
     if app is None:
         appearance.prepare_offscreen()
@@ -132,7 +161,7 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     rec = data.load(zip_path)
     log(f"recording: {rec.n_frames} frames, {rec.duration_ms / 1000:.1f} s, {rec.width}x{rec.height}, {len(rec.tracks)} tracks, "
         f"{len(rec.fixations.t0_ms)} fixations, {len(rec.saccades.t0_ms)} saccades, {len(rec.blinks.t0_ms)} blinks")
-    win = MainWindow(rec, tm, settings_path=settings_path)
+    win = MainWindow(rec, tm, settings_path=settings_path, player_kind=player_kind)
     win.setAnimated(False)
     win.show()
     ctl: Controller = win.ctl
@@ -176,8 +205,19 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     k = min(rec.n_frames - 1, 60)
     ctl.seek_frame(k)
     pump(app, lambda: ctl.frame_index == k)
-    same = _image_bytes(ctl.current[1]) == _independent_frame(rec, k)
-    rep.check(f"the picture of frame {k} equals an independent sequential decode of that frame", same)
+    kind = getattr(ctl.player, "kind", "other")
+    log(f"   video player: {kind}")
+    oracle = _independent_frame(rec, k)
+    if oracle is None:
+        log("   (PyAV is not installed: the picture is not compared with an independent decode)")
+    else:
+        mine = _image_bytes(ctl.current[1])
+        if kind == "pyav":
+            same, how = mine == oracle, "equals"
+        else:                                                           # Qt converts the colours by its own path: close, not byte for byte
+            diff = sum(abs(a - b) for a, b in zip(mine[::97], oracle[::97])) / max(1, len(mine[::97]))
+            same, how = len(mine) == len(oracle) and diff < 12.0, f"is within {diff:.1f} of 255 (mean) of"
+        rep.check(f"the picture of frame {k} {how} an independent sequential decode of that frame", same)
 
     # ------------------------------------------------------------------------------------------------------------ 2. one decoder, many views
     log("2. two windows on one decoder")
@@ -186,18 +226,19 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     win2 = win.new_video_window()
     pump(app, None, 0.3)
     views = win.video_views()
-    converted0 = ctl.player.core.stats.converted
+    converted0, emitted0 = ctl.player.core.stats.converted, ctl.player.emitted
     t = at(0.5)
     want = rec.frame_index_at(t)
     ctl.seek_time(t)
     pump(app, lambda: all(v.frame_index == want for v in views))
-    converted = ctl.player.core.stats.converted - converted0
+    converted, emitted = ctl.player.core.stats.converted - converted0, ctl.player.emitted - emitted0
     keys = {v.image.cacheKey() for v in views if v.image is not None}
-    workers = [th for th in threading.enumerate() if th.name == "gazewake-player"]
+    workers = [th for th in threading.enumerate() if th.name in PLAYER_THREADS]
     rep.check("the second dock and the second window show the same frame as the first view", all(v.frame_index == want for v in views),
               f"{len(views)} views, frame {want}")
     rep.check("they share one picture object (no second decode or copy)", len(keys) == 1, f"{len(keys)} distinct picture objects")
-    rep.check("one decoder: one worker thread, one RGB conversion for the seek", len(workers) == 1 and converted == 1, f"{len(workers)} threads, {converted} conversions")
+    rep.check("one decoder: one worker thread, one picture handed out for the seek (whatever the number of views)",
+              len(workers) == 1 and emitted == 1 and (converted == 1 or kind != "pyav"), f"{len(workers)} threads, {emitted} pictures, {converted} conversions")
     rep.check("the second window is a separate top-level window", win2.isWindow() and win2.isVisible() and win2.parent() is None)
     rep.check("the second dock is floating (its own top-level window)", d2.isFloating() and d2.isWindow())
     pump(app, None, 0.2)
@@ -390,7 +431,7 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     nums = rep.numbers
     t0 = time.perf_counter()
     tl.v0, tl.v1 = 0.0, rec.duration_ms
-    tl._layer = None
+    tl.invalidate_layer()
     tl.grab()
     nums["timeline_layer_build_ms_full_recording"] = round(tl.last_layer_ms, 2)
     for _ in range(40):
@@ -444,18 +485,24 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     pump(app, None, 0.3)
     ctl.seek_frame(10)
     pump(app, lambda: ctl.frame_index == 10)
+    from PySide6.QtCore import QEventLoop, QTimer
     got: list = []
     ctl.frameShown.connect(lambda i, img, ms: got.append((i, time.perf_counter())))
-    worst_gap = 0.0
-    last = time.perf_counter()
-    ctl.play()
-    stop = time.perf_counter() + 2.5
-    while time.perf_counter() < stop:
-        app.processEvents()
+    gaps = {"worst": 0.0, "last": time.perf_counter()}
+
+    def beat() -> None:                                                # the gap between two ticks of a 4 ms timer: how long the GUI loop was away
         now = time.perf_counter()
-        worst_gap = max(worst_gap, now - last)
-        last = now
-        time.sleep(0.002)
+        gaps["worst"] = max(gaps["worst"], now - gaps["last"])
+        gaps["last"] = now
+    ticker, clock_loop = QTimer(), QEventLoop()
+    ticker.setInterval(4)
+    ticker.timeout.connect(beat)
+    ticker.start()
+    QTimer.singleShot(2500, clock_loop.quit)
+    ctl.play()
+    clock_loop.exec()
+    ticker.stop()
+    worst_gap = gaps["worst"]
     ctl.pause()
     pump(app, lambda: not ctl.playing)
     order_ok = all(b[0] >= a[0] for a, b in zip(got, got[1:]))             # equal: the picture that is sent once more when playing stops
@@ -463,11 +510,12 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     fps = (len(got) - 1) / (span_ms / 1000.0) if span_ms > 0 else 0.0
     nums["playback_2p5s_frames_shown"] = len(got)
     nums["playback_frames_per_second_shown"] = round(fps, 1)
-    nums["playback_pictures_dropped_by_gui_lag"] = ctl.player.dropped
+    dropped = getattr(ctl.player, "dropped", 0)
+    nums["playback_pictures_dropped_by_gui_lag"] = dropped
     nums["playback_longest_gui_loop_gap_ms"] = round(worst_gap * 1000.0, 1)
     nums["playback_timeline_last_repaint_ms"] = round(win.timeline.last_paint_ms, 3)
     rep.check("playing 2.5 s with 4 views open: pictures arrive in order and the GUI loop never stalls over 400 ms", order_ok and worst_gap < 0.4 and len(got) > 20,
-              f"{len(got)} frames, {fps:.1f} per second, longest gap {worst_gap * 1000:.1f} ms, dropped {ctl.player.dropped}")
+              f"{len(got)} frames, {fps:.1f} per second, longest gap {worst_gap * 1000:.1f} ms, dropped {dropped}")
     w4.close()
     d2.setFloating(False)
     d2.hide()
@@ -521,7 +569,7 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     # ------------------------------------------------------------------------------------------------------------ done
     win.close()
     pump(app, None, 0.2)
-    rep.check("closing the window stops the decoder thread", not [th for th in threading.enumerate() if th.name == "gazewake-player"])
+    rep.check("closing the window stops the decoder thread", not [th for th in threading.enumerate() if th.name in PLAYER_THREADS])
     rep.numbers["shots"] = rep.shots
     result = {"zip": str(zip_path).replace("\\", "/"), "checks": rep.checks, "numbers": rep.numbers, "failed": [c["name"] for c in rep.failed]}
     (out / "selftest.json").write_text(json.dumps(result, indent=1), encoding="utf-8")

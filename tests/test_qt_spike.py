@@ -61,6 +61,8 @@ def setUpModule():
         makeclip.make_clip(clip, pts, width=SIZE[0], height=SIZE[1], gop=GOP, b_frames=2, bitrate=2_000_000, noise_rows=40)
         STATE["clip"], STATE["pts"] = clip, pts
         STATE["video"] = synthetic.build_export_zip(root / "video.zip", video_bytes=clip.read_bytes(), frame_times_ms=pts, deflate=False)
+        import qt_long_helpers                                       # a clip like the public Neon samples (no B-frames, closed GOP of 60, 30 fps with 1 ms jitter): see its docstring
+        STATE["neon_like"] = qt_long_helpers.neon_like_export(root / "neon_like.zip", n_frames=N_FRAMES)
 
 
 def tearDownModule():
@@ -341,7 +343,9 @@ class PackageRules(unittest.TestCase):
         self.assertTrue(lines)
         for line in lines:
             self.assertRegex(line, r"^[A-Za-z0-9_.-]+==\d+(\.\d+)+$")
-        self.assertTrue({l.split("==")[0].lower() for l in lines} >= {"pyside6", "av"})
+        names = {l.split("==")[0].lower() for l in lines}                    # changed on purpose (track B): the two parts of PySide6 that are used, not the meta package
+        self.assertTrue(names >= {"pyside6_essentials", "pyside6_addons", "shiboken6", "av"}, names)
+        self.assertNotIn("pyside6", names)
         for path in (ROOT / "gazewake_qt").rglob("*"):
             if path.is_file() and "__pycache__" not in path.parts:
                 self.assertIn(path.suffix, {".py", ".txt"}, path.name)
@@ -715,27 +719,39 @@ class MasterClockPlayback(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_AV, "PyAV (av) is not installed")
 class RealTimePlayback(unittest.TestCase):
-    """The worker thread on the real clock. The checks are about order and the link to the clock, not about milliseconds (the PC may be busy)."""
+    """The worker thread on the real clock. The checks are about order and the link to the clock, not about milliseconds (the PC may be busy). The test waits on
+    events that the callbacks set (with a timeout that only bounds a failure); nothing sleeps."""
 
     def test_pictures_come_in_order_and_stay_close_to_the_clock(self):
+        import threading
         pts = STATE["pts"]
         core = player.PlayerCore(STATE["clip"], pts)
         rows, states = [], []
+        enough, at_forty, paused = threading.Event(), threading.Event(), threading.Event()
 
         def on_frame(frame):
             rows.append((frame.index, core.clock.position_ms(), frame.time_ms, core.playing))
-        thread = player.PlayerThread(core, on_frame, on_state=states.append)
+            if sum(1 for r in rows if r[3]) >= 21:
+                enough.set()
+            if frame.index == 40 and not core.playing:
+                at_forty.set()
+
+        def on_state(playing):
+            states.append(playing)
+            if not playing:
+                paused.set()
+        thread = player.PlayerThread(core, on_frame, on_state=on_state)
         core.set_speed(2.0)
         thread.play()
-        time.sleep(1.0)
+        self.assertTrue(enough.wait(15.0), "21 pictures while playing at double speed")
         thread.pause()
-        time.sleep(0.2)
+        self.assertTrue(paused.wait(15.0))
         thread.seek_to_frame(40)
-        time.sleep(0.2)
+        self.assertTrue(at_forty.wait(15.0))
         thread.close()
         self.assertFalse(thread._thread.is_alive())
         played = [r for r in rows if r[3]]                       # the pictures delivered while playing (not the one a pause or a seek sends)
-        self.assertGreater(len(played), 20, "about 60 pictures are due in a second at double speed")
+        self.assertGreater(len(played), 20, "pictures were due while playing at double speed")
         indexes = [r[0] for r in played]
         self.assertEqual(indexes, sorted(set(indexes)), "increasing, none twice")
         behind = [expected_index(pts, r[1]) - r[0] for r in played]
@@ -748,16 +764,22 @@ class RealTimePlayback(unittest.TestCase):
         got = []
         gate = __import__("threading").Event()
 
+        first, last = __import__("threading").Event(), __import__("threading").Event()
+
         def on_frame(frame):
             got.append(frame.index)
-            gate.wait(2.0)
+            if frame.index == 5:
+                first.set()
+            if frame.index == 60:
+                last.set()
+            gate.wait(10.0)
         thread = player.PlayerThread(core, on_frame)
         thread.seek_to_frame(5)
-        time.sleep(0.2)
+        self.assertTrue(first.wait(15.0))
         for i in (20, 30, 40, 50, 60):                          # queued while the worker is held in the callback
             thread.seek_to_frame(i)
         gate.set()
-        time.sleep(0.3)
+        self.assertTrue(last.wait(15.0))
         thread.close()
         self.assertEqual(got[0], 5)
         self.assertEqual(got[-1], 60)
@@ -765,8 +787,19 @@ class RealTimePlayback(unittest.TestCase):
 
     def test_a_picture_that_cannot_be_found_is_reported_and_the_thread_goes_on(self):
         core = player.PlayerCore(STATE["clip"], STATE["pts"])
+        import threading
         errors, got = [], []
-        thread = player.PlayerThread(core, lambda f: got.append(f.index), on_error=errors.append)
+        error_seen, eight_seen = threading.Event(), threading.Event()
+
+        def on_frame(frame):
+            got.append(frame.index)
+            if frame.index == 8:
+                eight_seen.set()
+
+        def on_error(error):
+            errors.append(error)
+            error_seen.set()
+        thread = player.PlayerThread(core, on_frame, on_error=on_error)
         original = core._decoded
 
         def broken(index):
@@ -775,9 +808,9 @@ class RealTimePlayback(unittest.TestCase):
             return original(index)
         core._decoded = broken
         thread.seek_to_frame(7)
-        time.sleep(0.2)
+        self.assertTrue(error_seen.wait(15.0))
         thread.seek_to_frame(8)
-        time.sleep(0.2)
+        self.assertTrue(eight_seen.wait(15.0))
         thread.close()
         self.assertEqual([str(e) for e in errors], ["Picture 7 could not be found."])
         self.assertEqual(got, [8])
@@ -803,12 +836,8 @@ class QtWrapper(unittest.TestCase):
         self.qp.finished.connect(lambda: self.ends.append(True))
 
     def wait(self, condition, seconds=5.0):
-        end = time.perf_counter() + seconds
-        while not condition() and time.perf_counter() < end:
-            self.app.processEvents()
-            time.sleep(0.002)
-        self.app.processEvents()
-        return condition()
+        from qt_long_helpers import wait_until
+        return wait_until(self.app, condition, seconds)
 
     @staticmethod
     def image_digest(img):
@@ -850,10 +879,14 @@ class QtWrapper(unittest.TestCase):
         self.qp.pause()
         self.assertTrue(self.wait(lambda: self.states[-1:] == [False]))
         self.assertEqual(self.states, [True, False])
+        before = len(self.got)
+        self.qp.refresh()                                                      # a fence: the worker answers commands in order, so what was still on its way came first
+        self.assertTrue(self.wait(lambda: len(self.got) > before))
         shown = self.got[-1][0]
-        time.sleep(0.15)
-        self.app.processEvents()
-        self.assertEqual(self.got[-1][0], shown, "nothing arrives after the pause")
+        before = len(self.got)
+        self.qp.refresh()
+        self.assertTrue(self.wait(lambda: len(self.got) > before))
+        self.assertEqual(self.got[-1][0], shown, "nothing but the fence's own picture arrives after the pause")
         played = [g[0] for g in self.got[before:]]
         self.assertEqual(played, sorted(played))
         for index, img, ms in self.got[before:]:
@@ -1104,9 +1137,11 @@ class TimelineNumbers(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ PyAV and PySide6 needed: the window
-@unittest.skipUnless(HAVE_AV and HAVE_QT, "PyAV (av) and PySide6 are needed")
-class QtWindow(unittest.TestCase):
-    """The main window with a made-up recording: docks, views on one decoder, theme, keys, timeline."""
+class QtWindowTests:
+    """The main window with a made-up recording: docks, views on one decoder, theme, keys, timeline. A mixin: it runs once for each video player (the classes
+    QtWindowPyAV and QtWindowQtMM below), so that the window is shown to work with either; what only one player has is tested only for it."""
+    KIND = "pyav"                                                        # the player the window is made with (player_factory)
+    EXPORT = "video"                                                     # which made-up export of STATE it opens
 
     @classmethod
     def setUpClass(cls):
@@ -1114,9 +1149,10 @@ class QtWindow(unittest.TestCase):
         from gazewake_qt.window import MainWindow
         cls.app = qt_app()
         cls.tm = appearance.ThemeManager(cls.app, "light")
-        cls.rec = data.load(STATE["video"]["path"])
-        cls.settings = Path(STATE["tmp"].name) / "window-settings.ini"
-        cls.win = MainWindow(cls.rec, cls.tm, settings_path=cls.settings)
+        cls.rec = data.load(STATE[cls.EXPORT]["path"])
+        cls.settings = Path(STATE["tmp"].name) / f"window-settings-{cls.KIND}.ini"
+        cls.win = MainWindow(cls.rec, cls.tm, settings_path=cls.settings, player_kind=cls.KIND)
+        assert cls.win.ctl.player.kind == cls.KIND
         cls.win.setAnimated(False)
         cls.win.show()
         cls.pump(lambda: cls.win.ctl.current is not None)
@@ -1137,6 +1173,7 @@ class QtWindow(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         self.tm.set_choice("light")
         self.win.reset_layout()
+        self.pump(None)                                                          # the layout and the sizes of the panels are settled before a test looks at them
         self.win.docks["video2"].hide()
         for w in list(self.win.extra_windows):
             w.close()
@@ -1152,6 +1189,18 @@ class QtWindow(unittest.TestCase):
         rec = self.rec
         k = max(1, min(rec.n_frames - 2, int(frac * rec.n_frames)))
         return float(rec.frame_ms[k]) + 0.4 * float(rec.frame_ms[k + 1] - rec.frame_ms[k])
+
+    def fence(self):
+        """Wait until everything the player had on its way has arrived: it answers its commands in order, so a picture asked for now comes after all earlier ones
+        (for a player that says `settled`, until it is idle)."""
+        player = self.ctl.player
+        if hasattr(player, "isSettled"):
+            self.assertTrue(self.pump(lambda: player.isSettled))
+            return
+        seen = []
+        player.frameReady.connect(lambda i, img, t: seen.append(i))
+        player.refresh()
+        self.assertTrue(self.pump(lambda: bool(seen)))
 
     def test_the_panels_exist_from_the_start_and_the_default_arrangement(self):
         D = self.win.docks
@@ -1184,14 +1233,17 @@ class QtWindow(unittest.TestCase):
         self.pump(None, 0.2)
         views = self.win.video_views()
         self.assertEqual(len(views), 3)
-        before = self.ctl.player.core.stats.converted
+        self.fence()                                                             # nothing from the setUp is still on its way: the counts below are this seek's
+        before, emitted = self.ctl.player.core.stats.converted, self.ctl.player.emitted
         t = self.at(0.6)
         want = self.rec.frame_index_at(t)
         self.ctl.seek_time(t)
         self.assertTrue(self.pump(lambda: all(v.frame_index == want for v in views)))
-        self.assertEqual(self.ctl.player.core.stats.converted - before, 1, "one conversion, however many views")
+        self.assertEqual(self.ctl.player.emitted - emitted, 1, "one picture is handed out, however many views")
+        if self.KIND == "pyav":
+            self.assertEqual(self.ctl.player.core.stats.converted - before, 1, "one conversion, however many views")
         self.assertEqual(len({v.image.cacheKey() for v in views}), 1, "the same picture object")
-        self.assertEqual(len([th for th in threading.enumerate() if th.name == "gazewake-player"]), 1)
+        self.assertEqual(len([th for th in threading.enumerate() if th.name in selftest.PLAYER_THREADS]), 1)
         self.assertTrue(w2.isWindow() and w2.parent() is None and d2.isFloating() and d2.isWindow())
         late = self.win.new_video_window()                                       # a view that joins late shows the picture on screen at once
         self.assertEqual(late.view.frame_index, want)
@@ -1324,9 +1376,9 @@ class QtWindow(unittest.TestCase):
         self.assertTrue(self.pump(lambda: ctl.playing))
         QTest.keyClick(win, Qt.Key.Key_Space)
         self.assertTrue(self.pump(lambda: not ctl.playing))
-        self.pump(None, 0.2)
+        self.fence()
         at = ctl.frame_index
-        self.pump(None, 0.2)
+        self.fence()
         self.assertEqual(ctl.frame_index, at, "nothing arrives after the pause")
         w2 = win.new_video_window()
         self.pump(None, 0.2)
@@ -1574,32 +1626,395 @@ class QtWindow(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_AV and HAVE_QT, "PyAV (av) and PySide6 are needed")
+class QtWindowPyAV(QtWindowTests, unittest.TestCase):
+    """The window on the PyAV player, with the made-up clip that is hard on a decoder (B-frames, a varying frame rate)."""
+    KIND, EXPORT = "pyav", "video"
+
+
+def _qtmm_missing():
+    if not (HAVE_AV and HAVE_QT):
+        return "PyAV (the clip maker) and PySide6 are needed"
+    from gazewake_qt import player_factory
+    return player_factory.available_kinds()["qtmm"] or ""
+
+
+@unittest.skipIf(_qtmm_missing(), _qtmm_missing() or "the Qt Multimedia player can be made")
+class QtWindowQtMM(QtWindowTests, unittest.TestCase):
+    """The window on the Qt Multimedia player, with a clip like the public Neon samples (no B-frames, a closed GOP, 30 fps with 1 ms jitter): the typical case. The known
+    failures of that player (gazewake_qt/README.txt) concern hard clips and large pictures, which a window test does not use."""
+    KIND, EXPORT = "qtmm", "neon_like"
+
+
+# ------------------------------------------------------------------------------------------------------------------------------ the small defects (track B3)
+@unittest.skipUnless(HAVE_QT, "PySide6 is needed")
+class SmallDefects(unittest.TestCase):
+    """Each defect was written down as a failing test first (see the commit message): a second video dock that is not saved, a window that comes back at another
+    place and size, a late picture that pulls the playhead back, overlay colours that are not the theme's, 'follow the system' that stays dark, tests that sleep.
+    They use a scripted player double (tests/qt_long_helpers.py), so they need no video and no PyAV."""
+
+    @classmethod
+    def setUpClass(cls):
+        from gazewake_qt import appearance
+        cls.app = qt_app()
+        cls.tm = appearance.ThemeManager(cls.app, "light")
+        cls.rec = data.load(STATE["plain"]["path"])
+        cls.windows = []
+
+    @classmethod
+    def tearDownClass(cls):
+        for w in cls.windows:
+            w.close()
+        cls.app.setStyleSheet("")
+        theme.set_current(theme.LIGHT)
+
+    def drain(self):
+        from qt_long_helpers import drain
+        drain(self.app)
+
+    def controller(self, auto=False):
+        from qt_long_helpers import FakePlayer
+        from gazewake_qt.controller import Controller
+        return Controller(self.rec, player=FakePlayer(self.rec.frame_ms, auto=auto))
+
+    def window(self, ini, tm=None):
+        from gazewake_qt.window import MainWindow
+        win = MainWindow(self.rec, tm or self.tm, settings_path=Path(STATE["tmp"].name) / ini, controller=self.controller(auto=True))
+        win.setAnimated(False)
+        self.windows.append(win)
+        return win
+
+    # ---- (1) the second video dock
+    def test_the_second_video_dock_is_saved_and_comes_back_where_it_was(self):
+        win = self.window("second-dock.ini")
+        win.show()
+        self.drain()
+        d2 = win.show_second_video_dock()
+        d2.resize(500, 380)
+        d2.move(120, 140)
+        self.drain()
+        want = d2.geometry()
+        self.assertTrue(d2.isFloating() and d2.isVisible())
+        win.save_layout()
+        win.close()
+        again = self.window("second-dock.ini")                       # a new window and a new settings object: nothing is shared with the first
+        again.show()
+        self.drain()
+        self.assertFalse(again.docks["video2"].isVisible(), "a fresh window starts without it")
+        self.assertTrue(again.restore_layout())
+        self.drain()
+        d = again.docks["video2"]
+        self.assertTrue(d.isFloating() and d.isVisible(), "the second video dock is floating and shown again")
+        self.assertEqual((d.width(), d.height()), (want.width(), want.height()))
+        self.assertEqual((d.x(), d.y()), (want.x(), want.y()))
+        self.assertIn(d.toggleViewAction(), again.menu_view.actions(), "the View menu can show and hide it like the other panels")
+
+    def test_a_hidden_second_video_dock_stays_hidden_after_a_restore(self):
+        win = self.window("second-hidden.ini")
+        win.show()
+        self.drain()
+        win.save_layout()
+        again = self.window("second-hidden.ini")
+        again.show()
+        self.assertTrue(again.restore_layout())
+        self.drain()
+        self.assertFalse(again.docks["video2"].isVisible())
+        self.assertEqual(again.layout_snapshot()["video2"]["floating"], False)
+
+    # ---- (2) the window's own place and size
+    def test_the_window_comes_back_at_its_place_and_size_also_when_the_first_show_is_still_ahead(self):
+        win = self.window("geometry.ini")
+        win.resize(701, 477)                                            # inside the 800 x 600 screen of the headless platform: a restore keeps a window on the screen
+        win.move(41, 57)
+        win.show()
+        self.drain()
+        saved = (win.x(), win.y(), win.width(), win.height())
+        side = win.docks["signals"].width()
+        win.save_layout()
+        win.close()
+        again = self.window("geometry.ini")
+        again.show()
+        self.assertTrue(again.restore_layout())                         # right after show(): the default sizes that show() schedules must not undo it
+        self.drain()
+        self.assertEqual((again.x(), again.y(), again.width(), again.height()), saved)
+        self.assertAlmostEqual(again.docks["signals"].width(), side, delta=2, msg="the panels keep the sizes of the saved layout")
+
+    def test_the_window_geometry_is_saved_when_the_window_closes(self):
+        win = self.window("geometry-close.ini")
+        win.resize(601, 403)
+        win.move(33, 44)
+        win.show()
+        self.drain()
+        saved = (win.x(), win.y(), win.width(), win.height())
+        win.close()                                                    # no "Save layout": the place of the window is remembered by itself
+        again = self.window("geometry-close.ini")
+        self.assertTrue(again.restore_window())
+        again.show()
+        self.drain()
+        self.assertEqual((again.x(), again.y(), again.width(), again.height()), saved)
+        none = self.window("geometry-none.ini")
+        self.assertFalse(none.restore_window(), "nothing saved: nothing restored, and no error")
+
+    def test_the_default_size_is_cut_to_the_usable_area_of_a_small_screen(self):
+        win = self.window("small-screen.ini")
+        area = win.screen().availableGeometry()
+        win.resize(area.width() + 600, area.height() + 400)                # bigger than the screen, like the default 1480 x 940 on a laptop at 150 % scaling
+        self.assertTrue(win.fit_to_screen())
+        self.assertLessEqual(win.width(), area.width())
+        self.assertLessEqual(win.height(), area.height())
+        self.assertGreater(win.width(), area.width() // 2)
+        self.assertFalse(win.fit_to_screen(), "a window that fits is left alone")
+
+    def test_a_maximised_window_comes_back_maximised(self):
+        from PySide6.QtCore import Qt
+        win = self.window("maximised.ini")
+        win.showMaximized()
+        self.drain()
+        if not win.isMaximized():
+            self.skipTest("this platform does not maximise a window (the real desktop is checked by hand)")
+        win.close()
+        again = self.window("maximised.ini")
+        self.assertTrue(again.restore_window())
+        again.show()
+        self.drain()
+        self.assertTrue(bool(again.windowState() & Qt.WindowState.WindowMaximized))
+
+    # ---- (3) a picture that was asked for before a seek
+    def test_a_late_picture_never_pulls_the_playhead_back_after_a_seek_during_play(self):
+        for target in (10, 200):                                       # a seek back and a seek forward
+            ctl = self.controller()
+            fake = ctl.player
+            shown, positions = [], []
+            ctl.frameShown.connect(lambda i, img, ms: shown.append(i))
+            ctl.positionChanged.connect(lambda ms, i: positions.append(i))
+            ctl.seek_frame(50)
+            fake.deliver(50)
+            ctl.play()
+            fake.deliver(51)
+            fake.deliver(52)
+            self.assertEqual(ctl.target_index, 52)
+            del shown[:], positions[:]
+            ctl.seek_frame(target)                                     # pictures 53 and 54 were asked for before the seek and are still on their way
+            fake.deliver(53)
+            fake.deliver(54)
+            self.assertEqual(ctl.target_index, target, f"seek to {target}: the playhead stays where the person put it")
+            self.assertEqual(ctl.playhead_ms, ctl.frame_time(target))
+            self.assertEqual(positions, [target], "no position other than the seek's was announced")
+            self.assertNotIn(53, shown, "a picture from before the seek is not shown after it")
+            fake.deliver(target)
+            fake.deliver(target + 1)
+            self.assertEqual(shown, [target, target + 1])
+            self.assertEqual(ctl.target_index, target + 1, "after the answer to the seek the playhead follows the pictures again")
+            ctl.close()
+
+    def test_two_seeks_during_play_answer_in_order_and_the_playhead_stays_on_the_last(self):
+        ctl = self.controller()
+        fake = ctl.player
+        shown = []
+        ctl.frameShown.connect(lambda i, img, ms: shown.append(i))
+        ctl.seek_frame(20)
+        fake.deliver(20)
+        ctl.play()
+        fake.deliver(21)
+        ctl.seek_frame(100)
+        ctl.seek_frame(150)
+        fake.deliver(22)                                               # stale
+        fake.deliver(100)                                              # the answer to the first seek: shown (live scrubbing), the playhead is already on 150
+        self.assertEqual(ctl.target_index, 150)
+        fake.deliver(150)
+        fake.deliver(151)
+        self.assertEqual(shown, [20, 21, 100, 150, 151])
+        self.assertEqual(ctl.target_index, 151)
+        ctl.close()
+
+    def test_an_error_gives_the_pictures_back_their_say(self):
+        ctl = self.controller()
+        fake = ctl.player
+        ctl.seek_frame(20)
+        fake.deliver(20)
+        ctl.play()
+        ctl.seek_frame(90)
+        fake.errorOccurred.emit("Picture 90 could not be found.")      # the answer will never come
+        fake.deliver(21)
+        self.assertEqual(ctl.target_index, 21, "pictures count again after an error")
+        ctl.close()
+
+    def test_a_paused_player_shows_every_picture_it_delivers(self):
+        ctl = self.controller()
+        fake = ctl.player
+        shown = []
+        ctl.frameShown.connect(lambda i, img, ms: shown.append(i))
+        ctl.seek_frame(30)
+        ctl.seek_frame(60)
+        fake.deliver(30)
+        fake.deliver(60)
+        self.assertEqual(shown, [30, 60])
+        ctl.close()
+
+    def test_a_player_that_warns_or_cannot_show_a_picture_is_heard_by_the_window(self):
+        """The Qt Multimedia player has a `warning` signal and an `unavailable` signal (index) that the PyAV player does not have: the window listens when they are there."""
+        from PySide6.QtCore import Signal
+        from qt_long_helpers import FakePlayer
+        from gazewake_qt.controller import Controller
+        from gazewake_qt.window import MainWindow
+
+        class Voice(FakePlayer):
+            warning = Signal(str)
+            unavailable = Signal(int)
+
+            @property
+            def warnings(self):
+                return ["This video has B-frames."]
+        ctl = Controller(self.rec, player=Voice(self.rec.frame_ms, auto=True))
+        win = MainWindow(self.rec, self.tm, controller=ctl)
+        self.windows.append(win)
+        win.show()
+        self.drain()
+        self.assertEqual(ctl.warnings, ["This video has B-frames."], "what the player already knew when the controller was made")
+        self.assertIn("B-frames", win.statusBar().currentMessage())
+        ctl.player.warning.emit("The colours of this video may be off.")
+        ctl.player.warning.emit("The colours of this video may be off.")
+        self.assertEqual(ctl.warnings, ["This video has B-frames.", "The colours of this video may be off."], "each sentence once")
+        self.assertIn("colours", win.statusBar().currentMessage())
+        ctl.seek_frame(12)
+        before = win.video_view.grab().toImage()
+        ctl.player.unavailable.emit(40)
+        self.drain()
+        self.assertEqual(win.video_view.unavailable[0], 40)
+        self.assertIn("40", win.statusBar().currentMessage())
+        self.assertNotEqual(win.video_view.grab().toImage(), before, "the view says that the picture cannot be shown")
+        ctl.seek_frame(13)
+        self.assertIsNone(win.video_view.unavailable, "the next picture takes the message away")
+
+    # ---- (4) the overlay colours
+    def test_the_video_overlay_colours_are_theme_tokens_and_readable_in_both_themes(self):
+        ratio = theme.contrast_ratio
+        for t in (theme.LIGHT, theme.DARK):
+            for name in ("video_ring", "video_ring_core", "video_trail", "video_text", "video_text_bg", "video_halo"):
+                self.assertRegex(getattr(t, name), r"^#[0-9a-f]{6}$", f"{t.name}.{name}")
+            for under in ("#000000", "#ffffff", t.video_bg):            # the picture may be black, white or empty
+                box = theme.mix(under, t.video_text_bg, theme.VIDEO_TEXT_BG_ALPHA)
+                self.assertGreaterEqual(ratio(t.video_text, box), 4.5, f"{t.name}: readout text on its box over {under}")
+                halo = theme.mix(under, t.video_halo, theme.VIDEO_HALO_ALPHA)
+                self.assertGreaterEqual(ratio(t.video_ring, halo), 3.0, f"{t.name}: gaze ring on its halo over {under}")
+                self.assertGreaterEqual(ratio(t.video_ring_core, halo), 3.0, f"{t.name}: gaze centre on its halo over {under}")
+            self.assertGreaterEqual(ratio(t.video_trail, t.video_bg), 4.5, f"{t.name}: trail on the empty video well")
+            self.assertGreaterEqual(ratio(t.video_ring, t.video_bg), 3.0, t.name)
+
+    def test_the_video_view_draws_no_colour_of_its_own(self):
+        import re
+        text = (ROOT / "gazewake_qt" / "video_view.py").read_text(encoding="utf-8")
+        code = "\n".join(line.split("#", 1)[0] if "#" in line and not re.search(r"[\"']#", line) else line for line in text.splitlines())
+        self.assertEqual(re.findall(r"[\"']#[0-9a-fA-F]{3,8}[\"']", code), [], "a hex colour in video_view.py")
+        self.assertEqual(re.findall(r"QColor\(\s*\d", code), [], "a QColor made from numbers in video_view.py")
+
+    def test_the_overlay_follows_the_theme_when_it_changes(self):
+        from PySide6.QtGui import QColor
+        from gazewake_qt.video_view import VideoView
+        ctl = self.controller(auto=True)
+        view = VideoView(ctl, self.tm, title="")
+        ctl.seek_frame(5)
+        self.assertEqual(view.overlay_colours()["text"], QColor(theme.current().video_text).name())
+        self.tm.set_choice("dark")
+        self.assertEqual(view.overlay_colours()["ring"], QColor(theme.DARK.video_ring).name())
+        self.tm.set_choice("light")
+        self.assertEqual(view.overlay_colours()["ring"], QColor(theme.LIGHT.video_ring).name())
+        ctl.close()
+
+    # ---- (5) "follow the system"
+    def test_follow_the_system_leaves_a_fixed_theme_and_follows_the_system_again(self):
+        """Qt reports an override that the program set itself (`setColorScheme`) back from `colorScheme()` as if the system had said it, as the Windows platform does:
+        a double that has this rule shows the bug that 'Dark, then Follow the system' stayed dark."""
+        from PySide6.QtCore import QObject, Qt, Signal
+        from gazewake_qt import appearance
+
+        class Hints(QObject):
+            colorSchemeChanged = Signal(Qt.ColorScheme)
+
+            def __init__(self):
+                super().__init__()
+                self.os, self.override = Qt.ColorScheme.Light, Qt.ColorScheme.Unknown
+
+            def colorScheme(self):
+                return self.override if self.override != Qt.ColorScheme.Unknown else self.os
+
+            def setColorScheme(self, scheme):
+                before = self.colorScheme()
+                self.override = scheme
+                if self.colorScheme() != before:
+                    self.colorSchemeChanged.emit(self.colorScheme())
+
+            def operating_system_says(self, scheme):                   # the person changes the setting of the operating system
+                before = self.colorScheme()
+                self.os = scheme
+                if self.colorScheme() != before:
+                    self.colorSchemeChanged.emit(self.colorScheme())
+
+        hints = Hints()
+        self.app.styleHints = lambda: hints                            # the program asks its application for the hints: this one answers
+        self.addCleanup(lambda: self.app.__dict__.pop("styleHints", None))
+        tm = appearance.ThemeManager(self.app, "system")
+        self.assertEqual(tm.name, "light")
+        tm.set_choice("dark")
+        self.assertEqual(tm.name, "dark")
+        tm.set_choice("system")
+        self.assertEqual(tm.name, "light", "the system is light: 'Follow the system' must show light after 'Dark'")
+        hints.operating_system_says(Qt.ColorScheme.Dark)                # the system turns dark while the program runs
+        self.assertEqual(tm.name, "dark")
+        hints.operating_system_says(Qt.ColorScheme.Light)
+        self.assertEqual(tm.name, "light")
+        tm.set_choice("light")
+        hints.operating_system_says(Qt.ColorScheme.Dark)
+        self.assertEqual(tm.name, "light", "a fixed choice is not moved by the system")
+        tm.set_choice("system")
+        self.assertEqual(tm.name, "dark", "and 'Follow the system' takes what the system says now")
+
+    # ---- (6) no test sleeps
+    def test_our_own_test_files_and_the_self_test_do_not_sleep(self):
+        offenders = []
+        for path in (ROOT / "tests" / "test_qt_spike.py", ROOT / "tests" / "test_qt_long.py", ROOT / "tests" / "qt_long_helpers.py", ROOT / "gazewake_qt" / "selftest.py"):
+            if not path.exists():
+                continue
+            for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "sleep":
+                    offenders.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(offenders, [])
+
+
+@unittest.skipUnless(HAVE_AV and HAVE_QT, "PyAV (av) and PySide6 are needed")
 class SelfTestRun(unittest.TestCase):
     """`python -m gazewake_qt --selftest` end to end (on the made-up clip of this test run)."""
 
-    def test_the_selftest_passes_writes_its_report_and_screenshots_and_leaves_no_thread(self):
+    def run_selftest(self, kind, export):
         import json
         import threading
         app = qt_app()
         try:
             with tempfile.TemporaryDirectory(prefix="gw_qt_selftest_") as out:
                 lines = []
-                code = selftest.run(STATE["video"]["path"], out, log=lines.append, app=app)
+                code = selftest.run(STATE[export]["path"], out, log=lines.append, app=app, player_kind=kind)
                 report = json.loads((Path(out) / "selftest.json").read_text(encoding="utf-8"))
                 shots = sorted(p.name for p in (Path(out) / "shots").glob("*.png"))
                 self.assertEqual(code, 0, "\n".join(lines))
                 self.assertEqual(report["failed"], [])
                 self.assertGreaterEqual(len(report["checks"]), 30)
+                self.assertIn(f"video player: {kind}", "\n".join(lines))
                 for name in ("01_light_default.png", "02_dark_default.png", "03_light_video_floating.png", "04_dark_tabbed.png", "05_light_two_windows.png"):
                     self.assertIn(name, shots)
                     self.assertGreater((Path(out) / "shots" / name).stat().st_size, 5000)
                 self.assertIn("draw_track_ms_full_30min", report["numbers"])
-            self.assertEqual([t for t in threading.enumerate() if t.name == "gazewake-player"], [])
+            self.assertEqual([t for t in threading.enumerate() if t.name in selftest.PLAYER_THREADS], [])
         finally:
             app.setStyleSheet("")
             theme.set_current(theme.LIGHT)
 
-    def test_the_command_line_needs_a_zip_and_reports_a_bad_file_in_plain_words(self):
+    def test_the_selftest_passes_writes_its_report_and_screenshots_and_leaves_no_thread(self):
+        self.run_selftest("pyav", "video")
+
+    @unittest.skipIf(_qtmm_missing(), _qtmm_missing() or "the Qt Multimedia player can be made")
+    def test_the_selftest_passes_with_the_qt_multimedia_player_too(self):
+        self.run_selftest("qtmm", "neon_like")
+
+    def test_the_self_test_needs_a_zip_and_a_bad_file_is_reported_in_plain_words(self):
         from gazewake_qt import __main__ as cli
         bad = Path(STATE["tmp"].name) / "not-a-recording.zip"
         bad.write_bytes(b"this is not a zip file")
@@ -1607,7 +2022,7 @@ class SelfTestRun(unittest.TestCase):
             self.assertEqual(cli.main(["--zip", str(bad), "--selftest", "--out-dir", str(Path(STATE["tmp"].name) / "never")]), 2)
             self.assertIn("cannot be used", err.getvalue())
             with self.assertRaises(SystemExit):
-                cli.main([])
+                cli.main(["--selftest"])                                  # the headless test has nobody to ask: it needs --zip (without --selftest a file dialog asks)
         self.assertFalse((Path(STATE["tmp"].name) / "never").exists(), "a bad file stops before anything is written")
 
 

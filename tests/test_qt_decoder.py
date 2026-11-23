@@ -13,8 +13,11 @@ Which tests run depends on what is installed, so the normal standard-library sui
 No test sleeps or checks a wall-clock threshold: they wait on signals and conditions with a timeout that only bounds a failure (8 to 12 seconds on the new tests,
 so that a broken player fails within seconds). Qt chooses hardware or software decoding once per process: what depends on it runs in a child process
 (DecodingPolicy, AccuracyGate, PublicSampleGate; the gate is gazewake_qt/qt_bench.py, quick mode).
-The classes FailuresOfTheIndependentCheck and WarningsAndUnavailablePictures hold the tests of the failures that the independent check of the previous round found;
+The classes FailuresOfTheIndependentCheck and WarningsAndUnavailablePictures hold the tests of the failures that the independent check of the previous round found
+(the first one injects a late pause of Qt: `laggy_qt` says what it models, and it is deterministic, alone as well as in the whole file);
 GateChecksCanFail holds the mutation proofs of the content check.
+OpenGopClip checks that the recipe `open_gop_like` of gazewake_qt/qt_clips.py really writes an open GOP; DecodingPolicy runs that clip, an H.265 clip (recipe
+`hevc_like`, skipped when this PyAV has no libx265) and clips with patched indexes through the player, each in a child process.
 Run (default Python, everything skips):   python -I -B -X utf8 tests/test_qt_decoder.py
 Run (the virtual environment of the spike):   <venv>/Scripts/python.exe -I -B -X utf8 tests/test_qt_decoder.py
 """
@@ -111,6 +114,17 @@ def problems(clip, frames, wanted: int) -> list[str]:
     if abs(time_ms - clip.table[wanted]) > 1e-9:
         found.append("the time is not the frame table's")
     return found
+
+
+def never_drop_pictures(case):
+    """For tests that are about the ORDER of the first pictures after playing starts. By design the player drops a picture while playing when more than MAX_IN_FLIGHT
+    are waiting for the GUI thread (counted in `stats.dropped`), which on a busy PC removes a label from the middle of a run ([31, 32, 33, 36] for [31, 32, 33, 34]:
+    seen twice in 64 runs of the class or the file while another job shared the PC). Dropping is switched off for such a test, so that a gap in the labels can only come from a fault; the
+    assertions on the labels stay as strict as they were."""
+    from gazewake_qt import qt_player
+    patch = mock.patch.object(qt_player, "MAX_IN_FLIGHT", 10 ** 6)
+    patch.start()
+    case.addCleanup(patch.stop)
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 with QtMultimedia is not installed")
@@ -628,6 +642,7 @@ class ScrubbingAndTheEnd(unittest.TestCase):
 
     def test_a_looping_player_that_stands_on_the_last_picture_plays_on_from_the_start(self):
         """Playing on passes over pictures that were shown before; after the wrap of a loop the numbers are LOWER than the shown one and must be shown."""
+        never_drop_pictures(self)
         clip = clip_of("t_cfr")
         d = self.driver("t_cfr", loop=True)
         d.run(d.pl.seekToFrame, clip.n - 1)
@@ -1013,14 +1028,40 @@ class FailuresOfTheIndependentCheck(unittest.TestCase):
 
     def laggy_qt(self, late: int = 3):
         """Qt that pauses `late` pictures late at the end of every run forward (measured at 1600 x 1200: Qt delivers several more pictures before the pause takes
-        effect): deterministic, so the test does not depend on the speed of the PC."""
+        effect): deterministic, so the test does not depend on the speed of the PC. Two things are modelled, both of what Qt really does:
+        1. The pictures that Qt delivers while the pause is late are on their way to the player (the converter is slower than the decoder at 16x): they are held back
+           and reach the player together when the pause takes effect, so the player cannot see where Qt stopped before it has stopped, and it is not told that it is
+           idle (`settled`) before the pause has taken effect. (The old player looked at Qt's place as soon as the run forward's own picture was back, found it
+           there, and played on: with only the dropping below it passed this test in 10 of 10 runs. With the holding it sees Qt's place after the overshoot and
+           seeks again and again.) This is also what removed the race of the first version of this test, in which `settled` came before the late pictures and the
+           late pause then fired after the player's `play()`: it failed on the fixed player in 9 of 10 runs when it ran alone, and passed in a full-file run.
+        2. A pause that Qt had already queued when the player moved on is dropped by Qt when a NEWER command arrives (play, seek, run forward): Qt never pauses after
+           the player's newer command. Here that is: a late pause that has not taken effect yet is cancelled (and the held pictures go on their way) as soon as the
+           player issues one of those commands. In this test no late pause is ever pending at such a moment because of 1 (measured: `_test_dropped` is 0 in 12 of 12 runs,
+           and the fixed player passes 20 of 20 runs in each decoding mode with the dropping removed): it is kept because it is what Qt does, so that the model stays
+           right for a test that issues a command while a pause is pending.
+        `player._test_fired` counts the late pauses that took effect, `player._test_dropped` those that a newer command cancelled."""
         from gazewake_qt import qt_player
-        original_frame = qt_player.QtMultimediaPlayer._on_video_frame
+        player_class = qt_player.QtMultimediaPlayer
+        original_frame = player_class._on_video_frame
+        original_enqueue = player_class._enqueue
+
+        def release(player):
+            held, player._test_held = getattr(player, "_test_held", []), []
+            for job in held:
+                player._jobs.put(job)
 
         def end_nudge(player):
             player._op = None
             player._watchdog.stop()
             player._test_late = late
+
+        def enqueue(player, job):
+            if getattr(player, "_test_late", 0):                      # Qt's pause has not taken effect: this picture is on its way, the player counts it
+                player._jobs_pending += 1
+                player._test_held = getattr(player, "_test_held", []) + [job]
+            else:
+                original_enqueue(player, job)
 
         def frame(player, f):
             original_frame(player, f)
@@ -1030,12 +1071,28 @@ class FailuresOfTheIndependentCheck(unittest.TestCase):
                 if left == 1:
                     player._mp.pause()
                     player._mp.setPlaybackRate(player._speed)
-        for patch in (mock.patch.object(qt_player.QtMultimediaPlayer, "_end_nudge", end_nudge), mock.patch.object(qt_player.QtMultimediaPlayer, "_on_video_frame", frame)):
+                    player._test_fired = getattr(player, "_test_fired", 0) + 1
+                    release(player)
+
+        def drops_the_late_pause(original):
+            def newer_command(player, *args, **kwargs):
+                if getattr(player, "_test_late", 0):
+                    player._test_late = 0
+                    player._test_dropped = getattr(player, "_test_dropped", 0) + 1
+                    release(player)
+                return original(player, *args, **kwargs)
+            return newer_command
+        patches = [mock.patch.object(player_class, "_end_nudge", end_nudge), mock.patch.object(player_class, "_enqueue", enqueue),
+                   mock.patch.object(player_class, "_on_video_frame", frame)]
+        for name in ("_begin_steady", "_start_seek", "_start_nudge"):                                    # the three ways the player commands Qt to play or to move
+            patches.append(mock.patch.object(player_class, name, drops_the_late_pause(getattr(player_class, name))))
+        for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
 
     # ---- 1
     def test_playing_on_when_qt_is_ahead_of_the_shown_picture_starts_at_once_and_does_not_seek_again_and_again(self):
+        never_drop_pictures(self)
         clip = clip_of("t_cfr")
         self.laggy_qt()
         d = self.driver(clip)
@@ -1043,6 +1100,7 @@ class FailuresOfTheIndependentCheck(unittest.TestCase):
         frames, _ms, settled = d.run(d.pl.step, -1)
         self.assertEqual([f[0] for f in frames], [39])
         self.assertGreater(d.pl.cursor, 39, "the test needs Qt to be ahead of the picture that is shown")
+        self.assertGreaterEqual(getattr(d.pl, "_test_fired", 0), 1, "the injected late pause did not take effect")
         d.pl.cache.clear()
         d.frames.clear()
         seeks0 = d.pl.stats.seeks
@@ -1051,11 +1109,37 @@ class FailuresOfTheIndependentCheck(unittest.TestCase):
         d.pl.pause()
         self.assertTrue(started, f"playing did not start within 8 s ({d.pl.stats.seeks - seeks0} seeks, errors {d.errors[-2:]})")
         self.assertEqual([f[0] for f in d.frames[:4]], [40, 41, 42, 43], "playing goes on with the picture after the shown one")
-        self.assertLessEqual(d.pl.stats.seeks - seeks0, 4, "starting to play may cost a few seeks, not a loop of them")
+        self.assertLessEqual(d.pl.stats.seeks - seeks0, 2, "starting to play costs one seek here (a loop of them or the cap of 4 means the positioning window was lost)")
+        self.assertEqual(d.pl.stats.position_failed, 0, "playing on was positioned exactly, not given up")
         self.assertEqual([problems(clip, [f], f[0]) for f in d.frames[:4]], [[]] * 4)
+
+    def test_a_run_forward_for_a_request_is_told_to_stop_exactly_at_the_picture_that_was_asked_for(self):
+        """The picture at which the player tells Qt to stop a run forward for a request is the wanted picture itself. A run forward that goes one picture too far
+        (the player's `_target` for a request could say so) still shows the right picture, so no picture check sees it, and the tests that happen to feel it (a
+        picture that Qt does not deliver at that place) do so on some PCs and not on others: the stop that is set is what is checked here, which is the same on every PC."""
+        from gazewake_qt import qt_player
+        clip = clip_of("t_cfr")
+        started = []
+        original = qt_player.QtMultimediaPlayer._start_nudge
+
+        def start_nudge(player, g):
+            original(player, g)
+            started.append((g, player._nudge_hi, player._goal_emit))
+        patch = mock.patch.object(qt_player.QtMultimediaPlayer, "_start_nudge", start_nudge)
+        patch.start()
+        self.addCleanup(patch.stop)
+        d = self.driver(clip)
+        for want in (40, 50, 62):                              # the first: a seek, then a run forward; the others are within the reach of a run forward from where Qt stands
+            frames, _ms, settled = d.run(d.pl.seekToFrame, want)
+            self.assertTrue(settled, want)
+            self.assertEqual(problems(clip, frames, want), [], want)
+        runs = [(g, stop) for g, stop, emit in started if emit]
+        self.assertGreaterEqual(len(runs), 3, started)
+        self.assertEqual([stop for g, stop in runs], [g for g, stop in runs], f"every run forward for a request stops at the picture asked for: {started}")
 
     # ---- 2
     def test_a_seek_during_play_to_a_picture_in_the_cache_goes_on_playing_from_that_picture(self):
+        never_drop_pictures(self)
         clip = clip_of("t_cfr")
         d = self.driver(clip)
         d.run(d.pl.seekToFrame, 5)
@@ -1129,6 +1213,7 @@ class FailuresOfTheIndependentCheck(unittest.TestCase):
     def test_a_picture_that_was_shown_before_is_passed_over_when_playing_on(self):
         """Playing on may start Qt a picture or two before the shown one; a picture of the old run that arrives late is passed over too, never shown again."""
         from PySide6.QtGui import QImage
+        never_drop_pictures(self)
         clip = clip_of("t_cfr")
         d = self.driver(clip)
         d.run(d.pl.seekToFrame, 30)
@@ -1189,6 +1274,57 @@ class FailuresOfTheIndependentCheck(unittest.TestCase):
             self.assertEqual(problems(clip, frames, want), [], want)
 
 
+@unittest.skipUnless(HAVE_AV, "PyAV (clip maker and oracle) is needed")
+class OpenGopClip(unittest.TestCase):
+    """The recipe `open_gop_like` of gazewake_qt/qt_clips.py writes a REAL open GOP: key frames that are no IDR pictures, with pictures after them in the stream that are
+    shown before them (leading pictures). The first round believed x264 could not do that, so it tested the detection on hand-assembled indexes only (kept, in
+    tests/test_mp4_info.py). The clip is judged here by PyAV's packets and pictures, not by the reader under test."""
+
+    N = 120
+
+    @classmethod
+    def setUpClass(cls):
+        from gazewake_qt import qt_clips
+        cls.tmp = tempfile.TemporaryDirectory(prefix="gw_opengop_")
+        cls.made = qt_clips.make_recipe(Path(cls.tmp.name), "open_gop_like", n=cls.N)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_the_packets_say_that_pictures_follow_a_key_frame_and_are_shown_before_it_and_the_reader_agrees(self):
+        import av
+        from gazewake_qt import mp4_info
+        with av.open(self.made["mp4"]) as c:
+            packets = [p for p in c.demux(c.streams.video[0]) if p.size]
+        leading, last_key = 0, None
+        for p in packets:
+            if p.is_keyframe:
+                last_key = p.pts
+            elif last_key is not None and p.pts < last_key:
+                leading += 1
+        self.assertEqual(len(packets), self.N)
+        self.assertGreater(leading, 0, "the clip has no leading pictures: the recipe does not write an open GOP")
+        with open(self.made["mp4"], "rb") as f:
+            info = mp4_info.read_info(f)
+        self.assertEqual((info.reordered, info.leading_pictures, info.picture_count), (True, leading, self.N))
+        self.assertEqual((info.width, info.height, info.profile), (640, 480, "High"))
+
+    def test_pyav_decodes_every_picture_in_order_with_its_own_number(self):
+        import av
+        from gazewake_qt import makeclip
+        numbers, times = [], []
+        with av.open(self.made["mp4"]) as c:
+            stream = c.streams.video[0]
+            for frame in c.decode(stream):
+                rgb = frame.reformat(format="rgb24")
+                plane = rgb.planes[0]
+                numbers.append(makeclip.picture_number(memoryview(plane), plane.line_size, rgb.width))
+                times.append(frame.pts)
+        self.assertEqual(numbers, list(range(self.N)), "a leading picture was decoded wrongly or shown at the wrong place")
+        self.assertTrue(all(b > a for a, b in zip(times, times[1:])))
+
+
 def run_python(script_or_args, *args, timeout=300, env_extra=None):
     """Run a child Python (isolated, UTF-8) and return the finished process; a hang is a failure after `timeout` seconds."""
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", **(env_extra or {})}
@@ -1223,8 +1359,28 @@ def content(d, want):
 
 
 def facts(d):
+    info = d.pl.info
     return {"decoding": d.pl.decoding, "process": qt_player.process_decoding(), "pixel_format": d.pl.pixel_format, "warnings": d.warnings, "errors": d.errors,
-            "failed": d.pl.failed, "range": None if d.pl.info is None else d.pl.info.color_range}
+            "failed": d.pl.failed, "range": None if info is None else info.color_range, "codec": None if info is None else info.codec,
+            "reordered": None if info is None else info.reordered, "leading": None if info is None else info.leading_pictures}
+
+
+def every_picture(d):
+    # Every picture of the clip, each asked for once in a shuffled order (and the first and the last once more), judged as the other tests judge a picture: the
+    # label, the number written in it, the nearest oracle frame and the pixel difference. Counts only.
+    order = list(range(d.clip.n))
+    random.Random(3).shuffle(order)
+    order += [0, d.clip.n - 1]
+    wrong, unavailable = [], []
+    for want in order:
+        frames, _ms, _ok = d.run(d.pl.seekToFrame, want, timeout_ms=10000)
+        if not frames:
+            unavailable.append(want)
+            continue
+        c = qt_bench.check_picture(d.clip, frames[0][1], want)
+        if frames[0][0] != want or not c["number_ok"] or not c["nearest_ok"] or c["mad"] > 3.0:
+            wrong.append((want, frames[0][0], c["number"], round(c["mad"], 1)))
+    return {"asked": len(order), "wrong": len(wrong), "wrong_examples": wrong[:6], "unavailable": len(unavailable), "unavailable_examples": unavailable[:6]}
 
 
 def with_info(**changes):
@@ -1269,6 +1425,18 @@ elif case == "unreadable_index_first":
     with mock.patch.object(mp4_info, "read_info", side_effect=mp4_info.Mp4Error("test: the index is broken")):
         d = open_driver("limited")
     out.update(facts(d), results=[content(d, w) for w in (0, 17, 40)])
+elif case in ("open_gop_first", "hevc_first"):                  # a real clip (x264 with an open GOP, libx265), no patched index
+    d = open_driver("opengop" if case == "open_gop_first" else "hevc")
+    out.update(facts(d), every=every_picture(d) if d.pl.ready else {"not_ready": True})        # (a Qt that cannot open the video: the test says so and is skipped)
+elif case == "open_gop_after_hardware":
+    d1 = open_driver("limited")
+    out["first"] = facts(d1)
+    d1.close()
+    d = open_driver("opengop")
+    d.wait(lambda: d.pl.failed, 5000)
+    out.update(facts(d))
+    out["results"] = [content(d, w) for w in (5, 30)]
+    out["settled"] = d.settled
 d.close()
 print("RESULT " + json.dumps(out))
 """
@@ -1284,9 +1452,12 @@ class DecodingPolicy(unittest.TestCase):
         from gazewake_qt import qt_clips
         qt_clips.make_recipe(STATE["folder"], "full_range_like", n=60, width=320, height=240, file_name="fullrange")
         qt_clips.make_recipe(STATE["folder"], "cloud_like", n=60, width=320, height=240, file_name="limited")
+        qt_clips.make_recipe(STATE["folder"], "open_gop_like", n=120, file_name="opengop")                 # a real open GOP (640 x 480), see OpenGopClip
+        if qt_clips.find_hevc_encoder():
+            qt_clips.make_recipe(STATE["folder"], "hevc_like", n=60, file_name="hevc")
 
-    def case(self, name):
-        done = run_python(["-c", POLICY_SCRIPT, str(ROOT), str(STATE["folder"]), name], timeout=240)
+    def case(self, name, env_extra=None):
+        done = run_python(["-c", POLICY_SCRIPT, str(ROOT), str(STATE["folder"]), name], timeout=240, env_extra=env_extra)
         lines = [ln for ln in done.stdout.splitlines() if ln.startswith("RESULT ")]
         self.assertEqual(done.returncode, 0, done.stdout[-800:] + done.stderr[-1500:])
         self.assertTrue(lines, done.stdout[-800:])
@@ -1322,7 +1493,7 @@ class DecodingPolicy(unittest.TestCase):
         self.assertTrue(all(res["number_ok"] for res in r["results"]), r["results"])
 
     def test_leading_pictures_of_an_open_gop_are_refused_when_the_graphics_card_has_already_been_chosen(self):
-        """(The index is patched: x264 could not be made to write an open GOP here, see the README.) Hardware decoding can show a WRONG picture there: never shown."""
+        """(The index is patched, on an ordinary clip; the same with a real open GOP clip follows.) Hardware decoding can show a WRONG picture there: never shown."""
         r = self.case("leading_pictures_after_hardware")
         if r["first"]["decoding"] != "hardware":
             self.skipTest("this PC does not decode on the graphics card")
@@ -1336,6 +1507,47 @@ class DecodingPolicy(unittest.TestCase):
         self.assertEqual((r["decoding"], r["process"], r["failed"]), ("software", "software", False), r)
         self.assertTrue(any("B-frames" in w for w in r["warnings"]), r["warnings"])
         self.assertTrue(all(res["number_ok"] and res["mad"] <= 3.0 for res in r["results"]), r["results"])
+
+    def test_a_real_open_gop_clip_gets_software_decoding_when_it_comes_first_and_every_picture_is_right(self):
+        """The clip is the recipe `open_gop_like` (x264, B-frames, open GOP: key frames with leading pictures), not a patched index. Opened first in the process, the
+        player reads the leading pictures from the index and chooses software decoding itself; with software decoding forced for the process it is the same decoding.
+        Every picture is asked for once (shuffled) and judged by the number written in it, the nearest oracle picture and the pixels."""
+        for label, extra in (("default", None), ("software forced", {"QT_FFMPEG_DECODING_HW_DEVICE_TYPES": "none"})):
+            with self.subTest(label):
+                r = self.case("open_gop_first", extra)
+                self.assertEqual((r["codec"], r["reordered"]), ("h264", True), r)
+                self.assertGreater(r["leading"], 0, "the reader must find the leading pictures of this clip")
+                self.assertEqual((r["decoding"], r["process"], r["failed"], r["pixel_format"]), ("software", "software", False, "Format_YUV420P"), r)
+                self.assertTrue(any("B-frames" in w for w in r["warnings"]), r["warnings"])
+                self.assertEqual(r["errors"], [])
+                every = r["every"]
+                self.assertEqual(every["asked"], 122)
+                self.assertEqual((every["wrong"], every["unavailable"]), (0, 0), every)
+
+    def test_a_real_open_gop_clip_is_refused_when_the_graphics_card_has_already_been_chosen(self):
+        r = self.case("open_gop_after_hardware")
+        if r["first"]["decoding"] != "hardware":
+            self.skipTest("this PC does not decode on the graphics card")
+        self.assertGreater(r["leading"], 0)
+        self.assertTrue(r["failed"], r)
+        self.assertTrue(any("graphics card" in e and "open GOP" in e for e in r["errors"]), r["errors"])
+        self.assertTrue(all("unavailable" in res for res in r["results"]), r["results"])
+        self.assertEqual(r["settled"], 2, "every request is answered")
+
+    def test_an_h265_clip_has_an_unknown_colour_range_so_it_gets_software_decoding_and_every_picture_is_right(self):
+        """The reader does not parse the H.265 sequence parameter set (no colour range), so every H.265 video is decoded by software: the cost of not parsing it."""
+        from gazewake_qt import qt_clips
+        if qt_clips.find_hevc_encoder() is None:
+            self.skipTest("this PyAV has no H.265 encoder that works (libx265): there is no clip to test with")
+        r = self.case("hevc_first")
+        every = r["every"]
+        if every.get("not_ready"):                                    # (decide first: a Qt that cannot open H.265 never gets as far as the decoding choice)
+            self.skipTest("this Qt cannot open an H.265 video here, so there is no picture to judge")
+        self.assertEqual((r["codec"], r["range"]), ("hevc", "unknown"), r)
+        self.assertEqual((r["decoding"], r["process"], r["failed"]), ("software", "software", False), r)
+        self.assertTrue(any("H.265" in w and "colour range" in w for w in r["warnings"]), r["warnings"])
+        self.assertEqual(every["asked"], 62)
+        self.assertEqual((every["wrong"], every["unavailable"]), (0, 0), every)
 
     def test_an_index_that_cannot_be_read_is_a_warning_with_the_reason_and_software_decoding(self):
         r = self.case("unreadable_index_first")

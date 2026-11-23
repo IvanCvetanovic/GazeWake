@@ -2,10 +2,11 @@
 
 Three kinds of test, so the file is useful on every PC:
   * hand-built boxes and sequence parameter sets (no video, no libraries): run everywhere, with the default Python;
-  * clips that PyAV encodes (baseline without B-frames, main with B-frames, full range, the two recipes of gazewake_qt/qt_clips.py): skipped without PyAV;
+  * clips that PyAV encodes (baseline without B-frames, main with B-frames, full range, the recipes of gazewake_qt/qt_clips.py: neon_like, cloud_like, open_gop_like,
+    and hevc_like when libx265 is there): skipped without PyAV;
   * the public sample recordings (read only, never copied into the repository, only into a temporary folder that is removed): skipped unless the environment
     variable GAZEWAKE_SAMPLE_ZIP_DIR names the folder that holds them (see gazewake_qt/qt_clips.py).
-Open-GOP leading pictures are tested on a hand-assembled index only: x264 could not be made to write an open GOP here (see gazewake_qt/README.txt).
+Open-GOP leading pictures are tested on hand-assembled indexes and on a clip that x264 writes (the recipe `open_gop_like` of gazewake_qt/qt_clips.py).
 Run:   python -I -B -X utf8 tests/test_mp4_info.py
 """
 import io
@@ -573,7 +574,14 @@ class AgainstPyAV(unittest.TestCase):
             keys = [i + 1 for i, p in enumerate(packets) if p.is_keyframe]
             pts = [p.pts for p in packets]
             reordered = any(b < a for a, b in zip(pts, pts[1:]))
-            return dict(codec=cc.name, w=cc.width, h=cc.height, n=len(packets), keys=keys, reordered=reordered, range=cc.color_range, profile=cc.profile, level=cc.level)
+            leading, last_key = 0, None                                  # (counted from the packets: after a key frame in the stream, shown before it)
+            for packet in packets:
+                if packet.is_keyframe:
+                    last_key = packet.pts
+                elif last_key is not None and packet.pts < last_key:
+                    leading += 1
+            return dict(codec=cc.name, w=cc.width, h=cc.height, n=len(packets), keys=keys, reordered=reordered, range=cc.color_range, profile=cc.profile, level=cc.level,
+                        leading=leading)
 
     def info_of(self, path):
         with open(path, "rb") as f:
@@ -596,8 +604,41 @@ class AgainstPyAV(unittest.TestCase):
         self.assertEqual((info.has_ctts, info.reordered), (True, True))
         self.assertEqual((info.picture_count, info.key_frames), (ref["n"], ref["keys"]))
         self.assertEqual(info.profile, "Main")
-        self.assertEqual(info.leading_pictures, 0, "x264 here writes closed GOPs")
+        self.assertEqual((info.leading_pictures, ref["leading"]), (0, 0), "x264 writes closed GOPs unless it is asked for an open one")
         self.assertEqual(info.sps.max_num_reorder_frames, 2)
+
+    def test_the_open_gop_recipe_has_leading_pictures_and_the_reader_counts_what_the_packets_say(self):
+        """x264 CAN write an open GOP (the first round said it could not): profile high, B-frames and open-gop=1. The clip is judged by the packets of PyAV first (it
+        really has pictures that follow a key frame in the stream and are shown before it), then the reader must say the same."""
+        r = qt_clips.RECIPES["open_gop_like"]
+        pts = qt_clips.neon_like_times(130, seed=2)
+        path = self.folder / "opengop.mp4"
+        qt_clips.encode_clip(path, pts, width=160, height=96, gop=r.gop, options=r.options, noise_rows=0, bitrate=500_000)
+        info, ref = self.info_of(path), self.facts_of_pyav(path)
+        self.assertTrue(ref["reordered"])
+        self.assertGreater(ref["leading"], 0, "the clip is not an open GOP: the recipe is broken")
+        self.assertEqual((info.has_ctts, info.reordered, info.leading_pictures), (True, True, ref["leading"]))
+        self.assertEqual((info.picture_count, info.key_frames, info.profile), (ref["n"], ref["keys"], "High"))
+        self.assertGreater(len(info.key_frames), 2, "the clip has several key frames, so several places for leading pictures")
+        advice = mp4_info.decoding_advice(info, table_rows=ref["n"])
+        self.assertTrue(advice.needs_software)
+        self.assertTrue(advice.picture_risk and "open GOP" in advice.picture_risk[0], advice.picture_risk)
+        self.assertEqual(advice.errors, [])
+        self.assertTrue(any("B-frames" in w for w in advice.warnings), advice.warnings)
+
+    def test_an_h265_clip_is_named_and_its_colour_range_is_not_read_so_it_needs_software_decoding(self):
+        """The reader does not parse the H.265 sequence parameter set: the range is "unknown" and that alone sends every H.265 video to software decoding."""
+        if qt_clips.find_hevc_encoder() is None:
+            self.skipTest("this PyAV has no H.265 encoder that works (libx265), so there is no clip to read")
+        r = qt_clips.RECIPES["hevc_like"]
+        path = self.folder / "h265.mp4"
+        qt_clips.encode_clip(path, qt_clips.neon_like_times(70, seed=2), width=128, height=96, gop=r.gop, options=r.options, noise_rows=0, bitrate=300_000, codec=r.codec)
+        info = self.info_of(path)
+        self.assertEqual((info.codec, info.color_range, info.picture_count, info.reordered, info.leading_pictures), ("hevc", "unknown", 70, False, 0))
+        self.assertTrue(any("H.265" in note and "colour range" in note for note in info.notes), info.notes)
+        advice = mp4_info.decoding_advice(info, table_rows=70)
+        self.assertTrue(advice.needs_software)
+        self.assertEqual((advice.picture_risk, advice.errors), ([], []), "only the colours are unknown, no picture is at risk")
 
     def test_full_range_is_seen_and_limited_range_is_not(self):
         full = self.info_of(self.make("full", opts={"profile": "main", "bf": "0"}, full_range=True))

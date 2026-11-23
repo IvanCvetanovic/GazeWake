@@ -556,7 +556,7 @@ def decoding_advice(info: Mp4Info | None, table_rows: int | None = None, read_er
         adv.software.append(reason)
         adv.picture_risk.append(reason)
     if info.reordered:
-        adv.warnings.append("This video stores its pictures out of order (B-frames). Qt Multimedia never delivers some pictures of such a video: a picture that "
+        adv.warnings.append("This video stores its pictures out of order (B-frames). Qt Multimedia may not deliver some pictures of such a video: a picture that "
                             "cannot be shown is reported as unavailable and the picture before it stays on the screen.")
     if info.codec not in ("h264", "hevc"):
         adv.warnings.append(f"The video codec is '{info.fourcc or info.codec}', not H.264: it has not been tested with this player.")

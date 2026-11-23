@@ -10,6 +10,12 @@ Recipes (measured on the public sample recordings with `mp4_info.py`; the sample
   neon_like_cb  the same with the flags x264 writes (Constrained Baseline): Qt hands it to the graphics card, which it does NOT do for the camera's own Baseline
               (the profile_compatibility byte 0x80 of neon_like is what the public samples have; Qt decodes those by software even when hardware decoding is on)
   cloud_like  the cloud export: H.264 Main level 4.0, yuv420p, no B-frames, a key frame every 12 pictures, gaps between pictures of 33.3 and 50 ms, mixed.
+  full_range_like  full-range H.264 Main (video_full_range_flag = 1), a key frame every 30 pictures.
+  open_gop_like  not what a camera writes but the case the player must not get wrong: H.264 High with B-frames and an OPEN GOP (a key frame that is no IDR picture, with
+              pictures after it in the stream that are shown before it: "leading pictures"). x264 writes one with profile high, preset fast and the x264 parameters
+              keyint=30:min-keyint=10:scenecut=0:bframes=3:open-gop=1:b-adapt=0 (640 x 480, a key frame every 30 pictures; the number of leading pictures depends on the
+              encoder's choices, so a test asks for "some", not for a number). The "x264 cannot write an open GOP" of the first round was wrong.
+  hevc_like   H.265 (libx265; `find_hevc_encoder()` says whether this PyAV has one), no B-frames, closed GOP of 30: the reader cannot read the colour range of H.265.
 
     make_recipe(folder, "neon_like", n=240, width=1600, height=1200)       # writes neon_like.mp4 and a made-up export zip neon_like.zip, returns what it wrote
     sample_stream(zip_path, folder)                                        # a public sample re-packed with the video STORED and a frame table from its .time file
@@ -28,8 +34,8 @@ from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
-__all__ = ["RECIPES", "Recipe", "neon_like_times", "cloud_like_times", "encode_clip", "make_recipe", "SAMPLE_NAMES", "sample_dir", "find_sample", "sample_stream",
-           "SampleStream", "set_constraint_flags", "stored_member_of", "NATIVE", "CLOUD", "read_time_file", "read_timestamps_csv"]
+__all__ = ["RECIPES", "Recipe", "neon_like_times", "cloud_like_times", "encode_clip", "make_recipe", "find_hevc_encoder", "SAMPLE_NAMES", "sample_dir", "find_sample",
+           "sample_stream", "SampleStream", "set_constraint_flags", "stored_member_of", "NATIVE", "CLOUD", "read_time_file", "read_timestamps_csv"]
 
 NEON_TIME_BASE_DEN = 90000
 
@@ -48,6 +54,7 @@ class Recipe:
     bitrate: int = 8_000_000
     times: str = "neon"                 # "neon" or "cloud"
     constraint_flags: int | None = None  # the profile_compatibility byte to write into the video's index (the camera of the public samples writes 0x80: a Baseline that is NOT "constrained")
+    codec: str = "libx264"               # the encoder (a recipe of H.265 says "libx265")
     note: str = ""
 
 
@@ -60,6 +67,12 @@ RECIPES = {
                               note="full-range video (video_full_range_flag = 1, yuvj420p): hardware decoding gets its colours wrong, software decoding does not"),
     "cloud_like": Recipe("cloud_like", {"profile": "main", "level": "4.0", "preset": "veryfast", "bf": "0"}, gop=12, times="cloud",
                          note="Main 4.0, no B-frames, GOP 12, gaps of 33.3 and 50 ms"),
+    "open_gop_like": Recipe("open_gop_like", {"profile": "high", "preset": "fast", "x264-params": "keyint=30:min-keyint=10:scenecut=0:bframes=3:open-gop=1:b-adapt=0"}, gop=30,
+                            width=640, height=480, times="neon", noise_rows=60, bitrate=2_000_000,
+                            note="High, B-frames and an OPEN GOP: key frames that are no IDR pictures, with leading pictures after them in the stream (x264 can write that)"),
+    "hevc_like": Recipe("hevc_like", {"preset": "ultrafast", "x265-params": "bframes=0:open-gop=0:keyint=30:min-keyint=30:scenecut=0:log-level=error"}, gop=30, width=320, height=240,
+                        times="neon", noise_rows=20, bitrate=1_000_000, codec="libx265",
+                        note="H.265, no B-frames, closed GOP of 30 (pinned so that a test sees the colour range alone, not B-frames or leading pictures)"),
 }
 
 
@@ -88,9 +101,32 @@ def cloud_like_times(n: int, seed: int = 1, time_base_den: int = NEON_TIME_BASE_
     return _on_tick_grid(out, time_base_den)
 
 
+_HEVC: dict = {}
+
+
+def find_hevc_encoder() -> str | None:
+    """The name of an H.265 encoder of this PyAV that really encodes (libx265, probed with a few pictures: a hardware encoder that is listed may not open on this PC), or None.
+    The answer is the same for the whole process."""
+    if "hevc" not in _HEVC:
+        _HEVC["hevc"] = None
+        try:
+            import av
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix="gw_hevc_probe_") as folder:
+                encode_clip(Path(folder) / "probe.mp4", [i * 1000.0 / 30 for i in range(4)], width=64, height=64, gop=4, codec="libx265", bitrate=200_000,
+                            options={"preset": "ultrafast", "x265-params": "bframes=0:keyint=4:log-level=error"})
+                with av.open(str(Path(folder) / "probe.mp4")) as c:
+                    if sum(1 for _ in c.decode(c.streams.video[0])) == 4:
+                        _HEVC["hevc"] = "libx265"
+        except Exception:                                                  # noqa: BLE001 - no PyAV, no libx265, an encoder that does not open: "none here"
+            _HEVC["hevc"] = None
+    return _HEVC["hevc"]
+
+
 def encode_clip(path, pts_ms, *, width: int, height: int, gop: int, options: dict, pix_fmt: str = "yuv420p", full_range: bool = False,
-                time_base_den: int = NEON_TIME_BASE_DEN, noise_rows: int = 0, bitrate: int = 8_000_000) -> dict:
-    """Write an MP4 (index in front) of `len(pts_ms)` pictures with the given libx264 options; picture k carries the number k. Returns what was written."""
+                time_base_den: int = NEON_TIME_BASE_DEN, noise_rows: int = 0, bitrate: int = 8_000_000, codec: str = "libx264") -> dict:
+    """Write an MP4 (index in front) of `len(pts_ms)` pictures with the given encoder options (`codec` "libx264", or "libx265" for H.265); picture k carries the number k.
+    Returns what was written."""
     import av
     from . import makeclip                                                  # (it imports av: kept out of the module's import so that the readers below work without it)
     ticks = [round(t * time_base_den / 1000.0) for t in pts_ms]
@@ -99,13 +135,13 @@ def encode_clip(path, pts_ms, *, width: int, height: int, gop: int, options: dic
     background = makeclip._gradient(width, height)
     time_base = Fraction(1, time_base_den)
     with av.open(str(path), "w", options={"movflags": "faststart"}) as out:
-        stream = out.add_stream("libx264", rate=30)
+        stream = out.add_stream(codec, rate=30)
         pixel_format = "yuvj420p" if full_range else pix_fmt
         stream.width, stream.height, stream.pix_fmt = width, height, pixel_format
         stream.time_base = time_base
         ctx = stream.codec_context
         ctx.time_base, ctx.gop_size, ctx.bit_rate = time_base, gop, bitrate
-        ctx.options = {k: str(v) for k, v in {"sc_threshold": "0", **options}.items()}
+        ctx.options = {k: str(v) for k, v in {**({"sc_threshold": "0"} if codec == "libx264" else {}), **options}.items()}
         for number, tick in enumerate(ticks):
             frame = makeclip._rgb_frame(makeclip.picture(background, width, height, number, noise_rows), width, height).reformat(format=pixel_format)
             frame.pts, frame.time_base = tick, time_base
@@ -140,7 +176,7 @@ def make_recipe(folder: Path, name: str, *, n: int = 240, width: int | None = No
     stem = file_name or name
     mp4 = Path(folder) / f"{stem}.mp4"
     meta = encode_clip(mp4, pts, width=w, height=h, gop=r.gop, options=r.options, pix_fmt=r.pix_fmt, full_range=r.full_range, time_base_den=r.time_base_den,
-                       noise_rows=r.noise_rows, bitrate=r.bitrate)
+                       noise_rows=r.noise_rows, bitrate=r.bitrate, codec=r.codec)
     if r.constraint_flags is not None:
         set_constraint_flags(mp4, r.constraint_flags)
     zp = Path(folder) / f"{stem}.zip"

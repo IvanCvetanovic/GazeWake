@@ -44,8 +44,8 @@ class Controller(QObject):
     warningRaised = Signal(str)                       # the player (if it says so) has something about this video that the person should know (a plain sentence)
 
     def __init__(self, rec, player=None, parent: QObject | None = None, *, tracks=None, kind: str = "auto"):
-        """`player`: an object with the player surface (a test double, say); without one the factory makes the player `kind` ("auto": PyAV on Windows, Qt
-        Multimedia elsewhere, see player_factory.auto_order). `tracks`: the signal tracks as `scale.TrackData` list when the loader has built them (with their pyramids) on its worker thread; without them they are built here."""
+        """`player`: an object with the player surface (a test double, say); without one the factory makes the player `kind` ("auto": Qt Multimedia, else
+        PyAV, see player_factory.auto_order). `tracks`: the signal tracks as `scale.TrackData` list when the loader has built them (with their pyramids) on its worker thread; without them they are built here."""
         super().__init__(parent)
         self.rec = rec
         self.player = player if player is not None else make_player(kind, rec, self)

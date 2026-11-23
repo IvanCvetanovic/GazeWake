@@ -3,6 +3,9 @@
 Nothing is extracted and nothing is written: the zip is opened for reading only, and the device exposes exactly the byte range of the stored member
 (gazewake/zipmember.py found it), like `player.ZipMemberFile` does for PyAV (this device wraps that same class, there is no second reader). Qt's FFmpeg
 backend calls it from its own media threads, so reads and seeks are serialised by a lock; a failed read answers -1, which the backend reports as an error.
+If the file turns out to be SHORTER than the member (the zip was cut or replaced after it was read), the device ends where the file ends: `size()`, `atEnd()` and
+`bytesAvailable()` then agree, and Qt sees a normal end of the video. (Answering 0 bytes while `atEnd()` was still False made Qt's demux thread call `readData`
+about 140,000 times a second for ever, and `QMediaPlayer`'s destructor, hence `close()`, waited for that thread: tests/test_qt_player_failures.py.)
 """
 from __future__ import annotations
 
@@ -65,6 +68,8 @@ class ZipMemberDevice(QIODevice):
             except (OSError, ValueError):
                 self.failed = True
                 return -1
+            if len(data) < n:                                      # the file ends before the member does (the zip was cut after it was read): that is the end of the
+                self._size = self._pos + len(data)                 # video for Qt (atEnd, size and bytesAvailable now agree), not a read of 0 bytes that is not an end
             self._pos += len(data)
             self.bytes_read += len(data)
             self.reads += 1

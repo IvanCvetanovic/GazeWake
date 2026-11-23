@@ -22,9 +22,22 @@ import threading
 import time
 from pathlib import Path
 
-__all__ = ["run", "pump", "composite", "Report", "PLAYER_THREADS"]
+__all__ = ["run", "pump", "composite", "Report", "PLAYER_THREADS", "player_threads"]
 
-PLAYER_THREADS = ("gazewake-player", "gazewake-convert")                   # the worker thread of the PyAV player and the converter thread of the Qt Multimedia player
+PLAYER_THREADS = ("gazewake-player", "gazewake-convert")                   # the worker thread of the PyAV player (a Python thread) and the name of the converter thread of the Qt Multimedia player
+
+
+def player_threads(player) -> list:
+    """The worker threads of `player` that still run: the Python thread of the PyAV player, or the converter QThread of the Qt Multimedia player (a QThread is not in
+    threading.enumerate(), so it is asked through the player's `_thread`)."""
+    found = [th for th in threading.enumerate() if th.name in PLAYER_THREADS]
+    qt_thread = getattr(player, "_thread", None)
+    try:
+        if qt_thread is not None and hasattr(qt_thread, "isRunning") and qt_thread.isRunning():
+            found.append(qt_thread)
+    except RuntimeError:                                                   # the C++ object is already gone: the thread is not running
+        pass
+    return found
 
 
 def pump(app, condition=None, timeout: float = 5.0, step: float = 0.004) -> bool:
@@ -233,7 +246,7 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     pump(app, lambda: all(v.frame_index == want for v in views))
     converted, emitted = ctl.player.core.stats.converted - converted0, ctl.player.emitted - emitted0
     keys = {v.image.cacheKey() for v in views if v.image is not None}
-    workers = [th for th in threading.enumerate() if th.name in PLAYER_THREADS]
+    workers = player_threads(ctl.player)
     rep.check("the second dock and the second window show the same frame as the first view", all(v.frame_index == want for v in views),
               f"{len(views)} views, frame {want}")
     rep.check("they share one picture object (no second decode or copy)", len(keys) == 1, f"{len(keys)} distinct picture objects")
@@ -569,7 +582,7 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     # ------------------------------------------------------------------------------------------------------------ done
     win.close()
     pump(app, None, 0.2)
-    rep.check("closing the window stops the decoder thread", not [th for th in threading.enumerate() if th.name in PLAYER_THREADS])
+    rep.check("closing the window stops the decoder thread", not player_threads(ctl.player))
     rep.numbers["shots"] = rep.shots
     result = {"zip": str(zip_path).replace("\\", "/"), "checks": rep.checks, "numbers": rep.numbers, "failed": [c["name"] for c in rep.failed]}
     (out / "selftest.json").write_text(json.dumps(result, indent=1), encoding="utf-8")

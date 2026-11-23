@@ -2,10 +2,11 @@
 
     kind "pyav"   the PyAV player (player.py + player_qt.py): needs the `av` package; the test oracle and the clip maker
     kind "qtmm"   the Qt Multimedia player (qt_player.py + qt_device.py): needs PySide6 with QtMultimedia and its FFmpeg plugin; the one that can ship
-    kind "auto"   the first of `auto_order()` that is available: "pyav" on Windows, "qtmm" elsewhere. On Windows the Qt Multimedia player is NOT the default yet: its
-                  `close()` never returns on the real Windows platform plugin (it does offscreen), so a window that uses it cannot be closed. Change `auto_order` back
-                  when a test on the real platform shows that `close()` returns. The environment variable GAZEWAKE_PLAYER ("pyav", "qtmm" or "auto") replaces "auto"
-                  (a developer's way to force a player for a whole run); an explicit "pyav" or "qtmm" argument always wins over the variable.
+    kind "auto"   the first of `auto_order()` that is available: "qtmm" (the one that can ship), else "pyav". It was PyAV first on Windows for one day (2026-11-23), because
+                  `close()` of the Qt Multimedia player never returned on the real Windows platform plugin; the cause was found (the picture conversion ran on a Python
+                  thread) and fixed, and tests/test_qt_close_real.py holds. A platform where Qt Multimedia must not be the default again is named in AUTO_ORDER_OVERRIDES.
+                  The environment variable GAZEWAKE_PLAYER ("pyav", "qtmm" or "auto") replaces "auto" (a developer's way to force a player for a whole run); an explicit
+                  "pyav" or "qtmm" argument always wins over the variable (the command line option `--player auto`, the default, is the one the variable replaces).
 
 Both players have the same signals and methods (see gazewake_qt/README.txt). The window and the controller use only that surface: they never import a concrete
 player. The Qt Multimedia player has more (`settled`, `released`, a warning text and a signal for a picture that cannot be shown); `optional_signal` and
@@ -17,7 +18,7 @@ from __future__ import annotations
 import os
 import sys
 
-__all__ = ["make_player", "resolve_kind", "auto_order", "available_kinds", "kind_of", "optional_signal", "player_warning", "PlayerUnavailable", "KINDS", "ENV_VAR",
+__all__ = ["make_player", "resolve_kind", "auto_order", "AUTO_ORDER_OVERRIDES", "available_kinds", "kind_of", "optional_signal", "player_warning", "PlayerUnavailable", "KINDS", "ENV_VAR",
            "UNAVAILABLE_SIGNAL_NAMES"]
 
 KINDS = ("pyav", "qtmm", "auto")
@@ -58,10 +59,12 @@ def available_kinds() -> dict:
     return {"pyav": _pyav_problem(), "qtmm": _qtmm_problem()}
 
 
+AUTO_ORDER_OVERRIDES: dict = {}                    # sys.platform -> order, for a platform where Qt Multimedia must not come first (none today)
+
+
 def auto_order(platform: str | None = None) -> tuple:
-    """The players "auto" tries, best first. Windows: PyAV first, because the Qt Multimedia player's `close()` hangs on the real Windows platform plugin (see the
-    module text); every other platform: Qt Multimedia first (the one that can ship)."""
-    return ("pyav", "qtmm") if (sys.platform if platform is None else platform) == "win32" else ("qtmm", "pyav")
+    """The players "auto" tries, best first: Qt Multimedia (the one that can ship), then PyAV, unless AUTO_ORDER_OVERRIDES names the platform."""
+    return AUTO_ORDER_OVERRIDES.get(sys.platform if platform is None else platform, ("qtmm", "pyav"))
 
 
 def resolve_kind(kind: str = "auto", env: dict | None = None) -> str:

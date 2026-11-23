@@ -412,15 +412,19 @@ class PackageRulesForTheNewFiles(unittest.TestCase):
 @unittest.skipUnless(HAVE_QT, "PySide6 is needed")
 class PlayerFactory(unittest.TestCase):
     def test_kinds_and_the_environment_variable(self):
+        from unittest import mock
         from gazewake_qt import player_factory as pf
         self.assertEqual(pf.KINDS, ("pyav", "qtmm", "auto"))
         with self.assertRaises(ValueError):
             pf.resolve_kind("vlc")
         both = pf.available_kinds()
         self.assertEqual(sorted(both), ["pyav", "qtmm"])
-        self.assertEqual(pf.auto_order("win32"), ("pyav", "qtmm"), "on Windows the Qt Multimedia player is not the default while its close() hangs there")
-        self.assertEqual(pf.auto_order("linux"), ("qtmm", "pyav"))
-        self.assertEqual(pf.auto_order("darwin"), ("qtmm", "pyav"))
+        for platform in ("win32", "linux", "darwin"):
+            self.assertEqual(pf.auto_order(platform), ("qtmm", "pyav"), f"auto prefers Qt Multimedia, the one that can ship, on {platform}")
+        self.assertEqual(pf.AUTO_ORDER_OVERRIDES, {}, "no platform is an exception today")
+        with mock.patch.dict(pf.AUTO_ORDER_OVERRIDES, {"win32": ("pyav", "qtmm")}):
+            self.assertEqual(pf.auto_order("win32"), ("pyav", "qtmm"), "an override names the platform")
+            self.assertEqual(pf.auto_order("linux"), ("qtmm", "pyav"))
         if both["qtmm"] is None and both["pyav"] is None:
             self.assertEqual(pf.resolve_kind("auto", env={}), pf.auto_order()[0], "auto takes the first player of the platform's order")
         if both["qtmm"] is None:

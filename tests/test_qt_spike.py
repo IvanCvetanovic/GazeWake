@@ -1243,7 +1243,7 @@ class QtWindowTests:
         if self.KIND == "pyav":
             self.assertEqual(self.ctl.player.core.stats.converted - before, 1, "one conversion, however many views")
         self.assertEqual(len({v.image.cacheKey() for v in views}), 1, "the same picture object")
-        self.assertEqual(len([th for th in threading.enumerate() if th.name in selftest.PLAYER_THREADS]), 1)
+        self.assertEqual(len(selftest.player_threads(self.ctl.player)), 1, "one decoder thread (a Python thread for PyAV, the converter QThread for Qt Multimedia)")
         self.assertTrue(w2.isWindow() and w2.parent() is None and d2.isFloating() and d2.isWindow())
         late = self.win.new_video_window()                                       # a view that joins late shows the picture on screen at once
         self.assertEqual(late.view.frame_index, want)
@@ -2013,6 +2013,24 @@ class SelfTestRun(unittest.TestCase):
     @unittest.skipIf(_qtmm_missing(), _qtmm_missing() or "the Qt Multimedia player can be made")
     def test_the_selftest_passes_with_the_qt_multimedia_player_too(self):
         self.run_selftest("qtmm", "neon_like")
+
+    def test_player_threads_sees_a_running_converter_qthread_and_not_a_finished_one(self):
+        from PySide6.QtCore import QThread
+        from gazewake_qt import selftest
+
+        class Holder:
+            pass
+        holder = Holder()
+        self.assertEqual(selftest.player_threads(holder), [], "no thread attribute: nothing runs")
+        holder._thread = QThread()
+        self.assertEqual(selftest.player_threads(holder), [], "a QThread that was never started does not run")
+        holder._thread.start()
+        try:
+            self.assertEqual(selftest.player_threads(holder), [holder._thread], "a running QThread is found although threading.enumerate() does not list it")
+        finally:
+            holder._thread.quit()
+            self.assertTrue(holder._thread.wait(5000))
+        self.assertEqual(selftest.player_threads(holder), [], "a finished QThread does not count")
 
     def test_the_self_test_needs_a_zip_and_a_bad_file_is_reported_in_plain_words(self):
         from gazewake_qt import __main__ as cli

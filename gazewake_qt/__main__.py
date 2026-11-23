@@ -3,7 +3,7 @@
     python -m gazewake_qt                                              ask for the recording in a file dialog, then as below
     python -m gazewake_qt --zip RECORDING.zip                         open the window (a small window with a progress bar while the tables are read)
     python -m gazewake_qt --zip RECORDING.zip --selftest --out-dir D   headless self test: screenshots in D/shots, report in D/selftest.json, exit 0 or 1
-    python -m gazewake_qt --zip RECORDING.zip --player pyav            use the PyAV player (default: auto = PyAV on Windows, Qt Multimedia elsewhere)
+    python -m gazewake_qt --zip RECORDING.zip --player pyav            use the PyAV player (default: auto = Qt Multimedia, else PyAV)
 
 Run it with the virtual environment's Python from the repository folder (the folder that holds `gazewake` and `gazewake_qt`); use `python -B` to keep
 `__pycache__` folders out of the repository. The environment variable GAZEWAKE_PLAYER (pyav, qtmm or auto) replaces "auto" (see player_factory.py).
@@ -29,7 +29,7 @@ def main(argv=None, *, on_started=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m gazewake_qt", description="GazeWake Qt prototype (native window, docking, themes).")
     ap.add_argument("--zip", default=None, metavar="FILE", help="an eye-tracker export (.zip); without it a file dialog asks for one")
     ap.add_argument("--theme", choices=("light", "dark", "system"), default=None, help="start with this theme (default: the saved choice, else 'system')")
-    ap.add_argument("--player", choices=("auto", "pyav", "qtmm"), default="auto", help="the video player: qtmm (Qt Multimedia), pyav (PyAV) or auto (pyav on Windows, qtmm elsewhere)")
+    ap.add_argument("--player", choices=("auto", "pyav", "qtmm"), default="auto", help="the video player: qtmm (Qt Multimedia), pyav (PyAV) or auto (qtmm, else pyav)")
     ap.add_argument("--settings", metavar="FILE", default=None, help="the settings file for the saved layout and theme (default: one in the user's config folder)")
     ap.add_argument("--selftest", action="store_true", help="run headless (offscreen), check the behaviour, save screenshots, exit 0 (all ok) or 1")
     ap.add_argument("--out-dir", metavar="FOLDER", default=None, help="selftest: where the screenshots (in 'shots') and selftest.json go (default: a folder in the system temp folder)")

@@ -17,6 +17,10 @@ What it does, and why (measured with gazewake_qt/qt_bench.py, see gazewake_qt/RE
   warning. Qt reads the choice between hardware and software decoding ONCE per process, when the first player starts: the choice is made only if no player has started
   yet; otherwise a video that needs software decoding is shown with a warning (colours), or, where hardware decoding can show a WRONG picture (leading pictures of an
   open GOP), refused. A picture is never shown wrongly without a message.
+* A video that Qt cannot open makes the player `failed` (`failure` says why in plain words, `errorOccurred` carries it once): Qt's own error or the status InvalidMedia
+  before the first picture (junk, an empty member, no index, a codec its FFmpeg refuses), a source that cannot be read (the zip is gone: the constructor does not raise),
+  or no picture within OPEN_TIMEOUT_MS. Every request that is waiting and every later one is answered `unavailable` and then `settled`; a playing player gets
+  `playingChanged(False)`. A video that opens but lacks pictures (cut short) is not `failed`: each missing picture is `unavailable` after MAX_SEEKS_PER_GOAL seeks.
 * Time and number come from the export's frame table (`player.FrameTable`, reused). A decoded picture (QVideoFrame) is given its number by its start time: the
   frame of the table that is nearest, if that is within a quarter of the smallest spacing (`match_start`). A picture that matches no frame is counted
   (`stats.unmatched`), reported through `errorOccurred` and is NEVER shown or kept. The first picture after open is frame 0: if the video track starts at another
@@ -36,9 +40,15 @@ What it does, and why (measured with gazewake_qt/qt_bench.py, see gazewake_qt/RE
   not depend on it (the tests run with and without). A backward step that is not cached seeks BACKFILL pictures earlier and nudges forward, so the next
   BACKFILL-1 steps back are cache hits. It costs `frame_bytes` per picture (RGB32: 4 bytes a pixel, 7.7 MB at 1600 x 1200) and holds `cache_bytes // frame_bytes`.
 * Threads: Qt's own threads run no Python of ours except the zip reader (`ZipMemberDevice.readData`, called by Qt's demuxer). The QVideoFrame -> QImage
-  conversion runs in one thread of ours (Qt releases the GIL in toImage); everything else runs in the GUI thread. `close()` therefore never calls a blocking Qt
-  function with the GIL held (that hung the program in 1 of 3 test runs): it deletes Qt's objects with deleteLater inside a nested event loop and returns when
-  they are gone (`released`). The player also closes itself on `aboutToQuit`.
+  conversion runs on ONE QThread of Qt's (a `_Converter` object moved to it; Qt releases the GIL in toImage); everything else runs in the GUI thread. It MUST be a
+  Qt-owned thread, never a `threading.Thread`: on the real Windows platform plugin `QVideoFrame.toImage()` makes Qt Multimedia create a thread-local D3D11 `QRhi` for
+  the calling thread, and when a thread that Qt does not own ends, Qt destroys that object from the thread-detach callback, inside the Windows loader lock; the
+  graphics driver on the measured PC (AMD) then waits there for one of its own threads, which needs the same lock to end: a deadlock that hung `close()` and the
+  exit of the process in every run (offscreen has no such object, so it never showed there). A QThread ends through Qt's own finish path, which destroys the
+  thread-local objects before the thread leaves, outside the lock. See gazewake_qt/README.txt, "close() on the real Windows platform".
+  `close()` never calls a blocking Qt function with the GIL held (that hung the program in 1 of 3 test runs of an earlier design): it asks the converter thread to
+  quit, deletes Qt's objects with deleteLater inside a nested event loop once that thread has ended, and returns when they are gone (`released`). The player also
+  closes itself on `aboutToQuit`; a player that is dropped without `close()` has its thread asked to quit, and `atexit` waits for any that is left.
 * Only requests that the user made are reported: nudges and repairs do not emit `playingChanged`; the last request wins (a seek in flight is waited for, then the
   newest request is served); one picture is emitted per answered request. `settled` is emitted when the player is idle: after the answer to the last request
   (a step during play pauses first, and the old picture's `settled` is not emitted before the answer).
@@ -48,15 +58,15 @@ This module needs PySide6 (QtMultimedia); `player.py` (FrameTable, ZipMemberFile
 """
 from __future__ import annotations
 
+import atexit
 import bisect
 import os
-import queue
 import struct
-import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
 
@@ -208,6 +218,79 @@ def read_video_info(source) -> tuple["mp4_info.Mp4Info | None", str | None]:
             pass
 
 
+_LIVE_THREADS: list = []             # converter QThreads that have been started and not ended: a QThread that is destroyed while it runs makes Qt abort the process, so
+                                     # they are kept here whatever happens to their player, and `atexit` ends them
+
+
+class _Converter(QObject):
+    """QVideoFrame -> QImage on a thread of Qt's (see the module text for why it must be one): `convert` is a slot that runs there, `done` goes back to the player."""
+    done = Signal(int, QImage, float, float, bool)     # index (-1 cleared, -2 matches no frame), picture (null if not converted), start ms, end ms, counted
+
+    def __init__(self, image_format: QImage.Format):
+        super().__init__()
+        self._fmt = image_format
+        self.stopped = False                             # set by close(): what is still queued is dropped
+
+    @Slot(int, QVideoFrame, float, float, bool)
+    def convert(self, idx: int, frame: QVideoFrame, start_ms: float, end_ms: float, counted: bool) -> None:
+        if self.stopped:
+            return
+        image = QImage()
+        if counted:
+            try:
+                image = frame.toImage()
+                if not image.isNull() and image.format() != self._fmt:
+                    image = image.convertToFormat(self._fmt)
+            except Exception:                                              # noqa: BLE001 - this thread must not die: the picture counts as not converted
+                image = QImage()
+        del frame
+        if not self.stopped:
+            try:
+                self.done.emit(idx, image, start_ms, end_ms, counted)
+            except RuntimeError:                                            # the player is being deleted
+                pass
+
+
+class _Jobs:
+    """`put((index, frame or None, start_ms, end_ms))` hands a picture to the converter thread, in order. (This was a queue.SimpleQueue in front of a Python thread; the
+    name and the call are kept because the tests put jobs in by hand.) It holds the player weakly, so that a dropped player is not kept alive by it."""
+
+    def __init__(self, player):
+        self._player = weakref.ref(player)
+
+    def put(self, job) -> None:
+        player = self._player()
+        if job is None or player is None:
+            return
+        idx, frame, start_ms, end_ms = job
+        player._to_converter.emit(idx, frame if frame is not None else QVideoFrame(), float(start_ms), float(end_ms), frame is not None)
+
+
+def _abandon(thread: QThread, converter: _Converter) -> None:
+    """A player that was dropped without close(): drop what is queued and ask its thread to end (the thread stays in `_LIVE_THREADS` until `atexit` or a later prune)."""
+    converter.stopped = True
+    try:
+        thread.quit()
+    except RuntimeError:
+        pass
+
+
+def _prune_threads() -> None:
+    _LIVE_THREADS[:] = [t for t in _LIVE_THREADS if not t.isFinished()]
+
+
+@atexit.register
+def _end_threads() -> None:
+    """Python is shutting down: every converter thread that is still running is asked to quit and waited for (bounded), so that no QThread is destroyed running."""
+    for thread in list(_LIVE_THREADS):
+        try:
+            thread.quit()
+            thread.wait(3000)
+        except RuntimeError:
+            pass
+    _prune_threads()
+
+
 class QtMultimediaPlayer(QObject):
     frameReady = Signal(int, QImage, float)           # frame index, picture, time in ms from the frame table (GUI thread)
     playingChanged = Signal(bool)                      # the user's intent changed (play / pause / the end of the video); internal runs forward do not count
@@ -218,6 +301,7 @@ class QtMultimediaPlayer(QObject):
     unavailable = Signal(int)                          # a picture that was asked for cannot be shown (it never arrives, or the player cannot open this video with this table)
     warning = Signal(str)                              # something about this video that the user should see (see `warnings`)
     _hop = Signal(int, QImage, float, float, bool)     # converter thread -> GUI thread: index (-1 cleared, -2 matches no frame), picture, start ms, end ms, counted
+    _to_converter = Signal(int, QVideoFrame, float, float, bool)   # GUI thread -> converter thread (queued): index, picture (invalid if it is not to be converted), start ms, end ms, counted
 
     def __init__(self, source, frame_ms, parent: QObject | None = None, *, loop: bool = False, audio: str = "off", cache_bytes: int = DEFAULT_CACHE_BYTES,
                  exact: bool = True, hardware_decoding: bool | None = None, image_format: QImage.Format = QImage.Format.Format_RGB32):
@@ -285,13 +369,22 @@ class QtMultimediaPlayer(QObject):
         self._pending = 0                              # pictures handed to the converter thread FOR CONVERSION and not yet back in the GUI thread (GUI thread only)
         self._jobs_pending = 0                         # every picture handed to the converter thread (converted or not) and not yet back: planning waits until it is 0
         self._released = False
-        self._jobs: queue.SimpleQueue = queue.SimpleQueue()
+        self._objects_gone = False                    # close(): Qt's player, sink and audio output are deleted and the zip is closed
+        self._thread_gone = False                     # close(): the converter thread has ended
+        self._deleting = False
+        self._jobs = _Jobs(self)
         self._backfill = BACKFILL
         self.frame_bytes = 0
         self._hop.connect(self._arrived)
 
         name = os.path.basename(str(getattr(source, "name", None) or source)) if not callable(source) else "video.mp4"
-        self._device = ZipMemberDevice(source)
+        self._device: ZipMemberDevice | None = None
+        try:
+            self._device = ZipMemberDevice(source)
+        except Exception as e:                                                     # noqa: BLE001 - the zip or file is gone, unreadable, or the source is not one: say so, never raise into the GUI
+            if self._failed is None:
+                self._failed = f"The video cannot be read: {str(e) or type(e).__name__}"
+                self._messages.append(("error", self._failed))
         self._mp = QMediaPlayer(self)
         self._sink = QVideoSink(self)
         self._mp.setVideoSink(self._sink)
@@ -309,8 +402,17 @@ class QtMultimediaPlayer(QObject):
         self._gate_timer.setSingleShot(True)
         self._gate_timer.timeout.connect(self._on_gate_timeout)
         self._sink.videoFrameChanged.connect(self._on_video_frame)                # Qt's video thread only queues the picture to the GUI thread (no Python in Qt's threads)
-        self._worker = threading.Thread(target=self._convert_loop, name="gazewake-convert", daemon=True)
-        self._worker.start()
+        self._converter = _Converter(self._fmt)                                    # the converter lives on a QThread of Qt's (see the module text): never a Python thread
+        self._thread = QThread()
+        self._thread.setObjectName("gazewake-convert")
+        self._converter.moveToThread(self._thread)
+        self._converter.done.connect(self._arrived)
+        self._to_converter.connect(self._converter.convert)
+        self._thread.finished.connect(self._on_converter_finished)
+        _prune_threads()
+        _LIVE_THREADS.append(self._thread)
+        self._finalizer = weakref.finalize(self, _abandon, self._thread, self._converter)
+        self._thread.start()
         app = QCoreApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.close)                                    # an application that quits without closing the player still shuts it down in order
@@ -475,13 +577,16 @@ class QtMultimediaPlayer(QObject):
 
     @Slot()
     def close(self, timeout_ms: int = 10000) -> None:
-        """Stop and release everything, and return when it is done (a nested event loop runs until Qt's objects are deleted; `released` is emitted).
+        """Stop and release everything, and return when it is done (a nested event loop runs until the converter thread has ended and Qt's objects are deleted;
+        `released` is emitted). If something does not end within `timeout_ms` the call returns anyway and `isReleased` stays False.
 
-        Qt's player is deleted by deleteLater inside that loop, never stopped by a blocking call from Python: such a call, made with the GIL held, would wait for
-        Qt's threads (the one that reads the zip calls into Python) while those wait for the GIL, and the program would hang (measured: 1 hang in 3 runs of 40
-        open-play-close cycles with that design, none in 20 runs with this one). Also never leave the process right after closing without this wait: Qt's threads
-        would still be alive while Python shuts down (measured: a crash at exit in 1 of 3 runs). An application that quits without closing is covered by
-        `aboutToQuit`, which closes the player the same way."""
+        Order: the converter thread is asked to quit (it holds copies of pictures: it is gone before the player's objects), then Qt's player, sink and audio output are
+        deleted by deleteLater inside the nested loop, and the zip is closed last. Nothing here is a blocking Qt call made with the GIL held (an earlier design that stopped
+        Qt's player by a blocking call from Python hung 1 of 3 runs of 40 open-play-close cycles: Qt's demux thread calls back into Python to read the zip). The converter
+        thread must end through Qt's own thread-finish path (it is a QThread: see the module text), never as a Python thread that called toImage (the real hang of
+        `close()` and of the process exit on the real Windows platform plugin). Never leave the process right after closing without this wait: Qt's threads would still
+        be alive while Python shuts down (measured: a crash at exit in 1 of 3 runs). An application that quits without closing is covered by `aboutToQuit`, which
+        closes the player the same way."""
         if self._closed:
             self._wait_released(timeout_ms)
             return
@@ -492,34 +597,65 @@ class QtMultimediaPlayer(QObject):
             self._sink.videoFrameChanged.disconnect(self._on_video_frame)
         except (RuntimeError, TypeError):
             pass
-        self._jobs.put(None)
-        self._worker.join(10.0)                                            # the converter thread holds copies of pictures: it is gone before the player is
+        self._converter.stopped = True                                     # what is still queued for the converter is dropped
         self._cache.clear()
         self._last = None
-        mp, sink, audio, device = self._mp, self._sink, self._audio, self._device
-
-        def gone(*_args):
-            device.close()
-            self._released = True
-            try:
-                self.released.emit()
-            except RuntimeError:                                            # the process is exiting and this object is gone too
-                pass
-        try:
-            mp.destroyed.connect(gone)
-        except RuntimeError:
-            gone()
+        if QCoreApplication.instance() is None:                            # no event loop can run: end the thread by hand
+            self._thread.quit()
+            self._thread_gone = self._thread.wait(3000)
+            self._finalizer.detach()
+            _prune_threads()
+            self._objects_deleted()
             return
-
-        def delete_all():                                                  # inside the loop below, so that the deletion is delivered to that loop
-            for obj in (mp, sink, audio):
-                if obj is not None:
-                    try:
-                        obj.deleteLater()
-                    except RuntimeError:
-                        pass
-        QTimer.singleShot(0, delete_all)
+        try:
+            self._mp.destroyed.connect(self._objects_deleted)
+        except RuntimeError:
+            self._objects_deleted()
+            return
+        QTimer.singleShot(int(timeout_ms * 0.4), self._start_deleting)     # the converter did not end in time (a hung toImage): go on without it, as the first designs did
+        self._thread.quit()                                                # `finished` arrives in the nested loop below, and starts the deletion
         self._wait_released(timeout_ms)
+
+    @Slot()
+    def _on_converter_finished(self) -> None:
+        """GUI thread: the converter thread has left its event loop (what remains for it is the end of the thread itself, which `wait` covers)."""
+        try:
+            self._thread_gone = self._thread.wait(3000)
+        except RuntimeError:
+            self._thread_gone = True
+        if self._thread_gone:
+            self._finalizer.detach()
+            _prune_threads()
+        if self._closed:
+            self._start_deleting()
+            self._maybe_released()
+
+    def _start_deleting(self) -> None:
+        """Delete Qt's player, sink and audio output (once). Called from the nested loop of close(), so that the deletion is delivered to that loop."""
+        if self._deleting:
+            return
+        self._deleting = True
+        for obj in (self._mp, self._sink, self._audio):
+            if obj is not None:
+                try:
+                    obj.deleteLater()
+                except RuntimeError:
+                    pass
+
+    def _objects_deleted(self, *_args) -> None:
+        if self._device is not None:
+            self._device.close()
+        self._objects_gone = True
+        self._maybe_released()
+
+    def _maybe_released(self) -> None:
+        if self._released or not (self._objects_gone and self._thread_gone):
+            return
+        self._released = True
+        try:
+            self.released.emit()
+        except RuntimeError:                                                # the process is exiting and this object is gone too
+            pass
 
     def _wait_released(self, timeout_ms: int) -> None:
         if self._released or QCoreApplication.instance() is None:
@@ -552,10 +688,13 @@ class QtMultimediaPlayer(QObject):
             self.warning.emit(text)
 
     def _fail(self, text: str) -> None:
-        """This video cannot be shown correctly here: stop, say so, and answer every request with `unavailable` from now on."""
+        """This video cannot be shown (correctly) here: stop, say so ONCE, answer every request that is waiting (the one in progress and the newest one behind it) and every
+        later one with `unavailable`, and `settled` after each; a playing player is told that it stopped (`playingChanged(False)`). Never raises."""
         if self._failed is not None:
             return
         self._failed = text
+        waiting = [i for i in (self._goal if self._goal_emit else None, self._next_goal) if i is not None]
+        was_playing = self._intent_play
         self._goal = self._next_goal = None
         self._op = None
         self._steady = False
@@ -567,6 +706,13 @@ class QtMultimediaPlayer(QObject):
         except RuntimeError:
             pass
         self._error(text)
+        if was_playing and not self._closed:
+            self.playingChanged.emit(False)
+        for index in dict.fromkeys(waiting):                                       # (once for each picture that was asked for)
+            self._answer_unavailable(index)
+        if was_playing and not waiting and not self._closed:                         # (a player that was playing is idle now: that is what `settled` says)
+            self._settled = True
+            self.settled.emit(self._shown)
 
     def _answer_unavailable(self, index: int) -> None:
         self.stats.unavailable += 1
@@ -693,7 +839,7 @@ class QtMultimediaPlayer(QObject):
             self.settled.emit(self._shown)
 
     def _give_up(self, g: int) -> None:
-        """The goal cannot be reached (Qt never delivers the picture, or does not stay where it was put). A request: a plain error and `unavailable`, nothing is shown in
+        """The goal cannot be reached (Qt may not deliver the picture, or does not stay where it was put). A request: a plain error and `unavailable`, nothing is shown in
         its place and the picture that is on the screen stays. Positioning for playing on: a plain error, and playing goes on from where Qt is."""
         was_request = self._goal_emit
         self._goal = None
@@ -701,7 +847,7 @@ class QtMultimediaPlayer(QObject):
         self._watchdog.stop()
         if was_request:
             self.stats.unavailable += 1
-            self._error(f"Picture {g} of the video could not be shown (the video and the frame table may not belong together, or Qt does not deliver this picture).")
+            self._error(f"Picture {g} of the video could not be shown (the video and the frame table may not belong together, or Qt may not deliver this picture).")
             self.unavailable.emit(g)
         else:
             self.stats.position_failed += 1
@@ -793,7 +939,8 @@ class QtMultimediaPlayer(QObject):
         if self._closed or self._failed is not None:
             return
         if not self._ready:
-            self._error("The video did not start (no picture arrived).")
+            self._fail(f"The video did not start: no picture arrived within {OPEN_TIMEOUT_MS / 1000:g} seconds. It may be damaged, cut short, or in a format that "
+                       f"Qt Multimedia cannot play.")
             return
         self.stats.timeouts += 1
         g = self._goal
@@ -890,29 +1037,6 @@ class QtMultimediaPlayer(QObject):
             self.stats.nudge_skips += 1
             self._nudge_level, self._nudge_ok = min(self._nudge_level + 1, len(NUDGE_RATES) - 1), 0
             self._retries += 1
-
-    def _convert_loop(self) -> None:
-        """The converter thread (ours, not Qt's): QVideoFrame -> QImage (Qt releases the GIL in toImage), then back to the GUI thread in order."""
-        while True:
-            job = self._jobs.get()
-            if job is None:
-                return
-            idx, frame, start_ms, end_ms = job
-            counted, job = frame is not None, None                       # (the job tuple must not keep the picture alive)
-            image = QImage()
-            if frame is not None:
-                try:
-                    image = frame.toImage()
-                    if not image.isNull() and image.format() != self._fmt:
-                        image = image.convertToFormat(self._fmt)
-                except Exception:                                              # noqa: BLE001 - this thread must not die: the picture counts as not converted
-                    image = QImage()
-                del frame
-            if not self._closed:
-                try:
-                    self._hop.emit(idx, image, start_ms, end_ms, counted)
-                except RuntimeError:                                            # the player is being deleted
-                    return
 
     @Slot(int, QImage, float, float, bool)
     def _arrived(self, idx: int, image: QImage, start_ms: float, end_ms: float, counted: bool) -> None:
@@ -1019,7 +1143,7 @@ class QtMultimediaPlayer(QObject):
         elif status == S.EndOfMedia and not self._loop:
             self._on_end()
         elif status == S.InvalidMedia:
-            self._error("The video cannot be played by Qt Multimedia (it may use a format that is not supported).")
+            self._cannot_open(None)
 
     def _on_end(self) -> None:
         if self._failed is not None:
@@ -1046,7 +1170,21 @@ class QtMultimediaPlayer(QObject):
             self._idle()
 
     def _on_qt_error(self, error, message: str) -> None:
-        self._error(message or "The video cannot be played by Qt Multimedia.")
+        if self._closed:
+            return
+        if self._ready:
+            self._error(message or "The video cannot be played by Qt Multimedia.")      # a picture came before: an error now is about one place in the video (the watchdog and the
+            return                                                                      # seek limit decide whether its picture can be shown)
+        self._cannot_open(message)
+
+    def _cannot_open(self, why: str | None) -> None:
+        """Qt says (an error, or the status InvalidMedia) that it cannot open the video and no picture has come: the player fails, one message however many reports come."""
+        if self._failed is not None:
+            return
+        if self._ready:
+            self._error("The video cannot be played by Qt Multimedia (it may use a format that is not supported).")
+            return
+        self._fail(f"The video cannot be opened by Qt Multimedia{f' ({why})' if why else ''}. It may be damaged, cut short, or in a format that is not supported.")
 
     def _error(self, text: str) -> None:
         if not self._closed:

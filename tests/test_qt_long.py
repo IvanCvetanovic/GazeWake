@@ -65,7 +65,7 @@ def tearDownModule():
 
 def qt_app():
     from gazewake_qt import appearance
-    appearance.prepare_offscreen()
+    appearance.prepare_offscreen(screen=appearance.SELFTEST_SCREEN)         # the windows made here open at 1480 x 940: a big virtual screen, named here (the platform's own is 800 x 800)
     return appearance.make_app()
 
 
@@ -349,6 +349,49 @@ class LoadingLongRecordings(unittest.TestCase):
             self.assertEqual(list(x.t_ms), list(y.t_ms), x.id)
             self.assertEqual(list(x.v), list(y.v), x.id)
 
+    def test_the_imu_table_of_30_minutes_is_read_in_pieces_and_every_piece_is_a_real_step_of_the_bar(self):
+        """The bar's IMU phase is real progress: one report after each piece (data.IMU_PIECE_CELLS numbers), by the share of the table's bytes that is parsed; the loaded recording is
+        the one that the whole table gives (nothing about the pieces shows in the result)."""
+        prefix = "Reading the movement (IMU) table"
+        reports, asks = [], []
+        lr = data.load_all(STATE["zip30"], progress=lambda f, text, rows, nbytes: reports.append((f, text, rows, nbytes, len(asks))), cancelled=lambda: asks.append(1) and False)
+        imu = [i for i, r in enumerate(reports) if r[1].startswith(prefix)]
+        pieces = len(imu) - 1
+        self.assertGreater(len(imu), 5, "more than five steps of the bar while the table is read (the stage's start and one per piece)")
+        self.assertEqual(imu, list(range(imu[0], imu[0] + len(imu))))
+        self.assertEqual(pieces, 6, "a 30 minute table (180,000 rows of 16 columns) in pieces of 500,000 numbers is six pieces")
+        fractions = [reports[i][0] for i in imu]
+        self.assertTrue(all(b > a for a, b in zip(fractions, fractions[1:])), fractions)
+        shares = [int(reports[i][1].rsplit(" - ", 1)[1].rstrip(" %")) for i in imu[1:]]
+        self.assertEqual(shares, sorted(set(shares)))
+        self.assertEqual(shares[-1], 100)
+        self.assertAlmostEqual(reports[imu[-1] + 1][0], fractions[-1], places=9, msg="the end of the table is where the next stage starts: no jump")
+        self.assertEqual(reports[imu[-1] + 1][4] - reports[imu[0]][4], pieces + 1, "cancelled() is asked before each piece, and once before the next step")
+        allf = [r[0] for r in reports]
+        self.assertEqual(allf, sorted(allf))
+        self.assertEqual(allf[-1], 1.0)
+        first = STATE["loaded30"]
+        self.assertEqual([t.id for t in lr.rec.tracks], [t.id for t in first.rec.tracks])
+        for a, b in zip(lr.rec.tracks, first.rec.tracks):
+            self.assertEqual(a.t_ms.tobytes(), b.t_ms.tobytes(), a.id)
+            self.assertEqual(a.v.tobytes(), b.v.tobytes(), a.id)
+
+    def test_the_imu_tracks_of_30_minutes_in_six_pieces_are_the_tracks_of_one_parse_of_the_whole_table(self):
+        import zipfile
+        from gazewake import signals as signal_files
+        with zipfile.ZipFile(STATE["zip30"]) as zf:
+            name = next(n for n in zf.namelist() if n.lower().endswith("imu.csv"))
+            whole = signal_files.parse_signals(zf.read(name), "UTC", name="imu")
+        start = STATE["loaded30"].rec.start_ns
+        imu = [t for t in STATE["loaded30"].rec.tracks if t.group == "IMU"]
+        self.assertEqual([t.id for t in imu], [t.id for t in whole])
+        self.assertGreater(len(whole.t_ns), 170_000)
+        t_ms = array.array("d", ((ns - start) / 1e6 for ns in whole.t_ns))
+        for mine, theirs in zip(imu, whole):
+            self.assertEqual(mine.t_ms.tobytes(), t_ms.tobytes(), mine.id)
+            self.assertEqual(mine.v.tobytes(), theirs.v.tobytes(), mine.id)
+            self.assertEqual((mine.kind, mine.dt_ms), (theirs.kind, theirs.dt_ms), mine.id)
+
 
 # ------------------------------------------------------------------------------------------------------------------------------ the package rules
 class PackageRulesForTheNewFiles(unittest.TestCase):
@@ -517,6 +560,38 @@ class PlayerFactory(unittest.TestCase):
         rich.close()
         self.assertTrue(bare.player.closed and rich.player.closed)
 
+    def test_a_player_that_only_gives_the_number_is_asked_for_its_reason(self):
+        """The Qt Multimedia player's `unavailable` carries the picture's number only and has `unavailable_reason(index)`: the controller passes that reason on (made a sentence), so
+        that the view says why instead of its generic text. A reason that comes with the signal is not replaced, and a player without the method gives the empty reason."""
+        from gazewake_qt.controller import Controller
+        from PySide6.QtCore import Signal
+        app = qt_app()
+        rec = STATE["loaded30"].rec
+
+        class Numbered(helpers.FakePlayer):
+            unavailable = Signal(int)
+
+            def unavailable_reason(self, index):
+                return {5: "the video file ends here: it was cut short", 6: "Already a sentence.", 7: None, 8: "   "}.get(index)
+
+        class Raising(Numbered):
+            def unavailable_reason(self, index):
+                raise RuntimeError("Internal C++ object already deleted.")
+
+        class Plain(helpers.FakePlayer):
+            unavailable = Signal(int)
+
+        for player_class, expected in ((Numbered, {5: "The video file ends here: it was cut short.", 6: "Already a sentence.", 7: "", 8: "", 9: ""}),
+                                       (Raising, {5: "", 9: ""}), (Plain, {5: "", 9: ""})):
+            ctl = Controller(rec, player=player_class(rec.frame_ms), tracks=STATE["loaded30"].tracks)
+            got = []
+            ctl.pictureUnavailable.connect(lambda i, why: got.append((i, why)))
+            for index in expected:
+                ctl.player.unavailable.emit(index)
+            helpers.drain(app)
+            self.assertEqual(dict(got), expected, player_class.__name__)
+            ctl.close()
+
 
 # ------------------------------------------------------------------------------------------------------------------------------ the worker thread
 @unittest.skipUnless(HAVE_QT, "PySide6 is needed")
@@ -593,6 +668,38 @@ class WorkerThreadLoading(unittest.TestCase):
         self.assertEqual(len(events), mark, "after cancel() nothing arrives: no progress, no result, no error")
         self.assertIsNone(loader.result)
         loader.cancel()                                                             # twice, and after the end: harmless
+
+    def test_a_cancel_inside_the_imu_table_of_30_minutes_is_answered_within_one_piece_and_the_table_is_not_read_to_its_end(self):
+        """Counted, not timed, and not racing the worker: the SECOND piece of the table is held (an Event, not a sleep) while the cancel is made, then released; the worker must end
+        after that piece without starting a third (of six)."""
+        from unittest import mock
+        from gazewake_qt.loader import Loader
+        loader = Loader(STATE["zip30"])
+        started, entered, gate = [], threading.Event(), threading.Event()
+        real = data.signal_files.parse_signals
+
+        def counting(*args, **kwargs):
+            if kwargs.get("name") == "imu":
+                started.append(1)
+                if len(started) == 2:
+                    entered.set()
+                    if not gate.wait(60):
+                        raise AssertionError("the test never released the second piece")
+            return real(*args, **kwargs)
+        try:
+            with mock.patch.object(data.signal_files, "parse_signals", counting):
+                loader.start()
+                self.assertTrue(helpers.wait_until(self.app, entered.is_set, 120.0), "the second piece of the IMU table is being parsed (the first one is done)")
+                loader.cancel()
+                self.assertTrue(loader.is_cancelled)
+                gate.set()
+                self.assertTrue(loader.wait(60.0), "the worker ends at its next check (a bound for a failure, not a claim about time)")
+        finally:
+            gate.set()
+        self.assertEqual(len(started), 2, "the cancel was answered within one piece: the held piece was finished, a third was never started (the table has six)")
+        helpers.drain(self.app)
+        self.assertIsNone(loader.result)
+        self.assertIsNone(loader.error)
 
     def test_closing_the_loading_window_during_a_load_does_not_wait_and_does_not_crash(self):
         from gazewake_qt import appearance

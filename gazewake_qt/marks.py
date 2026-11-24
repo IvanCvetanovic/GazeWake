@@ -17,6 +17,13 @@ model's own state is only touched there). A change that arrives while a save run
 browser viewer: `Conflict`) the newer content is taken over and the unsaved changes are merged into it as the browser viewer does (what I added or edited stays, what I
 deleted stays deleted unless the other window had changed that mark, what only the other window has stays) and a plain sentence says so. A disk problem (`StoreError`)
 leaves the marks in memory, says "Not saved: <reason>" and tries again every few seconds and on the next change. Nothing is ever dropped silently.
+
+Two windows that save in the same few milliseconds are kept apart by the save lock of the shipped store (annotations.SaveLock, held by `replace` from "look at the file" to
+"the new file is in place"): the second one waits, then finds the first one's file and gets `Conflict`, so it is merged as above. Without that lock both would pass the
+revision check and the second write would silently replace the first (the revision check alone leaves that gap). A lock that stays held for more than
+annotations.SAVE_LOCK_WAIT_S seconds ends as a `StoreError` ("Another GazeWake window is saving these notes right now. Try again in a moment.") and is tried again like any
+disk problem. Closing runs a save on the window's own thread (`flush`), so a lock held by another program can make a close wait that long (about 5 s) on top of `timeout`.
+This program takes no InstanceLock (the browser viewer does): both can run on one folder and the save lock and the revision check keep them apart.
 """
 from __future__ import annotations
 
@@ -36,7 +43,7 @@ from gazewake import annotations
 from gazewake.annotations import Conflict, StoreError
 
 __all__ = ["MarkStore", "DEFAULT_LANE", "DEFAULT_PRESETS", "DEFAULT_SPAN_MS", "MIN_SPAN_MS", "GENERATED_PREFIX", "is_generated", "check_item", "merge_lists", "parse_time",
-           "new_id", "NO_LABEL", "STATES"]
+           "new_id", "NO_LABEL", "STATES", "UNDO_GONE_TEXT"]
 
 DEFAULT_LANE = "Annotation"                                        # the lane of the browser viewer's marks (the word is in the saved file)
 DEFAULT_PRESETS = ("Sun", "Shade", "Crossing", "Waiting", "Indoors", "Talking", "Phone", "Rest", "Other")        # keys 1 to 9, as in the browser viewer
@@ -49,6 +56,7 @@ RETRY_MS = 5000
 UNDO_LIMIT = 1000                                                  # steps (a step is a shallow copy of the list: the item dicts are shared and never changed)
 MAX_CONFLICT_ROUNDS = 5                                            # a save that keeps meeting newer content gives up (and says so) after this many rounds in a row
 STATES = ("saved", "saving", "error", "off")
+UNDO_GONE_TEXT = "You can no longer undo what you did before this."            # said after a merge: the undo steps were made on the old list and are given up
 PRESET_SETTING = "marks/presets"
 _B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 _NO_ID = "This recording has no identifier, so GazeWake cannot tell it from others and cannot keep marks for it."
@@ -194,13 +202,15 @@ class MarkStore(QObject):
     _wake = Signal()                         # a save has ended (queued from the worker thread)
 
     def __init__(self, key_source: str | None, folder=None, *, duration_ms: float, tz: str = "UTC", t0_ns: int = 0, settings=None, debounce_ms: int = DEBOUNCE_MS,
-                 retry_ms: int = RETRY_MS, off_reason: str = "", parent: QObject | None = None):
+                 retry_ms: int = RETRY_MS, off_reason: str = "", zone_note: str = "", parent: QObject | None = None):
         """`key_source`: what the file is named after (annotations.store_key of it; the recording id, see server.store_key_source), None = this recording has none.
         `folder`: the annotations folder (default annotations.default_folder()). `duration_ms`: the recording's length (marks are kept inside it). `tz`, `t0_ns`: for the CSV
-        file. `settings`: an object with value() and setValue() (a QSettings) that keeps the label presets (not the marks file); without one they stay in memory."""
+        file; `zone_note`: the one plain sentence that says the CSV clock times are UTC because the zone asked for could not be used ("" = nothing to say; shown once in the
+        status bar through `notices`, and in the export sentence). `settings`: an object with value() and setValue() (a QSettings) that keeps the label presets (not the marks file); without one they stay in memory."""
         super().__init__(parent)
         self.duration_ms = float(duration_ms)
         self.tz, self.t0_ns = tz, int(t0_ns)
+        self.zone_note = str(zone_note or "")
         self._settings = settings
         self._debounce_ms, self._retry_ms = int(debounce_ms), int(retry_ms)
         self._key_source = key_source
@@ -238,6 +248,8 @@ class MarkStore(QObject):
             self._switch_off(off_reason, permanent=True)
         else:
             self._open()
+        if self.zone_note and self.zone_note not in self.notices:
+            self.notices.append(self.zone_note)                          # said once, in the status bar of the window (the export sentence repeats it where it matters)
 
     # ---------------------------------------------------------------------------------------------------------------------------- making one for a recording
     @classmethod
@@ -247,13 +259,14 @@ class MarkStore(QObject):
         from gazewake.server import store_key_source
         session = getattr(rec, "session", None)
         if session is None:
-            return cls(None, folder, duration_ms=rec.duration_ms, t0_ns=rec.start_ns, settings=settings, off_reason=_NO_ID, **options)
+            return cls(None, folder, duration_ms=rec.duration_ms, t0_ns=rec.start_ns, settings=settings, off_reason=_NO_ID, zone_note=getattr(rec, "tz_note", ""), **options)
         try:
             source = store_key_source(session)
             reason = ""
         except StoreError as e:
             source, reason = None, str(e)
-        return cls(source, folder, duration_ms=rec.duration_ms, tz=getattr(session, "tz", "UTC"), t0_ns=rec.start_ns, settings=settings, off_reason=reason, **options)
+        return cls(source, folder, duration_ms=rec.duration_ms, tz=getattr(session, "tz", "UTC"), t0_ns=rec.start_ns, settings=settings, off_reason=reason,
+                   zone_note=getattr(rec, "tz_note", ""), **options)
 
     def _switch_off(self, reason: str, *, permanent: bool = False) -> None:
         self._file, self.path = None, None
@@ -748,7 +761,8 @@ class MarkStore(QObject):
                 self._retry.start(self._retry_ms)
 
     def _merge_with_file(self, because: str, *, unsaved: bool) -> None:
-        """Somebody else saved: take their content over and put my unsaved changes into it (merge_lists). The undo steps are given up (they were made on the old list)."""
+        """Somebody else saved: take their content over and put my unsaved changes into it (merge_lists). The undo steps are given up (they were made on the old list)
+        and the sentence says so; a drag that is under way is given up too (its mark goes back where it was, nothing is said)."""
         try:
             doc = self._file.document()
         except Exception:                                           # noqa: BLE001 - document() serves memory when the file cannot be read; anything else: try again later
@@ -756,13 +770,15 @@ class MarkStore(QObject):
             self._set_status("error", "Not saved: the saved marks cannot be read right now.")
             self._retry.start(self._retry_ms)
             return
+        if self._live is not None:                                  # a drag is under way: it is given up, the mark goes back where it was and the move is not saved (it would be
+            self._items, self._live = self._live, None              # kept in memory but never written: the drag's own save comes at its end, which finds nothing to save)
         server = list(doc["items"])
         merged, kept = merge_lists(self._synced, self._items, server)
         to_send = unsaved and not _same_set(merged, server)
-        self._live = None
         self._revision, self._synced = int(doc["revision"]), server
         self._items = sorted(merged, key=sort_key)
         self._version += 1
+        had_history = bool(self._undo or self._redo)
         self._undo.clear()
         self._redo.clear()
         if self._selected is not None and self.get(self._selected) is None:
@@ -777,6 +793,8 @@ class MarkStore(QObject):
             names = ", ".join(f'"{k["label"] or NO_LABEL}"' for k in kept[:3])
             parts.append(f"{'A mark' if len(kept) == 1 else str(len(kept)) + ' marks'} that you deleted ({names}) {'was' if len(kept) == 1 else 'were'} kept, "
                          "because the other window had changed it.")
+        if had_history:
+            parts.append(UNDO_GONE_TEXT)
         self._say("warn" if kept else "info", " ".join(parts))
         if self._file.load_note and self._file.load_note not in self.notices:
             self.notices.append(self._file.load_note)

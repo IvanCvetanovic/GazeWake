@@ -31,22 +31,33 @@ What the window does now (tested on made-up recordings and the public PyNeon sam
 Known problems (the independent re-check of the decoder on 2026-11-23 found the accuracy gate sound: 86 runs, 49,724 pictures, none wrong):
 - Qt's own error before the first picture still makes the player failed for good, and the owner has not accepted that (see "Videos that are cut short, the open timeout, Qt's own verdict
   and sound"). A video that Qt cannot open at all (junk, empty, no index, a codec it has no decoder for) is answered at once.
-- 10 bit H.264 opens in Qt but no picture could be shown: in the one test made (a request for picture 3) the player was not `failed` and the request was answered `unavailable`; the other pictures
-  were not tried and the cause (the pictures cannot be converted to a QImage) was not looked at. It was found while looking for videos that only Qt can refuse and is not handled.
-- A video that is cut short is only recognised from its index, so only when the index (moov) is whole; the index of a fragmented MP4 does not hold the pictures, and such a video behaves as
-  it did before. With the index first and whole the cut part is answered at once and the rest plays exactly (the player was tested on made-up clips; the layout and the rule of what is lost
-  were also checked on the index of the public samples; the owner's own recordings were never looked at).
+- 10 bit video (H.264 High 10, H.265 Main 10) is refused at open since round 5 (see "Decoder leftovers of the leftovers"): Qt hands out such pictures as YUV420P10 and cannot convert them to a QImage.
+  Before, every request ended `unavailable` after 4 seeks of 8 s each (about 32 s) and the player was not `failed`. Other codecs with more than 8 bits (VP9 profile 2, AV1) and a video whose
+  parameter set cannot be read were not tried.
+- A video that is cut short is only recognised from its index, so only when the index (moov) is whole; the index of a fragmented MP4 does not hold the pictures, so a fragmented file that is
+  cut is NOT handled (it behaves as it did before round 4; left as it is on purpose). With the index first and whole the cut part is answered at once and the rest plays exactly (the player
+  was tested on made-up clips; the layout and the rule of what is lost were also checked on the index of the public samples; the owner's own recordings were never looked at). The cut handling
+  assumes that the sound and the pictures are interleaved in time: a cut file that stores its sound in a block apart from its pictures is refused at open (round 5).
 - Every H.265 video is decoded by software and shown with a note that its colour range is not read: `mp4_info.py` does not parse H.265 parameter sets (see "Choosing hardware or software decoding").
 - Window size: the window now fits the screen at the scalings and sizes that the tests try (tests/test_qt_display.py; a compact layout for small screens), but the independent check found a band
   that the tests missed: at 1920x1080 with 125 % scaling (a 1536x816 area) and at 1600x900 the timeline rows are cut by about 55 px in the standard layout, and the playback bar's minimum width keeps
   1280x720 and 1366x768 at 200 % from fitting. The second monitor, a screen that is unplugged while the program runs and a change of the Windows scale at run time are tested with fake
   screen lists only; a 4K laptop at 200 %, Linux and macOS were never tried (one screen, no other machines).
-- Marks (hand notes on the timeline, kept in the same annotation file as the browser viewer) and a map (the GPS route without map tiles, from a GPX file) exist since 2026-11-24, see below. Known
-  problems of the independent checks: two windows saving within the same few milliseconds can still lose a mark silently (the stamp check only protects saves that follow each other; the fix is a
-  file lock in the shipped annotation store, not done yet); text typed into the Marks form and not confirmed is lost when the window is closed; the CSV clock columns are in UTC while the browser
-  viewer uses its default zone; with "follow" on the map cannot be panned; at 125 % and 150 % scaling the last pixel row and column of the map may be unpainted; the GPS speed signal does not appear
-  when a GPX is attached after the window is open; there is no shift field for a route whose phone clock is off. There are no analysis panels yet (areas of interest, stimulus, face, voice, survey,
-  comparison, live, statistics): the vertical slice is the video, the gaze, the timeline, the marks and the map.
+- Marks (hand notes on the timeline, kept in the same annotation file as the browser viewer), the map (the GPS route without map tiles, from a GPX file), the wristband and air-sensor tracks
+  (heart rate, skin temperature ... from the Urban Heat database) exist since 2026-11-24. Round 5 (same day) fixed what the first independent checks found: two windows saving at the same
+  moment no longer lose a mark (a file lock in the shipped annotation store, tests/test_annotations_lock.py), unconfirmed text in the Marks form is saved at close, the CSV clock columns use the
+  browser viewer's zone (--tz), the map follow/pan, fractional scaling, the GPS speed signal, the route shift field (also with a decimal comma), the standard layout at 1920x1080 with 125 %,
+  the playback bar, real IMU progress, non-interleaved sound, damaged sound indexes, 10 bit video, the reason shown for a picture that is not available. The second independent check
+  still found these (not fixed; the owner stopped the work after round 5): a saved standard layout restored on a laptop screen under about 560 logical px high is 97-129 px taller than the
+  screen, and a window that fills a small screen grows past it when a mark lane, a track or a dock is added later; 1280x720 and 1366x768 at 200 % cannot fit in height; the compact
+  layout starts below about 1200x979 (stricter than needed); IMU pieces are parsed one by one, so a duplicate or out-of-order time at a piece boundary is not sorted out as in one big
+  parse; the sentences of the route that was replaced stay in the map's status tooltip, and a reference-only route replaces a good one; the interleave limit of 10 s for cut-short
+  videos is probably too generous at 1600x1200 (the owner's recordings alternate sound and pictures chunk by chunk, so they are not affected), a crafted key-frame table can freeze the
+  window for a long time, and Qt's own refusal of a video before its first picture is still final. There are no analysis panels yet (areas of interest, stimulus, face, voice, survey,
+  comparison, live, statistics): the vertical slice is the video, the gaze, the timeline, the marks, the map and the wristband tracks.
+- The Urban Heat database (`--db FILE`, else the first `database/build/urban_heat.sqlite` found in the folder of the zip and up to 8 folders above it, as the browser viewer finds it) gives the
+  wristband, air sensor and weather columns as tracks (per-minute values). Without it the signals list shows only the eye tracker and the movement sensor. Heart rate and wrist skin
+  temperature are ticked by default when they exist. The raw wristband CSV files of a participant's empatica folder cannot be read directly (no time column), by the browser viewer either.
 
 Fixed on 2026-11-23: the regression test of failure 1 of the Qt Multimedia player, in class FailuresOfTheIndependentCheck of tests/test_qt_decoder.py:
 
@@ -118,25 +129,34 @@ What is done now:
   inside those bytes (None: the video is whole), and `lost[n]` is 1 for picture n (its number in the shown order, its row in the frame table). The rule is CONSERVATIVE: a picture is lost
   when its own sample is not completely in front of `end`, or when any sample from the key frame that starts its group of pictures up to it (in stream order) is not; so a B-frame, which is
   stored after the pictures it needs, is covered, and in a video with leading pictures (an open GOP) also every sample of the group before is needed. It is NOT a promise that every picture
-  that is not lost is delivered by every decoder. A layout that does not add up (the chunks do not hold all the samples) gives no layout and a note; nothing is guessed. A fragmented MP4 has
-  none (its pictures are not in the index): nothing is known about it, so it behaves as before.
-- The layout was compared with PyAV's packet positions and sizes on 15 whole files: the six recipes of `qt_clips` (neon_like, cloud_like, cloud_like_b, open_gop_like, hevc_like, full_range_like),
-  a clip with an AAC track, a clip at constant frame rate, a remux with the index last, and the five public samples; all equal, nothing lost in any (`tests/test_mp4_info.py` runs six of these, and the
-  samples when GAZEWAKE_SAMPLE_ZIP_DIR is set). On copies cut at 30, 60 and 90 % the lost pictures equal what a second implementation of the rule gets from PyAV's packets
-  (`CutVideosAgainstPyAV`).
+  that is not lost is delivered by every decoder. A layout that does not add up (the chunks do not hold all the samples) gives no layout and a note; nothing is guessed. A fragmented MP4 gives
+  a `Lost` of no pictures at all (`count` 0, `end` None: the sample tables of its index are empty), NOT None as an earlier docstring said (test `FragmentedFile`): nothing is known about it, so it
+  behaves as before and a fragmented file that is cut is not handled. Round 5 adds two rules (see "Decoder leftovers of the leftovers"): a sample that claims more bytes than the file has although a
+  whole sample lies after it is the index lying and is no cut (`Lost.ignored`, `Lost.is_cut`), and a cut file whose sound lies apart from its pictures is refused at open.
+- The layout was compared with PyAV's packet positions and sizes on 14 whole files in a one-off run of round 4 (the six recipes of `qt_clips`: neon_like, cloud_like, cloud_like_b, open_gop_like,
+  hevc_like, full_range_like; a clip with an AAC track, a clip at constant frame rate, a remux with the index last, and the five public samples; all equal, nothing lost in any; that run is not
+  repeated and not in the repository). `tests/test_mp4_info.py` repeats it on 12 of them: five recipes (not full_range_like), the remux with the index last, one AAC clip
+  (`qt_bench.make_audio_clip`, short) and the five public samples when GAZEWAKE_SAMPLE_ZIP_DIR is set (the clip at constant frame rate and full_range_like are not in the tests; the earlier text said
+  "15 files" and "six of these"). On copies cut at 30, 60 and 90 % the lost pictures equal what a second implementation of the rule gets from PyAV's packets (`CutVideosAgainstPyAV`).
 - `qt_player.py`: a request for a lost picture is answered at once, where a request becomes the goal in progress (`_answer_lost_goals`, called from `_pump`; so it keeps its place behind the
   request that is still being served and is replaced by a newer one like any other): an error with the plain reason ("Picture N cannot be shown: the video file ends here: it was cut short."),
   then `unavailable(N)`, then `settled`; no seek, no timeout (`stats.seeks` and `stats.timeouts` do not move; the tests assert that, and a bound of 3 s per request that only bounds a failure). The
   reason is also `player.unavailable_reason(index)`; the signal `unavailable(int)` is unchanged. A player that is playing goes on playing; at the cut the end of the video is the last picture
-  that exists (`_last_playable`): it stays on the screen, `playingChanged(False)` and `finished` come. A lost picture is never converted or kept, whatever Qt delivers. A warning ("This video
-  file is cut short: it holds N of its M pictures, and the pictures from number K on (about S s into the recording) cannot be shown.") is sent once at open. A cut that leaves no picture refuses the
-  video at once ("The video file ends before its first picture: it was cut short.").
+  that exists (`_last_playable`): it stays on the screen, `playingChanged(False)` and `finished` come. A lost picture is never converted or kept, whatever Qt delivers. A warning is sent once at open: when the
+  lost pictures are the last ones, "This video file is cut short: it holds N of its M pictures, and the pictures from number K on (about S s into the recording) cannot be shown."; when a video
+  that stores its pictures out of order loses pictures in the middle (a B-frame that is shown before a lost one may survive, so "from number K on" would be false; found by the independent check),
+  "This video file is cut short: it holds N of its M pictures. The first picture that cannot be shown is number K (about S s into the recording), and J more cannot be shown either; some pictures
+  after it can still be shown." (test `TheCutWarningTellsTheTruthForReorderedVideo`). A cut that leaves no picture refuses the video at once ("The video file ends before its first picture: it was
+  cut short.").
 - The device given to Qt (`ZipMemberDevice(source, end=...)`) ends at `Lost.end`: Qt then sees the end of a video, not half a picture, delivers everything that can be decoded (also the last pictures of
   a video with B-frames) and reports no error (the tests assert that no text but the player's own reason reaches `errorOccurred` while a cut video is used). With the mutant in memory that does not end the
   device there (`no_device_end`), 11 of the 20 tests of the class `CutShortVideos` fail: 9 because Qt then reports "Invalid data found when processing input", and 2 (B-frame clips)
   because a picture that exists is not delivered (before the assertion on Qt's errors was added the mutant failed only the 3 B-frame tests); the mutant that does not answer lost requests by itself fails 12 of them.
-- The index cut away (an mp4 with the index last, cut) stays refused by Qt's own verdict (test `test_the_index_itself_cut_away_stays_refused`); an index cut in the middle is covered by the open
-  timeout as before.
+- The index cut away (an mp4 with the index last, cut) stays refused by Qt's own verdict (test `test_the_index_itself_cut_away_stays_refused`). An index (moov) that is itself cut is NOT covered by
+  the open timeout in general (the earlier text said "an index cut in the middle is covered by the open timeout"). Probe of round 5, one run each, a 1,866-byte index cut at 5, 20, 50, 80, 95 and
+  99 % of its length: the cuts near either end (5, 95, 99 %) were answered by the open timeout ("The video did not start: nothing was read from it for 2.5 seconds ...", limit set to 2.5 s for
+  the probe); the cuts in the middle were refused by Qt within 0.23 s with Qt's own text ("Cannot create codec,No SW decoder found" at 20 %, "Could not open file" at 50 and 80 %). The existing
+  test `VideoThatQtSaysNothingAbout` covers only the first 200 bytes of a video.
 Tests (`tests/test_qt_player_failures.py`; the player-level ones use only the public surface of the player, no patched time limits, an oracle made from the WHOLE clip and the cut copy for the player):
 `CutShortVideos` - neon_like, cloud_like and cloud_like_b cut at 30, 60 and 90 %: every picture that exists is asked for in a shuffled order, with requests for lost pictures in between, and judged by
 its CONTENT (the number written in it, the nearest oracle picture, the pixel difference); every lost one must be answered within 3 s without a seek or a timeout; plus bursts of requests (the
@@ -159,7 +179,8 @@ the program runs with, the wording), `OpenTimeoutPolicy` (limits made small, 300
 reader whose open takes 6 times the idle limit by the clock is not refused, a reader that stops fails after the idle time from its last read, a reader that never stops fails at the cap with its own
 sentence, both at once say the idle one, the device stamps reads and a read at the end of the video is no progress) and `OpenTimeoutPolicyWithARealSlowDisk` (a smoke test with the real clock, idle limit 0.5 s and cap 30 s: Qt really reading a source whose every read waits 100 ms for a permit is not
 refused; a source that stops answering is refused after the idle time and `close()` still returns). The mutant that keeps the old policy (one fixed limit from the start, reads do not count) fails 6
-of the 11 tests of these three classes and `VideoThatNeverAnswers` (all but the smoke test with the real disk, which a fixed limit also passes).
+of the 10 tests of these three classes (2 + 6 + 2; the earlier text said 11) and `VideoThatNeverAnswers` (all but the smoke test with the real disk, which a fixed limit also passes); that mutant
+run was reported by the builder of round 4 and was not repeated in round 5.
 
 QT'S OWN VERDICT. Ignoring Qt's error in memory (`_cannot_open` doing nothing) passed 15 of the 16 tests of this file on the committed code (and the mutant that ignores only `errorOccurred`: 15 of 16;
 the one that ignores only the status InvalidMedia: 16 of 16), because they shrank the open timeout to 2.5 s and the timeout answered anyway. Now `QtAnswersAlone` makes it 60 s, so only Qt can answer within
@@ -167,8 +188,9 @@ the 12 s waits, and asserts the sentence ("The video cannot be opened by Qt Mult
 matches; measured with the clips PyAV can write): junk, an empty member and a header without an index (Qt sends `errorOccurred` FormatError and then InvalidMedia); a valid index over a payload of zeros or random
 bytes ("Invalid data found when processing input"; Qt sends the error and then EndOfMedia, NO InvalidMedia); a sample entry for which Qt has no decoder (a byte-patched 'zzzz': "Cannot create codec, No SW decoder
 found"); H.264 pictures under the names hvc1, mp4v or vp09 (the decoder is there, the data are not for it); uncompressed video in a QuickTime file. Every codec that PyAV can write into an MP4 or MOV here
-(H.264 in 4:2:0, 4:2:2, 4:4:4 and RGB, H.265, VP9, AV1, ProRes, MJPEG) is opened by Qt: none is refused; 10 bit H.264 opens, and the one request that was made (picture 3) was answered
-`unavailable` while the player was not `failed` (not handled, the cause was not looked at). `VideoThatOnlyQtCanRefuse` has the inputs that only Qt can refuse; `WhatQtSaysOnItsOwn` simulates the two routes alone (a Qt player that only
+(H.264 in 4:2:0, 4:2:2, 4:4:4 and RGB, H.265, VP9, AV1, ProRes, MJPEG) is opened by Qt: none is refused; 10 bit H.264 opens too, but every picture that was asked for was `unavailable` (one request in each probe of the builder, several in the independent
+check) while the player was not `failed`. The cause, found in round 5: Qt delivers YUV420P10, which `toImage()` cannot convert (12 of the 16 pictures that Qt delivered for one request were
+`convert_failed`). That is now refused at open by the index (see "Decoder leftovers of the leftovers"). `VideoThatOnlyQtCanRefuse` has the inputs that only Qt can refuse; `WhatQtSaysOnItsOwn` simulates the two routes alone (a Qt player that only
 sends the status InvalidMedia; one that only sends an error), because every real input makes Qt send the error first, so the InvalidMedia route could be removed without any real input noticing, and shows
 that an error AFTER the first picture is told but does not refuse the video. Mutants against the new file: ignoring Qt's verdict fails 13 of the 54 tests that run in the process (the file has 61, 7 run in the child), ignoring
 `errorOccurred` fails 7, ignoring InvalidMedia fails 1 (the simulated one).
@@ -182,6 +204,87 @@ sound track (the constructor cannot know yet). `close()` deletes the output and 
 (Qt Multimedia's Windows backend does not depend on the platform plugin), so a test that unmutes an output sets its volume to 0 before the video starts. NOT known: whether the sound is audible at 1x on the real
 platform, whether it follows seeks without a pop, whether it drifts, what two monitors or a headset do. Tests: class `AudioOutputs` in `tests/test_qt_decoder.py` (6); mutants that never mute, that never delete
 the output on close and that make an output by default each fail some of them.
+
+## Decoder leftovers of the leftovers (round 5, 2026-11-24): sound that is not interleaved, a lying index, a huge index, 10 bit, the reason in the window
+
+This round fixes what the independent check of round 4 found. Numbers below are counts or things seen, one run each unless it says otherwise, on one PC that other jobs shared; no timing is claimed.
+The owner measured his own recordings with numbers only (not repeated here): the index (moov) comes first, the sound (AAC mono 44.1 kHz) and the pictures alternate chunk by chunk through the
+whole file, no B-frames reported, a key frame about every 12 pictures. That is the layout the cut-short handling was written for and tested on.
+
+SOUND THAT IS NOT INTERLEAVED. `mp4_info.read_info` also works out where the chunks of the pictures and of the FIRST sound track lie in media time (stsc, stco or co64, stts and each track's
+time scale). `info.sound_gap_s` is, at the worst place of the file, how many seconds one kind is written AHEAD of the other: the chunks of both are walked in file order, and after each chunk the time
+that its kind has reached (the end of the chunk) is compared with the time the other kind had reached (where it starts, before its first chunk); a kind that has no chunk left in the file is not
+compared, so a sound track that ends early or is longer than the pictures is no gap. `INTERLEAVE_MAX_S` = 10.0: MORE than that is "apart" (`mp4_info.sound_is_apart`; exactly 10 s is not). A
+file whose chunk times are not known (no sound track, no chunk or time table, a skipped track) is never called apart: nothing is refused that cannot be read. Seen: hand-built chunks of 1 s that
+alternate give 1.0 s; a clip written in time order (`qt_clips.make_interleaved_clip`, 3000 pictures, mono AAC 44.1 kHz) 0.046 s; the same bytes laid out in two blocks (`qt_clips.block_layout`: only
+the order of the bytes in the mdat box changes, the chunk offsets follow them; every packet was compared with PyAV) 100.0 s (pictures first) and 100.2 s (sound first); `qt_bench.make_audio_clip` (it writes all the pictures
+first and the sound after, and FFmpeg's interleaver repairs only about 10 s of that) 9.6 s at 600 pictures and 89.6 s at 3000: its clips are interleaved only while they are short, which is why the
+round-5 tests use the new maker. A file that is cut short (`Lost.is_cut`) AND has its sound apart makes the player `failed` at open, before Qt is started, with one sentence
+(`mp4_info.CUT_AND_APART`: "This video file is cut short and stores its sound apart from its pictures, so it cannot be played reliably."): every request is answered at once (`unavailable`, then `settled`; no seek, no
+timeout; `unavailable_reason` gives the sentence), the sentence goes out once through `errorOccurred` and no text of Qt's reaches the user. A WHOLE file with that layout is not touched: a probe
+of the 1200-picture clip in both block orders answered 17 of 17 requests with the right picture and Qt said nothing (`errorOccurred` stayed empty). What the committed player did with the cut block
+files (the same clip, watchdog 0.8 s, one run each): pictures first, cut at 30 % (inside the pictures): refused as a whole, "Demuxing failed" before the first picture, 17 of 17 requests
+`unavailable`, among them 6 for pictures that exist; pictures first, cut at 99 % (inside the sound, every picture whole): 14 of 17 shown, 3 `unavailable` after 20 seeks and 18 timeouts (3 to 6 s each
+at the 0.8 s watchdog, 4 seeks of 8 s each at the default) and repeated "Demuxing failed" texts on `errorOccurred`; sound first, cut at 30 %: no picture left, refused. So the text that Qt may put on
+`errorOccurred` for a non-interleaved layout is "Demuxing failed", alone or inside "The video cannot be opened by Qt Multimedia (Demuxing failed). ..."; for a cut file that never reaches the user
+any more, for a whole file none was seen. The refusal is plainer than the committed behaviour but gives up the 14 pictures that the committed player still showed in the second case. Tests:
+`SoundApartFromPictures` and `SoundApartInRealClips` in tests/test_mp4_info.py (hand-built indexes just under and over the limit, an early-ending sound track, a longer one, a second sound track,
+a sound track in front of the video in the index, a chunk that holds the whole recording; real clips judged against PyAV's packets), `SoundThatLiesApartFromThePictures` in
+tests/test_qt_player_failures.py (cuts inside each block in both orders, the whole files, the same cut of the interleaved clip). `CutShortWithInterleavedSound` is the player-level cut test with
+sound that the independent check asked for (3000 pictures, mono AAC 44.1 kHz, alternating, cut at 30, 60 and 90 %, inside a sound sample, and through the end of the sound only: every picture that
+exists is judged by its content, every lost one is answered at once); it also passes on the committed player (the interleaved case was right already), and it passes with the device end switched off
+in memory (so it does not pin that part, the video-only classes of round 4 do).
+
+A LYING SOUND INDEX. A cut takes away the END of the file and nothing else, so a sample that claims more bytes than the file has although a WHOLE sample (of any track) starts after it is the index
+lying (a damaged size), not a cut: `lost_pictures` leaves it out (`Lost.ignored`, `samples_lost` does not count it) and it hides no picture; a lying picture sample is left out the same way. A bad size also
+moves the places of the samples after it in the same chunk (they are worked out from the sizes), possibly beyond the end of the file: those count as missing but `Lost.is_cut` is False (a cut leaves
+a sample that straddles the end or begins right at it, or nothing whole at all), and the player does nothing for a video that is not cut. Limits that stay: a bad size on the very last sample of the
+file cannot be told from a cut (only the end of the sound is then dropped, no picture), a bad size in the part that was cut away does not matter, and a cut that ends inside a track whose layout was
+not read looks like no cut (the pictures behind it then fail the old way, after 4 seeks). Seen with the committed player on a WHOLE clip with one bad sound size of three times the file: 90 pictures, bad sample at 21 % of the file: 71 of 90 pictures lost
+(12 of 16 requests unavailable); 3000 pictures, bad sample at 22 %: 2399 lost (12 of 16 requests unavailable), at 70 %: 896 lost (7 of 16). The new player showed 16 of 16 requested pictures
+right at 22 % of the 3000 clip, with no error, for a lie of three times the file, of one byte beyond the end, and of twice the sample's size (inside the file). What the player cannot change is
+Qt's own demuxer: a lying sound sample that Qt meets BEFORE its first picture makes Qt refuse the video itself ("Demuxing failed", the player is `failed`, every request `unavailable`): seen with the 90-picture
+clip (lie at 21 %, both the three-times and the one-byte-beyond-the-end lie: 16 of 16 requests unavailable) and, in a test run, with a lie in the first 2 seconds of the 3000-picture clip. That is Qt's verdict
+and stays fatal (the owner has not decided whether an error before the first picture should be). Tests: `LyingIndex` and `LyingIndexInARealClip` (mp4_info), `DamagedSoundIndex` (the player: the bad
+sample at 20, 50 and 70 % of the sound, whole, in front of a real cut and behind it). `Lost.whole` counts the samples that are completely there.
+
+A HUGE OR CRAFTED INDEX. Every count is checked against the box that holds the entries (as before) and now also against named limits BEFORE anything is allocated: `MAX_SAMPLES` = 1,000,000 for
+the pictures and for the first sound track (and for the entries of every table of the pictures: stts, ctts, stss, stsc, stco), `MAX_OTHER_SAMPLES` = 200,000 for every other track. A video above
+the limit raises `Mp4Error` (the player then runs without index facts: software decoding and the warning "The video's index could not be read (...)", no cut handling); any other track above it is
+skipped and `info.skipped` says so (the cut warning then adds that sentence: a cut that ends inside such a track is not placed exactly). A table of samples of one constant size must fit what
+the file has OR what its mdat box says it has (`extent`), so that a cut file, whose index describes the whole file, keeps its layout; an mdat box with size 0 ("to the end") says nothing, and a cut
+file with such a box and a constant-size table is refused ("add up to more bytes than the file has"). The tables are read without a list of Python numbers in between (`array`). Seen with the
+committed reader on a hand-built index with a constant-size stsz: 20 million samples: 160 MB allocated and a `picture_count` of 20,000,000 accepted; 300 million: 2.4 GB; 4.29 billion: about 34 GB
+asked for and 50 s before it returned (no MemoryError on this PC; that run was an accident, never repeat it without a memory cap); sound with 2.88 million constant-size samples (PCM): 0.58 s and
+47 MB. Now the 20 million case is refused before the array is made (the test measures what Python allocated with tracemalloc and allows 2 MB), a crafted sound track is skipped likewise, a first sound track above 1,000,000
+samples (PCM at 48 kHz after 21 s) is skipped, and a made-up index of an 11-minute recording (20,000 pictures, 28,400 AAC samples) is read in 0.06 s (traced run). 900,000 pictures took 0.24 s
+(0.97 s with tracemalloc on). `read_info` raises `Mp4Error` and nothing else for what is in the file (MemoryError, OverflowError, struct.error, IndexError, ZeroDivisionError and TypeError are
+turned into one), a track whose header cannot be read no longer hides the video behind it, and `qt_player.read_video_info` catches everything else too, so the constructor never raises. A fuzz
+test (1500 mutated indexes, fixed seed) and a one-off run of 90,000 (three seeds, scratch script, not in the repository) gave only `Mp4Error` or an index; the slowest read was 7 ms and the peak 1 MB.
+
+10 BIT. `mp4_info.read_info` has the bit depth from the SPS (H.264) and, since round 5, from the hvcC record (H.265, bytes 17 and 18); more than 8 gives an error in `decoding_advice` and the player
+is `failed` at open with one sentence (`mp4_info.BIT_DEPTH_REFUSED`: "This video has 10 bits per colour, and this player cannot show video with more than 8 bits per colour."), so Qt is never
+started and each request is answered at once. The cause, seen with the committed player on real clips (libx264 High 10 and libx265 Main 10, 40 pictures): Qt's first picture has the pixel
+format YUV420P10, `toImage()` gives a null image (12 of the 16 delivered pictures `convert_failed`), the request ends `unavailable` after 4 seeks (0.35 s and 0.2 s at a watchdog of 0.8 s; about
+32 s at the default) and the player is not `failed`. The 8 bit clips of the same encoders are untouched (`TenBitVideo`, `TenBit`, `TenBitClips`). Not covered: another codec with more than 8 bits,
+a video whose parameter set cannot be read.
+
+THE REASON REACHES THE WINDOW. `Controller._on_unavailable` asks the player for `unavailable_reason(index)` when the signal carries none (the Qt Multimedia player's `unavailable` carries the number
+only) and passes it on made into a sentence (a capital letter and a full stop): the video view then says "Picture N cannot be shown. The video file ends here: it was cut short." instead of its generic
+text; a reason that comes with the signal is not replaced, a player without the method gives the empty reason (the generic text). The status bar of the window shows the same reason (read in
+window.py, not run). Tests: `TheReasonReachesTheWindow` (a real cut clip and a real failed player through the Controller and a VideoView) and the controller test in tests/test_qt_long.py.
+
+A LAYOUT PROBE. `python -m gazewake_qt.mp4_info FILE.mp4` (or a zip that holds a stored mp4) prints numbers and yes / no answers only (the index first, pictures, chunks, sound samples, the gap, apart,
+bit depth, tracks), with the standard library only. It was not run on the owner's recordings.
+
+NOT DONE, ON PURPOSE. A fragmented MP4 that is cut stays unhandled. `close()` still waits for a read that is blocked inside Qt's thread (3.5 s were measured by the independent check; the idle
+timeout fails the open but cannot abort a blocked read). The audio decisions (sound on by default, a volume control, muting at the fast runs, pitch at 0.25x and 2x) stay with the owner.
+
+Mutants of round 5 (in memory, `tests/test_qt_player_failures.py`): sound apart never refused: 1 of the 4 tests of `SoundThatLiesApartFromThePictures` fails (the cut one; the whole-file ones pass);
+the rule for a lying sample switched off: 3 of the 4 tests of `DamagedSoundIndex` fail; the controller passing no reason: 2 of the 4 tests of `TheReasonReachesTheWindow` fail; the bit depth not refused:
+the refusal test of `TenBitVideo` fails (1 of 2). Against a copy of the committed package (HEAD 4266d0f, with the new test files and `qt_clips.py` laid over it): 24 tests of the new player classes
+ran, 6 failed and 6 errored (the controls pass: whole files, the interleaved cut, 8 bit, the controller doubles), and `tests/test_mp4_info.py` of that time (129 tests) had 10 failures and 27 errors
+(most of them for names that did not exist yet).
 
 ## Two ways to decode the video
 
@@ -296,16 +399,17 @@ Run from the repository folder with the venv's Python (they use made-up clips; t
 into the repository; each file skips what it cannot run when PySide6, PyAV or the samples are missing, so the default Python and `tools/run_tests.py` stay green):
 
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_decoder.py      the Qt Multimedia player against PyAV as the oracle (88 tests with the public samples, 86 and 2 skipped without)
-    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_mp4_info.py        the index reader, where the pictures lie, what a cut file loses (82 tests; stdlib only, runs on the default Python too, 17 skip there)
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_mp4_info.py        the index reader, where the pictures lie, what a cut file loses, sound that lies apart, a lying or huge index, 10 bit, the layout probe (132 tests; stdlib only, runs on the default Python too, 23 skip there)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_spike.py        data, both players, the window (144 tests)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_long.py         long recordings, loading, the timeline, the player factory (46 tests)
 
-    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_player_failures.py    videos Qt cannot open or read to the end, cut-short videos, the open timeout: every request is answered, close() returns (61 tests, offscreen; 7 of them are skipped here and run in a child process)
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_player_failures.py    videos Qt cannot open or read to the end, cut-short videos, the open timeout: every request is answered, close() returns (85 tests, offscreen; 7 of them are skipped here and run in a child process)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_close_real.py         close() and the exit of the process on the REAL platform plugin, in child processes (14 tests; needs
                                                                                 a desktop session, no window is shown; it skips when only the offscreen platform exists)
 
 `test_qt_decoder.py` takes about 6 to 7 minutes with the public samples (412 s and 390 s on 2026-11-23 while another job used the PC, 371 s in the decoder leftovers round while other jobs ran; 199 s
-without the samples; the gate runs in child processes); `tools/run_tests.py` allows 600 seconds per file, so on a slower or busy PC pass
+without the samples; round 5: 491 s with and 255 s without the samples, alone but on a PC that three other jobs shared, so the 600 s allowance of `tools/run_tests.py` was not far away; the gate
+runs in child processes); `tools/run_tests.py` allows 600 seconds per file, so on a slower or busy PC pass
 `--timeout 1500`. The tests of test_qt_decoder.py and test_mp4_info.py do not sleep and do not check a wall-clock time: they wait on signals and conditions with a timeout that only bounds a
 failure. test_qt_spike.py and test_qt_long.py still contain a few sleeps or fixed waits (about 4 places) that were not replaced. test_qt_player_failures.py does not sleep either: where a test
 must see that something does NOT happen it waits until the check that could have made it happen has run again (`count_checks`) or delivers what is queued (`drain`); the stand-in slow disk of

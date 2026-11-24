@@ -18,16 +18,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-__all__ = ["Rect", "ScreenInfo", "Margins", "FRAME_FALLBACK", "TITLE_BAR_H", "MIN_TITLE_VISIBLE_W", "STANDARD_MIN_W", "STANDARD_MIN_H", "COMPACT_SIDE_MIN_W",
+__all__ = ["Rect", "ScreenInfo", "Margins", "FRAME_FALLBACK", "TITLE_BAR_H", "MIN_TITLE_VISIBLE_W", "STANDARD_MIN_W", "STANDARD_MIN_H", "STANDARD_VIDEO_COMFORT_H", "COMPACT_SIDE_MIN_W", "COMPACT_SIDE_MIN_H",
            "usable_screens", "primary_screen", "screen_for_rect", "screen_by_name", "title_bar_usable", "fit_rect", "restore_rect", "other_screen", "new_window_rect",
            "floating_dock_rect", "layout_class", "default_window_rect", "describe_screen", "pick_first_valid", "rect_from_text", "rect_to_text", "inflate", "deflate",
            "fits_inside", "union_area", "parse_screen_spec"]
 
 TITLE_BAR_H = 32                  # the height of a window's title bar that must stay visible (the native one is about 31 logical pixels, a dock's own one 32)
 MIN_TITLE_VISIBLE_W = 96          # of the title bar at least this much (or all of it, when the window is narrower) must be on a screen
-STANDARD_MIN_W = 1200             # an available area at least this wide and ...
-STANDARD_MIN_H = 780              # ... this high (logical pixels, the task bar already taken off) gets the standard layout; anything smaller the compact one
+STANDARD_MIN_W = 1200             # the three columns of the standard layout (signals list, video, map) are comfortable from this width; a narrower area gets the compact layout
+STANDARD_MIN_H = 1000             # the standard layout's height need in logical pixels (task bar taken off) when the window has not measured it: a test pins it at or above the real need (about 980)
+STANDARD_VIDEO_COMFORT_H = 260    # the standard layout is chosen only when the scene video gets at least this height (its own minimum is 160): a shorter area gets the compact layout
 COMPACT_SIDE_MIN_W = 1050         # the compact layout keeps the signals list and the map as tabs at the left only when the area is at least this wide; else they are hidden
+COMPACT_SIDE_MIN_H = 500          # ... and at least this high (the marks panel in those tabs needs about 490 pixels of window height); a shorter area hides them too
 
 
 @dataclass(frozen=True)
@@ -261,12 +263,15 @@ def floating_dock_rect(size: tuple[int, int], main: Rect, screens, index: int = 
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ the default layout and size
-def layout_class(available: Rect) -> str:
-    """"standard" (the panels in a row over the timeline and the playback bar) when the available area of the screen is at least STANDARD_MIN_W x STANDARD_MIN_H logical
-    pixels, else "compact" (the video and the timeline side by side, one slim playback bar under them, no tool bar). An empty area counts as compact."""
+def layout_class(available: Rect, need: tuple[int, int] | None = None) -> str:
+    """"standard" (the panels in a row over the timeline and the playback bar) when the available area of the screen is at least `need` = (width, height) logical pixels,
+    else "compact" (the video and the timeline side by side, one slim playback bar under them, no tool bar). An empty area counts as compact. `need` is what the standard
+    layout really needs on this window (`MainWindow.standard_need`: its minimum size with the rows of the timeline, and a comfortable video); without it STANDARD_MIN_W x
+    STANDARD_MIN_H stand in for it."""
     if available.is_empty:
         return "compact"
-    return "standard" if available.w >= STANDARD_MIN_W and available.h >= STANDARD_MIN_H else "compact"
+    need_w, need_h = need if need is not None else (STANDARD_MIN_W, STANDARD_MIN_H)
+    return "standard" if available.w >= need_w and available.h >= need_h else "compact"
 
 
 def default_window_rect(base: tuple[int, int], available: Rect, margins: Margins = FRAME_FALLBACK) -> Rect:

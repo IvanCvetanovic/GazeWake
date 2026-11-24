@@ -18,6 +18,13 @@ Later additions (the decoder leftovers round, gazewake_qt/README.txt "Videos tha
     length, no patched time limits, every picture judged by its content, every lost picture answered at once;
   * OpenTimeoutDefaults, OpenTimeoutPolicy (a clock that the test advances), OpenTimeoutPolicyWithARealSlowDisk: the open is refused when nothing was read for the idle time, or at
     the cap, and not otherwise.
+Round 5 (2026-11-24, the decoder leftovers of the leftovers; clips with a sound track from `qt_clips.make_interleaved_clip`, whose layouts `qt_clips.block_layout` rearranges and
+whose index `qt_clips.patch_sound_size` damages; the truth about what a cut file holds comes from PyAV's packets):
+  * CutShortWithInterleavedSound: 3000 pictures with mono AAC at 44.1 kHz, sound and pictures alternating, cut at 30, 60 and 90 %, inside a sound sample, and through the sound only;
+  * SoundThatLiesApartFromThePictures: cut AND the sound in a block apart from the pictures (both orders, a cut inside each block) is refused at open in one plain sentence; the
+    same clips whole play exactly; DamagedSoundIndex: one bad sound size in a whole file hides no picture, in front of a real cut or behind it the cut is the same;
+  * TenBitVideo (real 10 bit H.264 and H.265 clips are refused at open, the 8 bit ones are not), NoExceptionFromTheIndex (the player is made whatever the index does to the reader),
+    TheReasonReachesTheWindow (Controller and VideoView get the player's reason), TheCutWarningTellsTheTruthForReorderedVideo (the wording of the warning for B-frames).
 Needs PySide6 with QtMultimedia and PyAV; skipped without them (the default Python of the repository suites has neither).
 Run:   <venv>/Scripts/python.exe -I -B -X utf8 tests/test_qt_player_failures.py
 """
@@ -1155,6 +1162,525 @@ class CutShortVideosBySoftware(unittest.TestCase):
         self.assertEqual(child.returncode, 0, tail)
         self.assertRegex(text, r"Ran [4-9] tests|Ran \d{2,} tests", "the child must have run its tests: " + tail)
         self.assertNotRegex(text, r"skipped=", "the child must have run its tests, not skipped them: " + tail)
+
+
+# ---------------------------------------------------------------------------------------------------------- sound in the file, a damaged index, 10 bit (decoder leftovers, round 2)
+# Clips with a sound track: gazewake_qt/qt_clips.py `make_interleaved_clip` (H.264 and mono AAC at 44.1 kHz, written in time order, so that the sound and the pictures
+# alternate through the whole file as they do in the study's recordings) and `block_layout` (the same bytes with all the pictures first and the sound after, or the other way
+# round). The truth about which pictures a cut file holds comes from PyAV's packets (positions and sizes), never from gazewake_qt/mp4_info.py.
+SOUND_PICTURES = 3000                            # 100 s at 30 a second: several thousand pictures, small ones (96 x 72)
+SOUND: dict = {}
+
+
+def sound_clip():
+    """(qt_bench.Clip with the oracle, the bytes of the mp4): H.264 + mono AAC 44.1 kHz, 3000 pictures, sound and pictures alternating. Built once."""
+    if "clip" not in SOUND:
+        import synthetic
+        from gazewake_qt import qt_bench, qt_clips
+        folder = STATE["folder"] / "sound"
+        folder.mkdir(exist_ok=True)
+        made = qt_clips.make_interleaved_clip(folder / "aac.mp4", n=SOUND_PICTURES, width=96, height=72, sample_rate=44100)
+        mp4 = (folder / "aac.mp4").read_bytes()
+        synthetic.build_export_zip(folder / "aac.zip", video_bytes=mp4, frame_times_ms=made["pts_ms"], deflate=False)
+        clip = qt_bench.Clip(folder, "aac")
+        clip.build_oracle(random.Random(7), full=0)
+        SOUND["clip"] = (clip, mp4)
+    return SOUND["clip"]
+
+
+def packets_by_position(mp4: bytes):
+    """[(position, size, "video" | "audio", is key frame, pts)] of every packet, from PyAV, in file order."""
+    import av
+    with av.open(io.BytesIO(mp4)) as c:
+        return sorted((p.pos, p.size, p.stream.type, p.is_keyframe, p.pts) for p in c.demux() if p.size > 0 and p.pos is not None and p.pos >= 0)
+
+
+def truth_lost_with_sound(mp4: bytes, cut: int):
+    """(lost flags by picture number in the shown order, the start of the first packet of ANY track that is not completely inside the first `cut` bytes or None), from PyAV's
+    packets. A picture is lost when its own packet or any packet from the key frame that starts its group of pictures up to it (in stream order) is not in front of that start
+    (the clips here have no B-frames and a closed GOP)."""
+    rows = packets_by_position(mp4)
+    broken = [pos for pos, size, _k, _key, _pts in rows if pos + size > cut]
+    end = min(broken) if broken else None
+    video = [r for r in rows if r[2] == "video"]
+    n = len(video)
+    present = [end is None or r[0] + r[1] <= end for r in video]
+    keys = [i for i, r in enumerate(video) if r[3]]
+    decodable = [False] * n
+    for k, stop in zip(keys, keys[1:] + [n]):
+        run = True
+        for s in range(k, stop):
+            run = run and present[s]
+            decodable[s] = run
+    order = sorted(range(n), key=lambda s: video[s][4])
+    return [not decodable[s] for s in order], end
+
+
+def block_ranges(mp4: bytes) -> dict:
+    """{"video": (first byte, end), "audio": (first byte, end)} of a file whose pictures and sound lie in two blocks."""
+    rows = packets_by_position(mp4)
+    out = {}
+    for kind in ("video", "audio"):
+        mine = [r for r in rows if r[2] == kind]
+        out[kind] = (min(r[0] for r in mine), max(r[0] + r[1] for r in mine))
+    return out
+
+
+def block_clip(sound_first: bool) -> bytes:
+    """The clip with sound with its samples in two blocks (all the pictures and then all the sound, or the other way round)."""
+    from gazewake_qt import qt_clips
+    key = ("block", sound_first)
+    if key not in SOUND:
+        _clip, mp4 = sound_clip()
+        SOUND[key] = qt_clips.block_layout(mp4, sound_first=sound_first)
+    return SOUND[key]
+
+
+class SoundBase(CutBase):
+    """Real limits (no patched time limits), like CutBase; the clip with sound, and the checks that judge a run of it."""
+
+    def sound_run(self, name: str, video: bytes) -> CutRun:
+        clip, _mp4 = sound_clip()
+        run = CutRun(make_cut_export(name, video, clip.table))
+        self.runs.append(run)
+        return run
+
+    def check_the_pictures(self, run: CutRun, lost: list, tag: str, *, intact: int = 16, gone: int = 12) -> None:
+        """Ask for a shuffled sample of the pictures that exist (judged by their content) and of the lost ones (answered at once, without a seek and without a timeout)."""
+        clip, _mp4 = sound_clip()
+        n = len(lost)
+        have = [j for j in range(n) if not lost[j]]
+        missing = [j for j in range(n) if lost[j]]
+        rng = random.Random(f"sound{tag}")
+        sample = [(j, False) for j in sorted(set(rng.sample(have, min(len(have), intact)) + ([have[0], have[-1]] if have else [])))]
+        sample += [(j, True) for j in sorted(set(rng.sample(missing, min(len(missing), gone)) + ([missing[0], missing[-1]] if missing else [])))]
+        rng.shuffle(sample)
+        for j, is_lost in sample:
+            if is_lost:
+                self.assert_lost_picture(run, j)
+            else:
+                self.assert_intact_picture(run, clip, j)
+        self.assertEqual([e for e in run.events if e[0] == "frame" and lost[e[1]]], [], "a picture that cannot exist was shown")
+        self.assert_only_our_words(run)
+
+
+class CutShortWithInterleavedSound(SoundBase):
+    """The case of the study's recordings: mono AAC at 44.1 kHz whose chunks alternate with the pictures through the whole file. The cut-short tests of `CutShortVideos` use clips
+    without a sound track; here the file has several thousand pictures and sound, and is cut at 30, 60 and 90 %, inside a picture, inside a sound sample, and only through the end of
+    the sound."""
+
+    def test_the_clip_is_what_it_says_it_is(self):
+        import av
+        clip, mp4 = sound_clip()
+        with av.open(io.BytesIO(mp4)) as c:
+            sound, video = c.streams.audio[0], c.streams.video[0]
+            self.assertEqual((sound.codec_context.name, sound.rate, sound.layout.name), ("aac", 44100, "mono"))
+            self.assertEqual((video.codec_context.name, video.frames or sum(1 for p in c.demux(video) if p.size > 0)), ("h264", SOUND_PICTURES))
+        self.assertLess(top_level_boxes(mp4).index("moov"), top_level_boxes(mp4).index("mdat"), "the index comes first")
+        rows = packets_by_position(mp4)
+        changes = sum(1 for a, b in zip(rows, rows[1:]) if a[2] != b[2])
+        self.assertGreater(changes, 2000, "sound and pictures alternate through the whole file")
+        reached, left, worst = {"video": 0.0, "audio": 0.0}, {"video": SOUND_PICTURES, "audio": sum(1 for r in rows if r[2] == "audio")}, 0.0
+        times = {}
+        with av.open(io.BytesIO(mp4)) as c:
+            for p in c.demux():
+                if p.size > 0 and p.pos is not None and p.pos >= 0:
+                    times[p.pos] = float((p.dts + (p.duration or 0)) * p.stream.time_base)
+        for pos, _size, kind, _key, _pts in rows:
+            left[kind] -= 1
+            reached[kind] = max(reached[kind], times[pos])
+            other = "audio" if kind == "video" else "video"
+            if left[other] > 0:
+                worst = max(worst, reached[kind] - reached[other])
+        self.assertLess(worst, 2.0, "no kind is more than 2 s of media time ahead of the other, anywhere in the file")
+
+    def test_the_whole_clip_shows_every_picture_exactly(self):
+        clip, mp4 = sound_clip()
+        run = self.sound_run("aac_whole", mp4)
+        self.check_the_pictures(run, [False] * SOUND_PICTURES, "whole")
+        self.assertEqual([w for w in run.player.warnings if "cut short" in w], [])
+        self.assertFalse(run.player.failed)
+
+    def test_cut_at_30_60_and_90_percent(self):
+        clip, mp4 = sound_clip()
+        for fraction in CUT_FRACTIONS:
+            cut = int(len(mp4) * fraction)
+            lost, end = truth_lost_with_sound(mp4, cut)
+            self.assertTrue(any(lost) and not all(lost), "the cut must leave both parts")
+            run = self.sound_run(f"aac_cut_{int(fraction * 100)}", mp4[:cut])
+            self.assertFalse(run.player.failed, f"{fraction}: a video that is cut short is not refused as a whole: {run.player.failure}")
+            self.check_the_pictures(run, lost, f"cut{fraction}")
+            told = [w for w in run.player.warnings if "cut short" in w]
+            self.assertEqual(len(told), 1, told)
+            self.assertIn(str(lost.index(True)), told[0], "the warning names the first picture that is lost")
+
+    def test_a_cut_in_the_middle_of_a_sound_sample(self):
+        clip, mp4 = sound_clip()
+        rows = packets_by_position(mp4)
+        sound = [r for r in rows if r[2] == "audio"]
+        middle = sound[len(sound) // 2]
+        cut = middle[0] + middle[1] // 2
+        lost, end = truth_lost_with_sound(mp4, cut)
+        self.assertEqual(end, middle[0], "the first thing that is not whole is that sound sample")
+        run = self.sound_run("aac_cut_in_sound", mp4[:cut])
+        self.check_the_pictures(run, lost, "insound")
+
+    def test_a_cut_that_takes_only_the_end_of_the_sound_loses_no_picture(self):
+        clip, mp4 = sound_clip()
+        rows = packets_by_position(mp4)
+        last_video = max(r[0] + r[1] for r in rows if r[2] == "video")
+        tail = [r for r in rows if r[2] == "audio" and r[0] >= last_video]
+        self.assertTrue(tail, "the clip ends with sound")
+        cut = tail[-1][0] + tail[-1][1] // 2
+        lost, end = truth_lost_with_sound(mp4, cut)
+        self.assertEqual((sum(lost), end), (0, tail[-1][0]))
+        run = self.sound_run("aac_cut_tail", mp4[:cut])
+        self.check_the_pictures(run, lost, "tail", intact=20)
+        self.assertEqual(run.kinds("unavailable"), [])
+        self.assertEqual([w for w in run.player.warnings if "cut short" in w], [], "no picture is lost: nothing to tell")
+        self.assertEqual(run.kinds("error"), [], "Qt's demuxer must see the end of a video, not half a sound sample")
+
+
+class SoundThatLiesApartFromThePictures(SoundBase):
+    """A file that is cut short AND stores its sound in a block apart from its pictures cannot be played reliably (Qt's demuxer reads the two in time order: a cut inside the
+    pictures made it refuse the whole video, a cut inside the sound left pictures that exist unanswerable after 4 seeks of 8 s each). The player says so at open, in one plain
+    sentence, and answers every request at once. A WHOLE file with that layout plays exactly as before."""
+
+    def cut_points(self, sound_first: bool) -> dict:
+        data = block_clip(sound_first)
+        ranges = block_ranges(data)
+        first, second = ("audio", "video") if sound_first else ("video", "audio")
+        half = lambda r: (r[0] + r[1]) // 2                                       # noqa: E731
+        return {f"inside the {first} block": half(ranges[first]), f"inside the {second} block": half(ranges[second])}
+
+    def assert_refused_at_once(self, run: CutRun, what: str) -> None:
+        from gazewake_qt import mp4_info
+        self.assertTrue(run.player.failed, f"{what}: the player must be failed as soon as it is made, before Qt has been asked")
+        self.assertEqual(run.player.failure, mp4_info.CUT_AND_APART)
+        self.assertIn("cut short", run.player.failure)
+        self.assertIn("sound apart from its pictures", run.player.failure)
+        for j in (0, 1234, SOUND_PICTURES - 1):
+            before = len(run.events)
+            stats = run.player.stats
+            seeks, timeouts = stats.seeks, stats.timeouts
+            run.player.seekToFrame(j)
+            self.assertTrue(run.wait(lambda: any(e[0] == "settled" for e in run.events[before:]), BOUND_S), f"{what}: picture {j} was not answered within {BOUND_S} s: {run.events[before:]}")
+            new = run.events[before:]
+            self.assertEqual([e for e in new if e[0] in ("frame", "unavailable")], [("unavailable", j)], new)
+            self.assertEqual((stats.seeks, stats.timeouts), (seeks, timeouts), "no seek and no timeout: the answer is given at open")
+            self.assertEqual(run.player.unavailable_reason(j), mp4_info.CUT_AND_APART)
+        import qt_long_helpers
+        qt_long_helpers.drain(STATE["app"], 5)                                      # (what is told at open goes out on the first turn of the event loop, after the answers that were asked for at once)
+        told = [e[1] for e in run.events if e[0] == "error" and e[1] == mp4_info.CUT_AND_APART]
+        self.assertEqual(len(told), 1, f"{what}: the reason is told once at open: {run.kinds('error')}")
+        foreign = [e[1] for e in run.events if e[0] == "error" and mp4_info.CUT_AND_APART not in e[1]]
+        self.assertEqual(foreign, [], f"{what}: nothing of Qt's reaches the user: {foreign}")
+        self.assertEqual(run.kinds("frame"), [], "no picture is shown")
+
+    def test_cut_inside_either_block_in_both_orders_is_refused_at_open(self):
+        for sound_first in (False, True):
+            data = block_clip(sound_first)
+            for what, cut in self.cut_points(sound_first).items():
+                label = f"{'sound' if sound_first else 'pictures'} first, cut {what}"
+                run = self.sound_run(f"apart_{int(sound_first)}_{cut}", data[:cut])
+                self.assertTrue(run.player.failed, label)
+                self.assert_refused_at_once(run, label)
+
+    def test_the_committed_sentence_is_one_plain_sentence(self):
+        from gazewake_qt import mp4_info
+        self.assertEqual(mp4_info.CUT_AND_APART, "This video file is cut short and stores its sound apart from its pictures, so it cannot be played reliably.")
+
+    def test_a_whole_file_with_that_layout_plays_exactly_as_before(self):
+        clip, _mp4 = sound_clip()
+        for sound_first in (False, True):
+            run = self.sound_run(f"apart_whole_{int(sound_first)}", block_clip(sound_first))
+            self.assertFalse(run.player.failed, run.player.failure)
+            self.check_the_pictures(run, [False] * SOUND_PICTURES, f"blockwhole{sound_first}", intact=14, gone=0)
+            self.assertEqual([w for w in run.player.warnings if "cut short" in w or "sound" in w], [])
+            self.assertEqual(run.kinds("error"), [], f"nothing is said about a whole file with this layout (pictures {'after' if sound_first else 'before'} the sound)")
+
+    def test_the_same_cut_of_the_interleaved_file_is_not_refused(self):
+        clip, mp4 = sound_clip()
+        cut = int(len(mp4) * 0.5)
+        lost, end = truth_lost_with_sound(mp4, cut)
+        run = self.sound_run("apart_control", mp4[:cut])
+        self.assertFalse(run.player.failed)
+        self.check_the_pictures(run, lost, "control", intact=6, gone=4)
+
+
+class DamagedSoundIndex(SoundBase):
+    """ONE bad sound sample size in an otherwise whole file used to cut the playable part short: `lost_pictures` took the bad sample for the place where the file ends (90 pictures
+    of a clip became 7). A cut takes away the end of the file and nothing else: an incomplete sample that has whole samples after it is the index lying, not a cut."""
+
+    def bad_clip(self, fraction: float) -> bytes:
+        from gazewake_qt import qt_clips
+        clip, mp4 = sound_clip()
+        sound = [r for r in packets_by_position(mp4) if r[2] == "audio"]
+        k = int(len(sound) * fraction)
+        return qt_clips.patch_sound_size(mp4, k, 3 * len(mp4))                            # the index says this sound sample is three times as long as the whole file
+
+    def test_the_lie_is_really_in_the_index_and_not_in_the_bytes(self):
+        from gazewake_qt import mp4_info
+        clip, mp4 = sound_clip()
+        bad = self.bad_clip(0.2)
+        self.assertNotEqual(bad, mp4)
+        self.assertEqual(len(bad), len(mp4))
+        info = mp4_info.read_info(io.BytesIO(bad))
+        self.assertEqual(max(info.other_tracks[0][1]), 3 * len(mp4))
+        lost = mp4_info.lost_pictures(info, len(bad))
+        self.assertEqual((lost.count, lost.end, lost.ignored), (0, None, 1))
+
+    def test_one_bad_sound_size_in_a_whole_file_keeps_every_picture(self):
+        for fraction in (0.2, 0.5, 0.7):                                                    # (a bad sample that Qt's demuxer meets before the first picture is Qt's to judge: see the README)
+            run = self.sound_run(f"bad_sound_{int(fraction * 100)}", self.bad_clip(fraction))
+            self.assertFalse(run.player.failed, run.player.failure)
+            self.assertIsNone(run.player.unavailable_reason(SOUND_PICTURES - 1), "the last picture is as good as any")
+            self.check_the_pictures(run, [False] * SOUND_PICTURES, f"bad{fraction}", intact=20, gone=0)
+            self.assertEqual([w for w in run.player.warnings if "cut short" in w], [], "a whole file is not said to be cut")
+            self.assertEqual(run.kinds("unavailable"), [])
+
+    def test_a_bad_size_in_front_of_a_real_cut_does_not_move_the_cut(self):
+        clip, mp4 = sound_clip()
+        cut = int(len(mp4) * 0.6)
+        lost, end = truth_lost_with_sound(mp4, cut)                                          # (from the real packets: the unbroken file)
+        run = self.sound_run("bad_then_cut", self.bad_clip(0.2)[:cut])
+        self.assertFalse(run.player.failed)
+        self.check_the_pictures(run, lost, "badthencut")
+        self.assertEqual(len([w for w in run.player.warnings if "cut short" in w]), 1)
+
+    def test_a_bad_size_in_the_part_that_was_cut_away_changes_nothing(self):
+        clip, mp4 = sound_clip()
+        cut = int(len(mp4) * 0.6)
+        lost, end = truth_lost_with_sound(mp4, cut)
+        run = self.sound_run("cut_then_bad", self.bad_clip(0.8)[:cut])
+        self.assertFalse(run.player.failed)
+        self.check_the_pictures(run, lost, "cutthenbad")
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "needs PySide6 with QtMultimedia and PyAV (the clip maker)")
+class TenBitVideo(CutBase):
+    """Qt Multimedia delivers a 10 bit picture as YUV420P10 and `QVideoFrame.toImage()` cannot convert it (probed: 12 of 16 pictures `convert_failed`, every request answered
+    `unavailable` after 4 seeks of 8 s, 32 s each, and the player never failed). The index says how many bits the video has, so the player refuses at open, once, in one sentence."""
+
+    def clip(self, codec: str, bits: int) -> bytes:
+        from gazewake_qt import qt_clips
+        path = STATE["folder"] / f"ten_{codec}_{bits}.mp4"
+        options = ({"preset": "veryfast", "bf": "0"} if codec == "libx264"
+                   else {"preset": "ultrafast", "x265-params": f"bframes=0:open-gop=0:keyint=12:min-keyint=12:scenecut=0:log-level=error"})      # (no B-frames, closed GOP: nothing but the bit depth to refuse)
+        if codec == "libx264" and bits == 10:
+            options["profile"] = "high10"
+        qt_clips.encode_clip(path, STATE["pts"], width=160, height=120, gop=12, options=options, pix_fmt="yuv420p10le" if bits == 10 else "yuv420p", codec=codec, bitrate=800_000)
+        return path.read_bytes()
+
+    def run_of(self, name: str, video: bytes) -> CutRun:
+        run = CutRun(make_export(name, video))
+        self.runs.append(run)
+        return run
+
+    def codecs(self):
+        from gazewake_qt import qt_clips
+        return [c for c in ("libx264", "libx265") if c == "libx264" or qt_clips.find_hevc_encoder()]
+
+    def test_a_10_bit_video_is_refused_at_open_and_every_request_is_answered_at_once(self):
+        from gazewake_qt import mp4_info
+        for codec in self.codecs():
+            run = self.run_of(f"ten_{codec}", self.clip(codec, 10))
+            self.assertTrue(run.player.failed, f"{codec}: failed as soon as the player is made")
+            self.assertEqual(run.player.failure, mp4_info.BIT_DEPTH_REFUSED.format(bits=10))
+            self.assertEqual(run.player.failure, "This video has 10 bits per colour, and this player cannot show video with more than 8 bits per colour.")
+            stats = run.player.stats
+            for j in (3, 40):
+                before = len(run.events)
+                run.player.seekToFrame(j)
+                self.assertTrue(run.wait(lambda: any(e[0] == "settled" for e in run.events[before:]), BOUND_S), f"{codec}: picture {j} not answered within {BOUND_S} s: {run.events[before:]}")
+                new = run.events[before:]
+                self.assertEqual([e for e in new if e[0] in ("frame", "unavailable")], [("unavailable", j)], new)
+            self.assertEqual((stats.seeks, stats.timeouts, stats.convert_failed), (0, 0, 0), f"{codec}: Qt is never asked")
+            self.assertEqual(run.kinds("frame"), [])
+            self.assertEqual(run.player.unavailable_reason(3), run.player.failure)
+            import qt_long_helpers
+            qt_long_helpers.drain(STATE["app"], 5)
+            told = [e[1] for e in run.events if e[0] == "error" and e[1] == run.player.failure]
+            self.assertEqual(len(told), 1, f"{codec}: told once at open: {run.kinds('error')}")
+
+    def test_the_same_clips_at_8_bits_are_untouched(self):
+        for codec in self.codecs():
+            run = self.run_of(f"eight_{codec}", self.clip(codec, 8))
+            self.assertFalse(run.player.failed, f"{codec}: {run.player.failure}")
+            before = len(run.events)
+            run.player.seekToFrame(5)
+            self.assertTrue(run.wait(lambda: ("settled", 5) in run.events[before:]), run.events)
+            self.assertIn(("frame", 5), run.events)
+            self.assertEqual(run.kinds("unavailable"), [])
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "needs PySide6 with QtMultimedia and PyAV (the clip maker)")
+class NoExceptionFromTheIndex(Base):
+    """The player is always made, whatever the index of the video does to the reader (a crafted count, memory that runs out, a table that does not fit)."""
+
+    def test_read_video_info_never_raises(self):
+        from gazewake_qt import mp4_info, qt_player
+        member = None
+        path = STATE["folder"] / "good_for_info.mp4"
+        path.write_bytes(STATE["good"])
+        for error in (MemoryError(), OverflowError("too big"), RuntimeError("boom"), KeyError("x"), IndexError("i"), ZeroDivisionError()):
+            with mock.patch.object(mp4_info, "read_info", side_effect=error):
+                info, why = qt_player.read_video_info(str(path))
+            self.assertIsNone(info, error)
+            self.assertTrue(why and "index" in why, (error, why))
+        info, why = qt_player.read_video_info(str(path))
+        self.assertIsNotNone(info)
+        self.assertIsNone(why)
+        self.assertIsNone(member)
+
+    def test_a_limit_that_the_index_exceeds_still_gives_a_player_that_shows_the_pictures(self):
+        from gazewake_qt import mp4_info
+        with mock.patch.object(mp4_info, "MAX_SAMPLES", 40):                              # (the clip has 90 pictures: its index is refused by the reader)
+            run = self.start("limit_exceeded", STATE["good"])
+        self.assertIsNone(run.player.info)
+        run.player.seekToFrame(7)
+        self.assertTrue(run.wait(lambda: ("settled", 7) in run.events), run.events)
+        self.assertIn(("frame", 7), run.events)
+        self.assertFalse(run.player.failed, run.player.failure)
+        told = [w for w in run.player.warnings if w.startswith("The video's index could not be read")]
+        self.assertEqual(len(told), 1, run.player.warnings)
+        self.assertIn("more than this program reads", told[0])
+
+    def test_an_index_that_runs_the_reader_out_of_memory_gives_a_player_that_shows_the_pictures(self):
+        from gazewake_qt import mp4_info
+        with mock.patch.object(mp4_info, "array", side_effect=MemoryError):
+            run = self.start("out_of_memory", STATE["good"])
+        self.assertIsNone(run.player.info)
+        run.player.seekToFrame(9)
+        self.assertTrue(run.wait(lambda: ("settled", 9) in run.events), run.events)
+        self.assertIn(("frame", 9), run.events)
+        self.assertEqual(len([w for w in run.player.warnings if w.startswith("The video's index could not be read")]), 1, run.player.warnings)
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "needs PySide6 with QtMultimedia and PyAV (the clip maker and the oracle)")
+class TheReasonReachesTheWindow(SoundBase):
+    """`Controller._on_unavailable` used to pass an empty reason to the video view although the player has `unavailable_reason(index)`: the view then said the generic
+    "This picture cannot be shown." The signal of the player carries only the picture's number and stays as it is; the controller asks the player for the reason."""
+
+    def controller_of(self, run: CutRun):
+        from gazewake_qt import controller, video_view
+        ctl = controller.Controller(run.rec, player=run.player)
+        seen: list = []
+        ctl.pictureUnavailable.connect(lambda i, why: seen.append((i, why)))
+        view = video_view.VideoView(ctl)
+        return ctl, view, seen
+
+    def test_a_picture_of_the_lost_part_gives_the_cut_short_sentence(self):
+        run, lost, _ = self.start_cut("cloud_like", 0.6)
+        ctl, view, seen = self.controller_of(run)
+        j = lost.index(True) + 2
+        ctl.seek_frame(j)
+        self.assertTrue(run.wait(lambda: bool(seen), BOUND_S), run.events)
+        self.assertEqual(seen, [(j, "The video file ends here: it was cut short.")])
+        self.assertEqual(view.unavailable, (j, "The video file ends here: it was cut short."), "the view shows the sentence, not the generic text")
+        self.assertNotIn("This picture cannot be shown", view.unavailable[1])
+
+    def test_a_player_that_is_failed_gives_its_own_sentence(self):
+        from gazewake_qt import mp4_info
+        data = block_clip(False)
+        run = self.sound_run("ctl_apart", data[:len(data) // 3])
+        ctl, view, seen = self.controller_of(run)
+        ctl.seek_frame(5)
+        self.assertTrue(run.wait(lambda: bool(seen), BOUND_S), run.events)
+        self.assertEqual(seen, [(5, mp4_info.CUT_AND_APART)])
+        self.assertEqual(view.unavailable, (5, mp4_info.CUT_AND_APART))
+
+    def test_a_player_without_a_reason_gives_the_empty_reason_and_the_view_its_generic_text(self):
+        from PySide6.QtCore import QObject, Signal
+        from gazewake_qt import controller, video_view
+        run, lost, _ = self.start_cut("cloud_like", 0.6)
+
+        class Plain(QObject):
+            frameReady = Signal(int, object, float)
+            playingChanged = Signal(bool)
+            finished = Signal()
+            errorOccurred = Signal(str)
+            unavailable = Signal(int)
+
+            def seekToFrame(self, i):
+                pass
+
+            def close(self):
+                pass
+
+        plain = Plain()
+        ctl = controller.Controller(run.rec, player=plain)
+        seen: list = []
+        ctl.pictureUnavailable.connect(lambda i, why: seen.append((i, why)))
+        view = video_view.VideoView(ctl)
+        plain.unavailable.emit(4)
+        self.assertEqual(seen, [(4, "")])
+        self.assertEqual(view.unavailable, (4, "This picture cannot be shown."))
+
+    def test_a_reason_that_comes_with_the_signal_is_passed_on_unchanged(self):
+        from PySide6.QtCore import QObject, Signal
+        from gazewake_qt import controller
+        run, lost, _ = self.start_cut("cloud_like", 0.6)
+
+        class Rich(QObject):
+            frameReady = Signal(int, object, float)
+            playingChanged = Signal(bool)
+            finished = Signal()
+            errorOccurred = Signal(str)
+            pictureUnavailable = Signal(int, str)
+
+            def unavailable_reason(self, index):
+                return "something else"
+
+            def close(self):
+                pass
+
+        rich = Rich()
+        ctl = controller.Controller(run.rec, player=rich)
+        seen: list = []
+        ctl.pictureUnavailable.connect(lambda i, why: seen.append((i, why)))
+        rich.pictureUnavailable.emit(3, "The picture is not in the video.")
+        self.assertEqual(seen, [(3, "The picture is not in the video.")])
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "needs PySide6 with QtMultimedia and PyAV (the clip maker and the oracle)")
+class TheCutWarningTellsTheTruthForReorderedVideo(CutBase):
+    """The warning said "the pictures from number K on cannot be shown" also for a video with B-frames, where a picture after K can survive."""
+
+    def cuts(self):
+        clip, mp4 = cut_clip("cloud_like_b")
+        suffix, scattered = [], []
+        for percent in range(30, 96):
+            lost, _end = truth_lost(mp4, int(len(mp4) * percent / 100.0), False)
+            if any(lost) and not all(lost):
+                first = lost.index(True)
+                (suffix if all(lost[first:]) else scattered).append(percent / 100.0)
+        return suffix, scattered
+
+    def warning_of(self, fraction: float):
+        run, lost, _ = self.start_cut("cloud_like_b", fraction, tag=f"w{int(fraction * 100)}")
+        self.assertTrue(run.wait(lambda: any(e[0] == "warning" and "cut short" in e[1] for e in run.events)), run.events)
+        told = [e[1] for e in run.kinds("warning") if "cut short" in e[1]]
+        self.assertEqual(len(told), 1, run.kinds("warning"))
+        return told[0], lost
+
+    def test_a_cut_that_loses_pictures_in_the_middle_does_not_claim_a_suffix(self):
+        suffix, scattered = self.cuts()
+        self.assertTrue(suffix and scattered, f"B-frames must give both kinds of cut: {len(suffix)} suffix, {len(scattered)} scattered")
+        for fraction in scattered[:2]:
+            text, lost = self.warning_of(fraction)
+            first = lost.index(True)
+            self.assertIn(str(first), text)
+            self.assertNotIn("from number", text, f"a picture after number {first} survives, so 'from number {first} on' would be false")
+            self.assertIn("some pictures after it can still be shown", text)
+            self.assertIn(f"{sum(lost) - 1} more cannot be shown either", text)
+
+    def test_a_cut_that_loses_the_last_pictures_still_says_from_number_k_on(self):
+        suffix, scattered = self.cuts()
+        for fraction in suffix[:2]:
+            text, lost = self.warning_of(fraction)
+            self.assertIn(f"the pictures from number {lost.index(True)} on", text)
+            self.assertNotIn("can still be shown", text)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ __all__ = ["Controller", "INTERVAL_KEYS", "DEFAULT_VISIBLE_TRACKS", "SPEEDS", "T
 INTERVAL_KEYS = ("fixations", "saccades", "blinks")
 SPEEDS = (0.25, 0.5, 1.0, 1.5, 2.0)
 TRAIL_MS = 400.0
-DEFAULT_VISIBLE_TRACKS = ("gaze_pupil_left_mm", "gaze_pupil_right_mm", "derived_gaze_speed")
+DEFAULT_VISIBLE_TRACKS = ("gaze_pupil_left_mm", "gaze_pupil_right_mm", "derived_gaze_speed", "emp_hr_bpm", "emp_skin_temp_c")      # the last two (wristband heart rate and skin temperature) only when the Urban Heat database is there
 STALE_GIVE_UP_MS = 3000                                     # a seek that is not answered by its own picture for this long (and gave no error) stops holding pictures back
 
 
@@ -37,6 +37,7 @@ class Controller(QObject):
     playingChanged = Signal(bool)
     speedChanged = Signal(float)
     visibleChanged = Signal()                         # the set of shown tracks and lanes changed
+    tracksChanged = Signal()                          # a signal track came, was replaced by a newer one (same id) or went (`set_track`, `remove_track`): the lists and the timeline read `tracks` again
     overlayChanged = Signal()                         # gaze ring or trail switched
     errorOccurred = Signal(str)
     settled = Signal(int)                             # the player (if it says so) answered every request; the argument is the index shown
@@ -56,6 +57,7 @@ class Controller(QObject):
         self.playing = False
         self._intent_playing = False
         self._pending: list[int] = []                 # the pictures that were asked for by a seek or a step and have not come yet, oldest first
+        self.tracks_version = 0                       # counts the changes of `tracks` made by `set_track` and `remove_track` (a picture that depends on the tracks is drawn again when it moves)
         self.stale_dropped = 0                        # pictures dropped because they were asked for before a seek
         self.warnings: list[str] = []                 # what the player has said about this video, each sentence once
         self._give_up = QTimer(self)
@@ -65,7 +67,7 @@ class Controller(QObject):
         self.show_gaze, self.show_trail = True, True
         ids = [t.id for t in self.tracks]
         chosen = [i for i in DEFAULT_VISIBLE_TRACKS if i in ids] or ids[:3]
-        self.visible: set[str] = set(chosen[:3]) | set(INTERVAL_KEYS)
+        self.visible: set[str] = set(chosen[:len(DEFAULT_VISIBLE_TRACKS)]) | set(INTERVAL_KEYS)
         self.player.frameReady.connect(self._on_frame)
         self.player.playingChanged.connect(self._on_playing)
         self.player.finished.connect(self._on_finished)
@@ -169,6 +171,30 @@ class Controller(QObject):
     def is_visible(self, key: str) -> bool:
         return key in self.visible
 
+    # ---- tracks that come after the window is up (the phone speed of a GPS route that is read or shifted at run time)
+    def set_track(self, td: TrackData) -> None:
+        """Add the signal `td` (a `scale.TrackData` with its pyramid built), or replace the one with the same id in its place; whether it is shown stays as it was (a new
+        one is not shown until it is ticked). The signals list and the timeline follow through `tracksChanged`."""
+        at = next((i for i, t in enumerate(self.tracks) if t.id == td.id), None)
+        if at is None:
+            self.tracks.append(td)
+        else:
+            self.tracks[at] = td
+        self.tracks_version += 1
+        self.tracksChanged.emit()
+
+    def remove_track(self, track_id: str) -> bool:
+        """Take the signal with this id away (it is no longer shown either). False when there was none."""
+        at = next((i for i, t in enumerate(self.tracks) if t.id == track_id), None)
+        if at is None:
+            return False
+        del self.tracks[at]
+        self.visible.discard(track_id)
+        self.tracks_version += 1
+        self.tracksChanged.emit()
+        self.visibleChanged.emit()
+        return True
+
     def set_overlay(self, gaze: bool | None = None, trail: bool | None = None) -> None:
         if gaze is not None:
             self.show_gaze = bool(gaze)
@@ -213,6 +239,15 @@ class Controller(QObject):
     def _on_unavailable(self, index: int, reason: str = "") -> None:
         if index in self._pending:
             self._pending.remove(index)
+        if not reason:                                                       # (the player's signal carries only the number: its own reason, if it has one, goes to the view)
+            ask = getattr(self.player, "unavailable_reason", None)
+            try:
+                reason = ask(int(index)) or "" if callable(ask) else ""
+            except (TypeError, RuntimeError):                                # (a player that is being deleted, or one whose method takes something else)
+                reason = ""
+            reason = str(reason).strip()
+            if reason:
+                reason = reason[0].upper() + reason[1:] + ("" if reason[-1] in ".!?" else ".")
         self.pictureUnavailable.emit(int(index), str(reason))
 
     def close(self) -> None:

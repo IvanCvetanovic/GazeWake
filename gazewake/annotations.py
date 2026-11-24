@@ -9,8 +9,12 @@ the two steps leaves the old file untouched. A damaged file is moved aside as *.
 
 Two GazeWake windows (or two library entries for one export) may point at the same file. Every store remembers a stamp of the bytes it last read or
 wrote; before it answers or saves it looks at the file again, and when somebody else has changed it, it takes the new content over and a save that
-was based on the old one is refused with Conflict. So one window can never silently overwrite the other. The cli also keeps a second GazeWake from
-starting on the same folder (InstanceLock); the stamp check is the safety net behind that.
+was based on the old one is refused with Conflict. The stamp check alone cannot stop two windows that save inside the same few milliseconds (both
+would pass the check before either had written, and the second write would replace the first without a word), so a save also holds a short
+cross-process lock (SaveLock) from "look at the file" to "the new file is in place": the second window waits for the first, then sees its file and gets
+Conflict. So one window can never silently overwrite the other. Reads take no file lock (a store's own thread lock still serves them one at a time). The cli also keeps a second GazeWake from starting on the same
+folder (InstanceLock); the stamp check and the save lock are the safety net behind that, and the only protection for a program that does not take
+InstanceLock (the Qt window can run beside the browser viewer on one folder).
 
 Also here: the places where GazeWake keeps its own files (home_folder), the atomic writer (reused for settings.json), and local_text(), which
 turns a nanosecond time stamp into local clock time through timeutil (Windows' own time-zone data; Python's zoneinfo has none on this PC).
@@ -34,9 +38,13 @@ from pathlib import Path
 from . import localpath, timeutil
 
 try:
-    import msvcrt                                           # Windows: byte-range locks for InstanceLock
+    import msvcrt                                           # Windows: byte-range locks for InstanceLock and SaveLock
 except ImportError:                                         # not Windows (never the case for the real program): no lock, the stamp check remains
     msvcrt = None
+try:
+    import fcntl                                            # Unix: flock for SaveLock (InstanceLock is Windows only)
+except ImportError:                                         # Windows, or a system without it
+    fcntl = None
 
 MAX_ITEMS = 5000
 MAX_T_MS = 1e10                                             # about 115 days: far beyond any recording, small enough for date arithmetic
@@ -47,6 +55,9 @@ KEY_RE = re.compile(r"[0-9a-f]{16}")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")                   # not allowed in single-line texts
 CONTROL_MULTILINE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")   # a note may contain tabs and line breaks
 LOCK_NAME = "gazewake.lock"
+SAVE_LOCK_WAIT_S = 5.0                                      # how long a save waits for another window's save to end (a test sets a tiny value)
+SAVE_LOCK_POLL_S = 0.005                                    # how often it looks again meanwhile
+SAVE_BUSY = "Another GazeWake window is saving these notes right now. Try again in a moment."
 CSV_HEADER = ["lane", "label", "start_video_s", "end_video_s", "start_local", "end_local", "note"]
 
 
@@ -242,6 +253,131 @@ def _stamp_of(raw: bytes | None) -> bytes:
     return b"" if raw is None else hashlib.sha256(raw).digest()
 
 
+class SaveLock:
+    """An exclusive lock between processes (and between stores of one process) that AnnotationStore.replace holds from "look at the file" to "the new file is
+    in place", so that two saves cannot both pass the stamp check before either has written. It is a small empty file `annotations_<key>.lock` next to the notes
+    (never to be mistaken for notes: another name, no content), locked with a byte-range lock on Windows (msvcrt, like InstanceLock) and with flock elsewhere.
+    The operating system lets go of the lock when the process ends or crashes, so there is never a stale lock to clean up.
+
+    The file is made for the save and removed after it (when nobody else is waiting for it: Windows refuses to delete a file that another process has open, and
+    on Unix the lock is given up only after the file is gone and a waiting process checks that the file it locked is still the one at the path), so the notes
+    folder holds nothing but the notes between two saves.
+
+    `acquire()` waits up to SAVE_LOCK_WAIT_S seconds (looking every SAVE_LOCK_POLL_S) and then raises StoreError with SAVE_BUSY, a plain sentence; callers already turn a
+    StoreError into "not saved, trying again". It returns False, and the save goes on without a lock exactly as it did before this lock existed, when no lock can be
+    taken here: neither msvcrt nor fcntl exists, the file cannot be made (a read-only folder: the save itself then fails in plain words), or the file system
+    refuses locks. The stamp check still protects every save that is not in the same few milliseconds as another."""
+
+    def __init__(self, path: str | os.PathLike):
+        self.path = Path(path)
+        self._fd: int | None = None
+
+    def __enter__(self) -> "SaveLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None
+
+    def acquire(self) -> bool:
+        """True = this lock is held now. False = no lock is available here (see the class text). Raises StoreError when another save takes longer than SAVE_LOCK_WAIT_S."""
+        if self._fd is not None:
+            return True
+        if msvcrt is None and fcntl is None:
+            return False
+        deadline = time.monotonic() + SAVE_LOCK_WAIT_S
+        fd = None
+        refused = 0
+        try:
+            while True:
+                if fd is None:
+                    try:
+                        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+                    except PermissionError:                     # Windows: another process is deleting the file this very moment (a few microseconds); else a read-only folder
+                        refused += 1
+                        if refused > 20:
+                            return False
+                        time.sleep(SAVE_LOCK_POLL_S)
+                        continue
+                    except OSError:
+                        return False
+                state = self._try(fd)
+                if state == "held":
+                    self._fd, fd = fd, None
+                    return True
+                if state == "none":
+                    return False
+                if state == "gone":                             # Unix: the holder deleted the file we waited on: lock the new one
+                    os.close(fd)
+                    fd = None
+                    continue
+                if time.monotonic() >= deadline:
+                    raise StoreError(SAVE_BUSY)
+                time.sleep(SAVE_LOCK_POLL_S)
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def _try(self, fd: int) -> str:
+        """One try without waiting: 'held', 'busy' (somebody else holds it), 'gone' (Unix: the file at the path is not the one locked) or 'none' (no locks here)."""
+        if msvcrt is not None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError as e:
+                return "busy" if e.errno in (errno.EACCES, errno.EDEADLK) else "none"
+            return "held"
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            return "busy" if e.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK) else "none"
+        try:
+            there, here = os.stat(self.path), os.fstat(fd)
+        except OSError:
+            return "gone"
+        return "held" if (there.st_ino, there.st_dev) == (here.st_ino, here.st_dev) else "gone"
+
+    def release(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        if msvcrt is not None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            self._close(fd)
+            self._remove()                                      # fails while another process has the file open: that one removes it later
+        else:
+            self._remove()                                      # while the lock is still held: whoever waits sees that the file is gone and locks the new one
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            self._close(fd)
+
+    @staticmethod
+    def _close(fd: int) -> None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    def _remove(self) -> None:
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
 class AnnotationStore:
     def __init__(self, folder: str | os.PathLike, key: str):
         if not KEY_RE.fullmatch(key):
@@ -249,6 +385,7 @@ class AnnotationStore:
         self.folder = check_folder(folder)
         self.key = key
         self.path = self.folder / f"annotations_{key}.json"
+        self.lock_path = self.folder / f"annotations_{key}.lock"          # the save lock (SaveLock): there only while a save runs
         self.revision = 0
         self.load_note: str | None = None                   # set when a damaged file was set aside: plain words for the user
         self._items: list[dict] = []
@@ -350,24 +487,34 @@ class AnnotationStore:
     def replace(self, items, expected_revision: int | None) -> int:
         """Save `items` as the new list. `expected_revision` is what the caller last saw (None = overwrite without checking the revision, but the new
         revision still builds on the newest one). Raises ValueError (invalid items; plain sentence), Conflict (someone saved in between, in this
-        window or in another one: the caller's view is out of date) or StoreError (disk problem). Returns the new revision."""
+        window or in another one: the caller's view is out of date) or StoreError (disk problem, or another window's save has not ended after SAVE_LOCK_WAIT_S seconds:
+        see SaveLock). Returns the new revision."""
         if expected_revision is not None and (not isinstance(expected_revision, int) or isinstance(expected_revision, bool)):
             raise ValueError("The revision must be a whole number or null.")
         clean = validate_items(items)
         with self._lock:
-            changed = self._sync()                          # the file first: it is the truth, memory only a copy of it
-            if expected_revision is not None and (changed or expected_revision != self.revision):
-                raise Conflict(self.revision)
-            new = self.revision + 1
-            data = json.dumps({"version": 1, "revision": new, "items": clean}, ensure_ascii=False, indent=1, allow_nan=False).encode("utf-8")
             try:
-                self.folder.mkdir(parents=True, exist_ok=True)
-                self._remove_stale_temp_files()
-                atomic_write(self.path, data)
+                self.folder.mkdir(parents=True, exist_ok=True)      # the save lock is a file in the folder; a folder that cannot be made is reported where the notes are written
             except OSError:
-                raise StoreError("GazeWake could not save the annotations (the folder may be read-only, full, or on a drive that was disconnected).") from None
-            self.revision, self._items, self._stamp = new, clean, _stamp_of(data)
-            return new
+                pass
+            save_lock = SaveLock(self.lock_path)
+            save_lock.acquire()                             # waits while another window saves (StoreError, a plain sentence, when that takes too long)
+            try:
+                changed = self._sync()                      # the file first: it is the truth, memory only a copy of it
+                if expected_revision is not None and (changed or expected_revision != self.revision):
+                    raise Conflict(self.revision)
+                new = self.revision + 1
+                data = json.dumps({"version": 1, "revision": new, "items": clean}, ensure_ascii=False, indent=1, allow_nan=False).encode("utf-8")
+                try:
+                    self.folder.mkdir(parents=True, exist_ok=True)
+                    self._remove_stale_temp_files()
+                    atomic_write(self.path, data)
+                except OSError:
+                    raise StoreError("GazeWake could not save the annotations (the folder may be read-only, full, or on a drive that was disconnected).") from None
+                self.revision, self._items, self._stamp = new, clean, _stamp_of(data)
+                return new
+            finally:
+                save_lock.release()
 
     def _remove_stale_temp_files(self) -> None:
         """Leftovers of a crash between 'temporary file written' and 'swapped in'. Only old ones: another GazeWake window may be writing right now."""

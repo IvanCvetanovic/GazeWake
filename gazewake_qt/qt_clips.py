@@ -36,7 +36,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 __all__ = ["RECIPES", "Recipe", "neon_like_times", "cloud_like_times", "encode_clip", "make_recipe", "find_hevc_encoder", "SAMPLE_NAMES", "sample_dir", "find_sample",
-           "sample_stream", "SampleStream", "set_constraint_flags", "stored_member_of", "NATIVE", "CLOUD", "read_time_file", "read_timestamps_csv"]
+           "sample_stream", "SampleStream", "set_constraint_flags", "stored_member_of", "NATIVE", "CLOUD", "read_time_file", "read_timestamps_csv",
+           "make_interleaved_clip", "block_layout", "patch_sound_size"]
 
 NEON_TIME_BASE_DEN = 90000
 
@@ -186,6 +187,155 @@ def make_recipe(folder: Path, name: str, *, n: int = 240, width: int | None = No
     zp = Path(folder) / f"{stem}.zip"
     synthetic.build_export_zip(zp, video_bytes=mp4.read_bytes(), frame_times_ms=[t - pts[0] for t in pts], deflate=False)
     return {**meta, "zip": str(zp), "mp4": str(mp4), "recipe": name}
+
+
+# --------------------------------------------------------------------------------------------------------- clips with sound, and their layouts
+def make_interleaved_clip(path, n: int, *, width: int = 160, height: int = 120, gop: int = 12, sample_rate: int = 44100, noise_rows: int = 0, bitrate: int = 400_000) -> dict:
+    """A clip like the ones of the study: H.264 (Main, no B-frames, a key frame every `gop` pictures, 30 a second), a mono AAC track at `sample_rate` (a quiet sine of 441 Hz),
+    the index in front, and the sound and the pictures written IN TIME ORDER, so that they alternate packet by packet through the whole file (`qt_bench.make_audio_clip`
+    writes all the pictures first and the sound after, which FFmpeg's interleaver only repairs up to about 10 s). Picture k carries the number k. Returns what was written
+    (`path`, `frames`, `pts_ms`, `bytes`, `sample_rate`)."""
+    import math
+    from array import array
+    import av
+    from . import makeclip
+    pts = [i * 1000.0 / 30 for i in range(n)]
+    den = makeclip.TIME_BASE_DEN
+    ticks = [round(t * den / 1000.0) for t in pts]
+    tb = Fraction(1, den)
+    rate = int(sample_rate)
+    background = makeclip._gradient(width, height)
+    period = [int(3000 * math.sin(2 * math.pi * k / 100.0)) for k in range(100)]            # 441 Hz at 44.1 kHz: exactly 100 samples to a cycle
+    total = int((n / 30.0 + 0.2) * rate)
+    done = 0
+    with av.open(str(path), "w", options={"movflags": "faststart"}) as out:
+        vs = out.add_stream("libx264", rate=30)
+        vs.width, vs.height, vs.pix_fmt, vs.time_base = width, height, "yuv420p", tb
+        ctx = vs.codec_context
+        ctx.time_base, ctx.gop_size, ctx.bit_rate = tb, gop, bitrate
+        ctx.options = {"profile": "main", "preset": "veryfast", "bf": "0", "keyint": str(gop), "min-keyint": str(gop), "sc_threshold": "0"}
+        aus = out.add_stream("aac", rate=rate, layout="mono")
+
+        def sound_until(limit: int) -> None:
+            nonlocal done
+            while done < limit:
+                count = min(1024, limit - done)
+                pcm = array("h", (period[(done + k) % 100] for k in range(count)))
+                frame = av.AudioFrame(format="s16", layout="mono", samples=count)
+                frame.sample_rate, frame.pts, frame.time_base = rate, done, Fraction(1, rate)
+                frame.planes[0].update(pcm.tobytes().ljust(frame.planes[0].buffer_size, b"\0"))
+                for packet in aus.encode(frame):
+                    out.mux(packet)
+                done += count
+
+        for number, tick in enumerate(ticks):
+            frame = makeclip._rgb_frame(makeclip.picture(background, width, height, number, noise_rows), width, height).reformat(format="yuv420p")
+            frame.pts, frame.time_base = tick, tb
+            for packet in vs.encode(frame):
+                out.mux(packet)
+            sound_until(min(total, int(tick / den * rate) + rate // 30))
+        sound_until(total)
+        for packet in vs.encode():
+            out.mux(packet)
+        for packet in aus.encode():
+            out.mux(packet)
+    return {"path": str(path), "frames": n, "pts_ms": pts, "bytes": os.path.getsize(path), "sample_rate": rate}
+
+
+def _top_boxes(data: bytes):
+    """[(name, start, size, header size)] of the top-level boxes of an MP4 file."""
+    out, pos = [], 0
+    while pos + 8 <= len(data):
+        size, name = struct.unpack_from(">I4s", data, pos)
+        head = 8
+        if size == 1:
+            size, head = struct.unpack_from(">Q", data, pos + 8)[0], 16
+        elif size == 0:
+            size = len(data) - pos
+        if size < head:
+            break
+        out.append((name.decode("latin-1"), pos, size, head))
+        pos += size
+    return out
+
+
+def _offset_boxes(data: bytearray, start: int, end: int):
+    """(position of the box name, entry width in bytes, entry count) of every stco (4 bytes an entry) and co64 (8 bytes) box between `start` and `end`."""
+    found = []
+    for name, width in ((b"stco", 4), (b"co64", 8)):
+        i = start
+        while True:
+            i = bytes(data).find(name, i + 1, end)
+            if i < 0:
+                break
+            count = struct.unpack_from(">I", data, i + 8)[0]
+            if struct.unpack_from(">I", data, i - 4)[0] == 16 + width * count:           # (the same letters inside some other box do not have the size of this one)
+                found.append((i, width, count))
+    return found
+
+
+def block_layout(data: bytes, *, sound_first: bool = False) -> bytes:
+    """The same mp4 with its samples laid out in two BLOCKS: all the pictures and then all the sound (or the sound first, `sound_first`). Only the order of the bytes in the
+    mdat box changes: every sample keeps its bytes, the chunk offsets of the index are changed to follow them (the index itself keeps its length and its place, so the
+    result is an mp4 that every reader reads as the same video and the same sound). The packets are found with PyAV (so this does not depend on the reader that is tested);
+    the result is checked by the tests with PyAV again. Raises ValueError when the mdat box is not exactly covered by the packets."""
+    import io
+    import av
+    with av.open(io.BytesIO(data)) as c:
+        rows = sorted((p.pos, p.size, p.stream.type) for p in c.demux() if p.size > 0 and p.pos is not None and p.pos >= 0)
+    boxes = _top_boxes(data)
+    mdat = [b for b in boxes if b[0] == "mdat"]
+    if len(mdat) != 1:
+        raise ValueError("this needs exactly one mdat box")
+    _name, start, size, head = mdat[0]
+    first, last = start + head, start + size
+    expect = first
+    for pos, length, _kind in rows:
+        if pos != expect:
+            raise ValueError(f"the packets do not cover the mdat box (a gap at {expect})")
+        expect += length
+    if expect != last:
+        raise ValueError("the packets do not cover the mdat box (the box is longer)")
+    new_pos, payload, at = {}, bytearray(), first
+    for kind in (("audio", "video") if sound_first else ("video", "audio")):
+        for pos, length, k in rows:
+            if k == kind:
+                new_pos[pos] = at
+                payload += data[pos:pos + length]
+                at += length
+    out = bytearray(data)
+    out[first:last] = payload
+    for name, bstart, bsize, _bhead in boxes:
+        if name == "moov":
+            for i, width, count in _offset_boxes(out, bstart, bstart + bsize):
+                code = ">I" if width == 4 else ">Q"
+                for k in range(count):
+                    at_entry = i + 12 + width * k
+                    struct.pack_into(code, out, at_entry, new_pos[struct.unpack_from(code, out, at_entry)[0]])
+    return bytes(out)
+
+
+def patch_sound_size(data: bytes, sample: int, size: int) -> bytes:
+    """A copy of the mp4 in which the index says that sample number `sample` (0-based) of the SOUND track has `size` bytes (a damaged index: the bytes of the file are not
+    touched). The sound track is the first one whose handler is 'soun'; its sample size box must hold a table (an stsz box with no constant size)."""
+    out = bytearray(data)
+    moov = [b for b in _top_boxes(data) if b[0] == "moov"][0]
+    pos, end = moov[1], moov[1] + moov[2]
+    while True:
+        h = bytes(out).find(b"hdlr", pos + 1, end)
+        if h < 0:
+            raise ValueError("no sound track")
+        if bytes(out[h + 12:h + 16]) == b"soun":                                           # (hdlr: version and flags, pre_defined, then the handler type)
+            break
+        pos = h
+    z = bytes(out).find(b"stsz", h, end)                                                    # (stsz: version and flags, the constant sample size, the count, then the table)
+    if z < 0 or struct.unpack_from(">I", out, z + 8)[0] != 0:
+        raise ValueError("the sound track has no table of sample sizes")
+    count = struct.unpack_from(">I", out, z + 12)[0]
+    if not 0 <= sample < count:
+        raise ValueError("no such sample")
+    struct.pack_into(">I", out, z + 16 + 4 * sample, size)
+    return bytes(out)
 
 
 # --------------------------------------------------------------------------------------------------------- public sample recordings

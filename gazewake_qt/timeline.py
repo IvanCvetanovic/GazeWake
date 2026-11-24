@@ -54,6 +54,8 @@ LANE_LABELS = {"fixations": "Fixations", "saccades": "Saccades", "blinks": "Blin
 VALUE_MIN_ROW_H = 40                                  # a track needs this much height for the value under the playhead (a line below its name)
 MARK_ROW_H = 24                                      # one row per lane of the hand marks, below the signal lanes
 MAX_MARK_ROWS = 4                                     # more lanes than this share the last row ("Other lanes")
+MIN_VIEW_H, MIN_VIEW_W = 150, 360                     # the least size of the timeline whatever it shows (its minimum size hint is never below this)
+MIN_HINT_TRACKS = 6                                   # the window's minimum height makes room for this many shown tracks at most: ticking all 13 IMU columns must not make it taller than a screen
 OTHER_LANES = "Other lanes"
 MARK_COLOUR_SLOTS = (1, 5, 3, 4)                      # which of the theme's series colours the mark rows use, in order (purple, blue, amber, pink)
 MARK_EDGE_PX = 6                                      # the width of the grip at each end of a stretch that resizes it
@@ -188,12 +190,15 @@ class TimelineView(QWidget):
         self.last_columns = 0
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)            # a click gives the focus, so that Escape can give up a drag or clear the selection
-        self.setMinimumSize(360, 150)
+        self._mark_rows_seen = 0                                  # how many mark rows the minimum size hint was last made for
+        self._min_track_h = MIN_TRACK_H
         self.min_track_h = MIN_TRACK_H                            # the compact layout of a small screen lowers it (window._set_layout_mode) so that the lanes and the marks stay in view
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)       # (no setMinimumSize: minimumSizeHint is the minimum, and it follows the rows)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         controller.positionChanged.connect(self.on_position)
-        controller.visibleChanged.connect(self.update)
+        controller.visibleChanged.connect(self._visible_changed)
+        if hasattr(controller, "tracksChanged"):
+            controller.tracksChanged.connect(self.update)              # a track came, was replaced or went (the phone speed): the cache keys hold the version of the tracks, so the pictures are drawn again
         if thememgr is not None:
             thememgr.changed.connect(self.update)
 
@@ -224,10 +229,22 @@ class TimelineView(QWidget):
     def shown_lanes(self) -> list:
         return [k for k in INTERVAL_KEYS if self.ctl.is_visible(k)]
 
-    def rows(self) -> list:
-        """[(kind, key, y, height), ...] top to bottom below the ruler: tracks share the height that the lanes leave."""
+    @property
+    def min_track_h(self) -> int:
+        return self._min_track_h
+
+    @min_track_h.setter
+    def min_track_h(self, value: int) -> None:
+        self._min_track_h = int(value)
+        self.updateGeometry()                                     # the minimum size hint follows the height of the tracks
+
+    def rows(self, height: float | None = None, max_tracks: int | None = None) -> list:
+        """[(kind, key, y, height), ...] top to bottom below the ruler: tracks share the height that the lanes leave. `height`: lay the rows out for a widget of this height
+        instead of the real one (0 gives every track its minimum height: `need_height` asks that); `max_tracks`: only the first so many shown tracks (the minimum size hint's cap)."""
         tracks, lanes, mark_rows = self.shown_tracks(), self.shown_lanes(), self.mark_lanes()
-        avail = self.height() - RULER_H - BOTTOM_PAD - len(lanes) * (LANE_H + ROW_GAP) - len(mark_rows) * (MARK_ROW_H + ROW_GAP)
+        if max_tracks is not None:
+            tracks = tracks[:max_tracks]
+        avail = (self.height() if height is None else height) - RULER_H - BOTTOM_PAD - len(lanes) * (LANE_H + ROW_GAP) - len(mark_rows) * (MARK_ROW_H + ROW_GAP)
         out, y = [], float(RULER_H)
         if tracks:
             th = max(self.min_track_h, min(MAX_TRACK_H, avail / len(tracks) - ROW_GAP))
@@ -258,6 +275,14 @@ class TimelineView(QWidget):
         self._marks_changed()
 
     def _marks_changed(self) -> None:
+        n = len(self.mark_lanes())
+        if n != self._mark_rows_seen:                            # a lane came or went: the rows need another height
+            self._mark_rows_seen = n
+            self.updateGeometry()
+        self.update()
+
+    def _visible_changed(self) -> None:
+        self.updateGeometry()                                    # a track or a lane was ticked or unticked: the rows need another height
         self.update()
 
     def mark_lanes(self) -> list:
@@ -336,8 +361,16 @@ class TimelineView(QWidget):
                     best, best_rank = (it["id"], zone), rank
         return best
 
+    def need_height(self) -> int:
+        """The height that every row needs: the rows laid out for a widget of height 0 (every track at its minimum height, `min_track_h`; at most MIN_HINT_TRACKS tracks)
+        end at the bottom of the last row, plus BOTTOM_PAD. It is made from `rows`, so a row that is added there is counted here without anyone remembering to."""
+        rows = self.rows(0.0, MIN_HINT_TRACKS)
+        bottom = max([y + h for _kind, _key, y, h in rows] or [float(RULER_H)])
+        return int(-(-(bottom + BOTTOM_PAD) // 1))
+
     def minimumSizeHint(self):
-        return QSize(360, 150)
+        """The smallest size at which no row is cut: it grows with the rows (the tracks, lanes and mark rows that are shown), never below MIN_VIEW_W x MIN_VIEW_H."""
+        return QSize(MIN_VIEW_W, max(MIN_VIEW_H, self.need_height()))
 
     # ---- the view window
     def set_view(self, v0: float, v1: float) -> None:
@@ -370,7 +403,7 @@ class TimelineView(QWidget):
 
     def _base_key(self):
         """Everything but the place of the view: when it is the same and the view is inside the wide picture, nothing needs drawing."""
-        return (self.width(), self.height(), round(self.devicePixelRatioF(), 3), theme.current().name, self._rows_key(), len(self.ctl.tracks))
+        return (self.width(), self.height(), round(self.devicePixelRatioF(), 3), theme.current().name, self._rows_key(), len(self.ctl.tracks), getattr(self.ctl, "tracks_version", 0))
 
     @staticmethod
     def _same_scale(a: float, b: float) -> bool:
@@ -521,7 +554,7 @@ class TimelineView(QWidget):
 
     # ---- painting
     def _ensure_static(self) -> QPixmap:
-        key = (self.width(), self.height(), round(self.devicePixelRatioF(), 3), theme.current().name, self._rows_key(), len(self.ctl.tracks))
+        key = (self.width(), self.height(), round(self.devicePixelRatioF(), 3), theme.current().name, self._rows_key(), len(self.ctl.tracks), getattr(self.ctl, "tracks_version", 0))
         if self._static is None or key != self._static_key:
             self._static, self._static_key = self._build_static(), key
         return self._static

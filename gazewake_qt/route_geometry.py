@@ -140,7 +140,12 @@ def position_at(route: CleanRoute, t: float, max_gap_ms: float = GAP_MS) -> Posi
     if span >= max_gap_ms and t > ts[i]:
         return Position("stale", route.lat[i], route.lon[i], i, span)
     f = (t - ts[i]) / span if span > 0 else 0.0
-    return Position("live", route.lat[i] + f * (route.lat[i + 1] - route.lat[i]), route.lon[i] + f * (route.lon[i + 1] - route.lon[i]), i)
+    lon = route.lon[i]
+    if f:                                                              # (exactly at a fix the position is that fix, untouched)
+        lon = route.lon[i] + f * _wrap(route.lon[i + 1] - route.lon[i])   # the short way round: a walk across the date line is one piece
+        if not -180.0 <= lon <= 180.0:
+            lon = _wrap(lon)
+    return Position("live", route.lat[i] + f * (route.lat[i + 1] - route.lat[i]), lon, i)
 
 
 # ------------------------------------------------------------------------------------------------------------------------------------------------ projection and view

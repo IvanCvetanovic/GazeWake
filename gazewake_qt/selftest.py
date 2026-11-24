@@ -268,17 +268,31 @@ def check_marks(rep, win, app, shot_dir=None, shots: bool = True, log=print) -> 
     rep.check("the marks are drawn in a colour that differs from the row's background, in the light and in the dark theme", min(drawn.values()) > 30, str(drawn))
     rep.check("the colours of the mark rows have a contrast of at least 3 to the row, in both themes",
               all(theme.contrast_ratio(tok.series[slot], tok.sunken) >= 3.0 for tok in (theme.LIGHT, theme.DARK) for slot in (1, 5, 3, 4)))
+    kept = marks.get(mine)
+    if kept is not None:                                                      # text typed and not confirmed (no Enter) goes into the mark when the window asks for it (what close does)
+        marks.select(mine)
+        panel.refresh()
+        pump(app, None, 0.05)
+        panel.label_edit.setText("typed in the self test")
+        took_it = panel.apply_form() and marks.get(mine)["label"] == "typed in the self test"
+        marks.undo()
+        rep.check("a label typed into the form and not confirmed is taken into the mark when the window closes (one undo step)", took_it and marks.get(mine)["label"] == kept["label"])
+    marks.flush()
+    rep.check("the save lock leaves nothing but the notes in the marks folder", marks.folder is not None and not [p.name for p in marks.folder.iterdir() if p.name.endswith(".lock")],
+              str(sorted(p.name for p in marks.folder.iterdir())) if marks.folder is not None else "")
     win.reset_layout()
     pump(app, None, 0.2)
     rep.check("Reset layout keeps the Marks panel (a tab beside the signals list)", not win.docks["marks"].isHidden() and "dock_marks" in [x.objectName() for x in win.tabifiedDockWidgets(win.docks["signals"])])
 
 
-def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool = True, player_kind: str = "auto", gpx_path=None) -> int:
+def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool = True, player_kind: str = "auto", gpx_path=None, screen: str | None = None) -> int:
     """Run the whole self test with the video player `player_kind` ("auto", "pyav" or "qtmm"). Returns 0 when every check passed. `gpx_path`: a GPS route file for
-    the map checks (without it only the empty map is checked)."""
+    the map checks (without it only the empty map is checked). `screen`: the virtual screen that the windows (and so the screenshots) are fitted to, as "2560x1440" or
+    "1366x768@1.5" (default: the environment variable GAZEWAKE_QT_SCREEN, else appearance.SELFTEST_SCREEN, a big one, because the self test opens windows of 1480 x 940);
+    ignored when the caller gives its own `app` (the screen of that process was chosen already)."""
     from . import appearance
     if app is None:
-        appearance.prepare_offscreen()
+        appearance.prepare_offscreen(appearance.selftest_screen(screen))                                    # the self test names its screen itself
     import array
     import math
     from PySide6.QtCore import QPoint, QPointF, Qt
@@ -679,6 +693,9 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
             pump(app, lambda: not mpanel.busy, 20.0)
         rep.check("the GPS file is read on a worker thread and the route is on the map", (not mpanel.busy) and rec.route is not None and mpanel.stack.currentWidget() is mv,
                   mpanel.status.text() or rec.route_note)
+        speedy = rec.route is not None and mv.marker_shown and any(v == v for v in rec.route.speed_ms)
+        rep.check("the speed of the phone is a signal of the list and of the controller when the route has one (the file is read after the window is up)",
+                  ("gps_speed_1hz" in win.signals_panel.rows) == speedy and any(t.id == "gps_speed_1hz" for t in ctl.tracks) == speedy, f"speed signal expected: {speedy}")
         clean = mv.clean
         if clean is not None:
             def near(c1, c2, tol=14):

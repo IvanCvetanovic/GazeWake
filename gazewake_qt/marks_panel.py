@@ -16,7 +16,7 @@ buttons, and the form of the selected mark (label with the nine presets, lane, s
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractTableModel, QCoreApplication, QModelIndex, QObject, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence, QTextCursor
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSplitter, QTableView, QVBoxLayout, QWidget)
@@ -26,11 +26,18 @@ from .marks import DEFAULT_LANE, DEFAULT_SPAN_MS, NO_LABEL, is_generated, parse_
 from .panels import PanelBody
 from .scale import format_time
 
-__all__ = ["MarksActions", "MarksPanel", "MarksTableModel", "LabelsDialog", "NoteEdit", "time_text", "READ_ONLY_TEXT", "CSV_NAME"]
+__all__ = ["MarksActions", "MarksPanel", "MarksTableModel", "LabelsDialog", "NoteEdit", "time_text", "zone_sentence", "READ_ONLY_TEXT", "CSV_NAME"]
 
 CSV_NAME = "gazewake_annotations.csv"                      # the name the browser viewer gives the same file
 READ_ONLY_TEXT = "This mark was made by the stimulus part of the browser viewer. It is shown here but cannot be changed in this window."
 NOTE_LIMIT = 2000
+
+
+def zone_sentence(store) -> str:
+    """What the export message says about the clock-time columns: the zone they are in, or, when the zone asked for could not be used, the one sentence that says so."""
+    if getattr(store, "zone_note", ""):
+        return store.zone_note
+    return "The clock times in it are UTC." if store.tz == "UTC" else f"The clock times in it are local time in {store.tz}."
 
 
 def time_text(it: dict) -> str:
@@ -61,6 +68,9 @@ class MarksActions(QObject):
         for sig in (store.selectionChanged, store.changed, store.historyChanged, store.statusChanged, store.presetsChanged):
             sig.connect(self.sync)
         self.sync()
+        app = QCoreApplication.instance()
+        if app is not None:                                    # the second line of defence: a program that ends without closing this window (app.quit()) still writes the marks
+            app.aboutToQuit.connect(self.save_now)
 
     def _action(self, text, slot, shortcut, tip, repeat: bool = False) -> QAction:
         a = QAction(text, self)
@@ -116,6 +126,17 @@ class MarksActions(QObject):
         self.labels_dialog = dlg
         dlg.exec()
 
+    def save_now(self, timeout: float = 3.0) -> bool:
+        """What was typed into the form and not yet confirmed goes into the marks, and the marks into the file now (bounded by `timeout`, as MarkStore.flush). The window
+        calls this when it closes and the application when it ends (aboutToQuit); safe to call twice and after the window is gone. True when everything is written."""
+        try:
+            panel = getattr(self.window, "marks_panel", None)
+            if panel is not None:
+                panel.apply_form()
+            return self.store.flush(timeout)
+        except RuntimeError:                                   # a Qt object of the window is already deleted: nothing is left to write from here
+            return True
+
     def confirm_close(self, parent) -> bool:
         """The window is closing and the marks could not be written: True when the person wants to close anyway (they stay in memory only until then)."""
         text = f"The marks could not be saved ({self.store.state_text}). If you close the window now, the changes since the last save are lost."
@@ -142,6 +163,9 @@ class MarksActions(QObject):
         path = self.save_dialog(self.window, CSV_NAME)
         if not path:
             return ""
+        panel = getattr(self.window, "marks_panel", None)
+        if panel is not None:
+            panel.apply_form()                                 # a label typed and not yet confirmed is in the file too
         try:
             data = s.csv_bytes()
         except (ValueError, OverflowError) as e:
@@ -153,8 +177,7 @@ class MarksActions(QObject):
         except OSError:
             s.say("error", "The file could not be saved there (no permission, or the drive is full or gone). Choose another place.")
             return ""
-        zone = " The clock times in it are UTC." if s.tz == "UTC" else ""
-        s.say("info", f"Saved {s.count:,} mark{'s' if s.count != 1 else ''} to {path}.{zone}")
+        s.say("info", f"Saved {s.count:,} mark{'s' if s.count != 1 else ''} to {path}. {zone_sentence(s)}")
         return str(path)
 
 
@@ -726,10 +749,34 @@ class MarksPanel(PanelBody):
         self._form_item = None
         self.load_form()
 
-    def apply_form(self) -> None:
-        """Save every field of the form now (what leaving each field does)."""
-        self._commit_label()
-        self._commit_lane()
-        self._commit_start()
-        self._commit_end()
-        self._commit_note()
+    def apply_form(self) -> bool:
+        """Put what was typed into the form and not yet confirmed (Enter, or leaving the field) into the mark now, as ONE undo step; True when the mark changed. The window
+        calls this before it writes the marks at close (the focus-out that would confirm the field comes after the write, and the program ends before the delayed save
+        fires). Only a field that differs from what the form was filled with is taken: the times are shown rounded to the millisecond, and writing them back would change a
+        mark that nobody touched."""
+        it, ident = self._form_item, self._target()
+        if it is None or not ident:
+            return False
+        changes: dict = {}
+        if self.label_edit.text() != it["label"]:
+            changes["label"] = self.label_edit.text()
+        lane = self.lane_combo.currentText()
+        if lane != it["lane"]:
+            changes["lane"] = lane.strip() or DEFAULT_LANE
+        if self.start_edit.text() != format_time(it["t0_ms"]):
+            ms = self._read_time(self.start_edit, "start")
+            if ms is not None:
+                changes["t0_ms"] = ms
+        if it["t1_ms"] is not None and self.end_edit.text() != format_time(it["t1_ms"]):
+            ms = self._read_time(self.end_edit, "end")
+            if ms is not None:
+                changes["t1_ms"] = ms
+        if self.note_edit.toPlainText() != it["note"]:
+            changes["note"] = self.note_edit.toPlainText()
+        now = self.store.get(ident)
+        if not changes or now is None:
+            return False
+        if now["t1_ms"] is not None and ("t0_ms" in changes or "t1_ms" in changes):         # the rules of the two fields: an end before the start is the start, and a start after the end drags it along
+            changes["t1_ms"] = max(changes.get("t1_ms", now["t1_ms"]), changes.get("t0_ms", now["t0_ms"]))
+        done = self.store.edit(ident, **changes)
+        return done is not None and done is not now

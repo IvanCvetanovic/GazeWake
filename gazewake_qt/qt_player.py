@@ -29,6 +29,14 @@ What it does, and why (measured with gazewake_qt/qt_bench.py, see gazewake_qt/RE
   Qt sees the end of a video and not half a picture: its demuxer otherwise reports "Demuxing failed" (before the first picture, which would refuse the whole video, or
   later) and keeps the last pictures of a video with B-frames in its decoder. The rule is conservative: a picture is lost when its own sample or any sample it needs (from
   the key frame that starts its group of pictures; in a video with an open GOP also the group before) is not there. A cut that leaves no picture refuses the video at once.
+  A cut takes away the END of the file and nothing else: a sample that claims more bytes than the file has although a whole sample lies after it is the index lying (a
+  damaged size), not a cut, and hides no picture (`Lost.ignored`; a missing sample that starts beyond the end of the file is no cut either, `Lost.is_cut`). The cut handling
+  assumes that the sound and the pictures are INTERLEAVED in time (the study's recordings alternate chunk by chunk): a file that is cut short and keeps its sound in a block
+  apart from its pictures (`mp4_info.sound_is_apart`: one kind written more than INTERLEAVE_MAX_S ahead of the other) is `failed` at open with one plain sentence
+  (`mp4_info.CUT_AND_APART`) before Qt is started; a WHOLE file with that layout plays as any other.
+* A video whose index says more than 8 bits per colour (H.264 High 10, H.265 Main 10) is `failed` at open with one plain sentence (`mp4_info.BIT_DEPTH_REFUSED`): Qt delivers
+  such pictures as YUV420P10 and `QVideoFrame.toImage()` cannot convert them, so no picture could ever be shown (each request took 4 seeks of 8 s). The reader of the index never
+  raises (`read_video_info` returns (None, why) whatever the index does: a crafted count, memory that runs out), and every count in the index is checked before anything is made.
 * Time and number come from the export's frame table (`player.FrameTable`, reused). A decoded picture (QVideoFrame) is given its number by its start time: the
   frame of the table that is nearest, if that is within a quarter of the smallest spacing (`match_start`). A picture that matches no frame is counted
   (`stats.unmatched`), reported through `errorOccurred` and is NEVER shown or kept. The first picture after open is frame 0: if the video track starts at another
@@ -230,6 +238,8 @@ def read_video_info(source) -> tuple["mp4_info.Mp4Info | None", str | None]:
         return None, str(e)
     except (OSError, ValueError, struct.error) as e:
         return None, f"the video's index could not be read ({e})"
+    except Exception as e:                                                        # noqa: BLE001 - whatever else an index does to the reader (the reader refuses with Mp4Error, but a player must be made anyway)
+        return None, f"the video's index could not be read ({type(e).__name__})"
     finally:
         try:
             f.close()
@@ -458,7 +468,12 @@ class QtMultimediaPlayer(QObject):
         if self.info is None or length is None:
             return
         lost = mp4_info.lost_pictures(self.info, length)
-        if lost is None or lost.end is None:
+        if lost is None or not lost.is_cut:                                     # (whole, or only a lie of the index: a missing sample that starts beyond the end of the file is no cut)
+            return
+        if mp4_info.sound_is_apart(self.info):                                  # cut short AND the sound lies in a block apart from the pictures: Qt's demuxer reads the two in time order,
+            if self._failed is None:                                            # so a cut anywhere makes it stop in front of pictures that exist (or refuse the whole video): said plainly at
+                self._failed = mp4_info.CUT_AND_APART                           # open, before Qt is started, instead of answering by timeouts
+                self._messages.append(("error", self._failed))
             return
         self._device_end = lost.end
         if not lost.count or lost.first is None or lost.first >= self._n:
@@ -472,8 +487,15 @@ class QtMultimediaPlayer(QObject):
             return
         self._last_playable = playable[-1]
         seconds = self._table[lost.first] / 1000.0
-        self._messages.append(("warning", f"This video file is cut short: it holds {lost.intact} of its {lost.pictures} pictures, and the pictures from number {lost.first} on "
-                                          f"(about {seconds:.1f} s into the recording) cannot be shown."))
+        if lost.count == lost.pictures - lost.first:                            # the lost pictures are the last ones
+            text = (f"This video file is cut short: it holds {lost.intact} of its {lost.pictures} pictures, and the pictures from number {lost.first} on "
+                    f"(about {seconds:.1f} s into the recording) cannot be shown.")
+        else:                                                                   # (a video that stores its pictures out of order: a picture after the first lost one may be whole)
+            text = (f"This video file is cut short: it holds {lost.intact} of its {lost.pictures} pictures. The first picture that cannot be shown is number {lost.first} "
+                    f"(about {seconds:.1f} s into the recording), and {lost.count - 1} more cannot be shown either; some pictures after it can still be shown.")
+        if self.info is not None and self.info.skipped:                         # (a track whose layout was not read cannot say where the complete part of the file ends)
+            text += " " + " ".join(self.info.skipped)
+        self._messages.append(("warning", text))
 
     def _is_lost(self, index: int) -> bool:
         return self._lost is not None and self._lost.is_lost(index)

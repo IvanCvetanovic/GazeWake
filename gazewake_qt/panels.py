@@ -1,16 +1,16 @@
-"""The small panels: the dock title bar, the signals list (check rows), the map placeholder and the playback bar. All look and colour come from `theme`."""
+"""The small panels: the dock title bar, the signals list (check rows) and the playback bar. All look and colour come from `theme`."""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPen
-from PySide6.QtWidgets import (QButtonGroup, QDockWidget, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QSlider, QStyle, QToolButton, QVBoxLayout,
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPen
+from PySide6.QtWidgets import (QButtonGroup, QDockWidget, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QSlider, QStyle, QToolButton, QVBoxLayout,
                                QWidget)
 
 from . import icons, theme
 from .controller import INTERVAL_KEYS, SPEEDS
 from .scale import format_time
 
-__all__ = ["DockTitleBar", "CheckRow", "SignalsPanel", "MapPlaceholder", "PlaybackBar", "PanelBody", "tool_button"]
+__all__ = ["DockTitleBar", "CheckRow", "SignalsPanel", "PlaybackBar", "PanelBody", "tool_button"]
 
 
 def tool_button(icon_name: str, tip: str, size: int = 28, icon_px: int = 16, colour: str | None = None, **props) -> QToolButton:
@@ -210,10 +210,23 @@ class SignalsPanel(PanelBody):
         head.addWidget(self.count)
         head.addStretch(1)
         outer.addLayout(head)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._build()
+        outer.addWidget(self.scroll, 1)
+        controller.visibleChanged.connect(self.sync)
+        if hasattr(controller, "tracksChanged"):
+            controller.tracksChanged.connect(self.refresh)                      # a track came (the phone speed of a GPS route that was read) or went
+        if thememgr is not None:
+            thememgr.changed.connect(self.update)
+        self.sync()
+
+    def _build(self) -> None:
+        """The rows of every track of the controller (grouped) and of the lanes, in a new body that replaces the old one in the scroll area."""
+        controller = self.ctl
+        self.rows.clear()
         inner = PanelBody()
         v = QVBoxLayout(inner)
         v.setContentsMargins(theme.SPACING[0], 0, theme.SPACING[0], theme.SPACING[2])
@@ -230,12 +243,14 @@ class SignalsPanel(PanelBody):
             n = len(getattr(controller.rec, key).t0_ms)
             self._add(v, CheckRow(key, name, lambda t, attr=attr: getattr(t, attr), f"{n:,}", controller.is_visible(key), lane=True), key)
         v.addStretch(1)
-        scroll.setWidget(inner)
-        outer.addWidget(scroll, 1)
-        controller.visibleChanged.connect(self.sync)
-        if thememgr is not None:
-            thememgr.changed.connect(self.update)
+        self.scroll.setWidget(inner)                                            # (the scroll area deletes the body it had)
+
+    def refresh(self) -> None:
+        """The tracks of the controller changed: the rows are made again (the place in the list is kept), and what is ticked is what the controller says."""
+        at = self.scroll.verticalScrollBar().value()
+        self._build()
         self.sync()
+        self.scroll.verticalScrollBar().setValue(at)
 
     def _group_label(self, name: str) -> QLabel:
         lab = QLabel(name.upper())
@@ -259,44 +274,6 @@ class SignalsPanel(PanelBody):
             row.setChecked(on)
             shown += on
         self.count.setText(f"{shown} of {len(self.rows)} shown")
-
-
-class MapPlaceholder(PanelBody):
-    """An empty framed panel that says the map is not part of the prototype."""
-
-    def __init__(self, thememgr=None, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setMinimumSize(160, 120)
-        if thememgr is not None:
-            thememgr.changed.connect(self.update)
-
-    def paintEvent(self, _ev) -> None:
-        t = theme.current()
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.fillRect(self.rect(), QColor(t.panel))
-        frame = QRectF(self.rect()).adjusted(12, 12, -12, -12)
-        pen = QPen(QColor(t.border_strong), 1.5, Qt.PenStyle.DashLine)
-        p.setPen(pen)
-        p.setBrush(QColor(t.sunken))
-        p.drawRoundedRect(frame, theme.RADIUS["l"], theme.RADIUS["l"])
-        icon_px = 36
-        pm = icons.render_pixmap("map", icon_px, colour=t.text_faint, dpr=self.devicePixelRatioF())
-        cx, cy = frame.center().x(), frame.center().y()
-        p.drawPixmap(QPointF(cx - icon_px / 2, cy - 54), pm)
-        f = QFont(self.font())
-        f.setPixelSize(theme.FONT_PX["title"])
-        f.setWeight(QFont.Weight.DemiBold)
-        p.setFont(f)
-        p.setPen(QColor(t.text))
-        p.drawText(QRectF(frame.left(), cy - 8, frame.width(), 24), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, "Map")
-        f2 = QFont(self.font())
-        f2.setPixelSize(theme.FONT_PX["small"])
-        p.setFont(f2)
-        p.setPen(QColor(t.text_dim))
-        p.drawText(QRectF(frame.left() + 16, cy + 18, frame.width() - 32, 60), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
-                   "The map is not part of the prototype. It would show the walking route with the gaze overlay.")
-        p.end()
 
 
 class _JumpSlider(QSlider):
@@ -330,12 +307,18 @@ class _JumpSlider(QSlider):
 
 
 class PlaybackBar(PanelBody):
-    """Play or pause, step one frame back or forward, a slider over the frames, the time and frame readout and the speed (0.25 to 2 times)."""
+    """Play or pause, step one frame back or forward, a slider over the frames, the time and frame readout and the speed (0.25 to 2 times).
+
+    The bar shrinks gracefully. While it is wide enough for everything it shows the five speed chips and the frame number ("frame 1,234 / 20,000"). Narrower than
+    that (`wide_need`, about 700 logical pixels) the chips become ONE button with a menu of the speeds, and the frame number moves into the tooltip of the time (the
+    labels keep their text, so nothing that reads them changes); play, the two steps, the time, the slider and the speed always stay. Its minimum width is that of the
+    narrow form (`NARROW_MIN_W`, measured, about 480), so a window can be as narrow as the other panels allow (a 1280 x 720 screen at 200 % is 640 logical pixels)."""
 
     def __init__(self, controller, thememgr=None, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("TransportBar")
         self.ctl = controller
+        self._narrow = False
         s = theme.SPACING
         lay = QHBoxLayout(self)
         lay.setContentsMargins(s[2], s[1], s[2], s[1])
@@ -369,7 +352,7 @@ class PlaybackBar(PanelBody):
         self.frame_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         lay.addWidget(self.frame_label)
         lay.addSpacing(s[1])
-        seg = QFrame()
+        self.seg = seg = QFrame()
         seg.setObjectName("Segmented")
         sl = QHBoxLayout(seg)
         sl.setContentsMargins(3, 3, 3, 3)
@@ -391,6 +374,29 @@ class PlaybackBar(PanelBody):
             self.speed_buttons[sp] = b
             sl.addWidget(b)
         lay.addWidget(seg)
+        self.speed_menu_btn = QToolButton()                                  # the speeds as one button with a menu: what the chips become when the bar is narrow
+        self.speed_menu_btn.setProperty("flat", True)
+        self.speed_menu_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.speed_menu_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.speed_menu_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.speed_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.speed_menu_btn.setToolTip("Playing speed")
+        self.speed_menu = QMenu(self.speed_menu_btn)
+        self.speed_menu_group = QActionGroup(self.speed_menu)
+        self.speed_actions: dict[float, QAction] = {}
+        for sp in SPEEDS:
+            a = self.speed_menu.addAction(f"{sp:g}\u00d7")
+            a.setCheckable(True)
+            a.setChecked(sp == controller.speed)
+            a.triggered.connect(lambda _c=False, sp=sp: controller.set_speed(sp))
+            self.speed_menu_group.addAction(a)
+            self.speed_actions[sp] = a
+        self.speed_menu_btn.setMenu(self.speed_menu)
+        self.speed_menu_btn.setText(f"{controller.speed:g}\u00d7")
+        self.speed_menu_btn.setMinimumWidth(52)
+        lay.addWidget(self.speed_menu_btn)
+        self.speed_menu_btn.hide()
+        self.slider.setMinimumWidth(80)
         self.play_btn.clicked.connect(controller.toggle_play)
         self.back_btn.clicked.connect(lambda: controller.step(-1))
         self.fwd_btn.clicked.connect(lambda: controller.step(1))
@@ -398,11 +404,42 @@ class PlaybackBar(PanelBody):
         controller.positionChanged.connect(self.on_position)
         controller.playingChanged.connect(self.on_playing)
         controller.speedChanged.connect(self.on_speed)
+        self._layout = lay
+        self._set_narrow(True)                                              # measure the narrow form (what the minimum size is), then start wide
+        self.NARROW_MIN_W = max(self._layout.minimumSize().width(), self.slider.minimumWidth() + 1)
+        self._min_h = self._layout.minimumSize().height()
+        self._set_narrow(False)
         self.on_position(controller.playhead_ms, controller.target_index)
+
+    # ---- the bar shrinks: the speeds become one menu button, the frame number moves into a tooltip
+    def _set_narrow(self, narrow: bool) -> None:
+        self._narrow = narrow
+        self.seg.setVisible(not narrow)
+        self.frame_label.setVisible(not narrow)
+        self.speed_menu_btn.setVisible(narrow)
+
+    def wide_need(self) -> int:
+        """The width at which the whole bar (speed chips and frame number) fits: the narrow form's width plus what those two take and less what the menu button takes."""
+        sp = self._layout.spacing()
+        return (self.NARROW_MIN_W + self.seg.sizeHint().width() + sp + max(self.frame_label.minimumWidth(), self.frame_label.sizeHint().width()) + 2 * sp
+                - self.speed_menu_btn.sizeHint().width() - sp)
+
+    def is_narrow(self) -> bool:
+        return self._narrow
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self.NARROW_MIN_W, self._min_h)
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        narrow = ev.size().width() < self.wide_need()
+        if narrow != self._narrow:
+            self._set_narrow(narrow)
 
     def on_position(self, ms: float, index: int) -> None:
         self.time_label.setText(format_time(ms))
         self.frame_label.setText(f"frame {index:,} / {self.ctl.n_frames:,}")
+        self.time_label.setToolTip(self.frame_label.text())                  # (where the frame label is hidden, this is where the frame number is)
         if not self.slider.isSliderDown():
             self.slider.blockSignals(True)
             self.slider.setValue(index)
@@ -416,3 +453,7 @@ class PlaybackBar(PanelBody):
         b = self.speed_buttons.get(speed)
         if b is not None:
             b.setChecked(True)
+        a = self.speed_actions.get(speed)
+        if a is not None:
+            a.setChecked(True)
+        self.speed_menu_btn.setText(f"{speed:g}\u00d7")

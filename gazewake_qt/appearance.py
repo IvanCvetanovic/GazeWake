@@ -11,21 +11,30 @@ from PySide6.QtWidgets import QApplication
 
 from . import theme
 
-__all__ = ["prepare_offscreen", "make_app", "ThemeManager", "OFFSCREEN_FONT_DIRS"]
+__all__ = ["prepare_offscreen", "make_app", "ThemeManager", "OFFSCREEN_FONT_DIRS", "SELFTEST_SCREEN", "selftest_screen"]
 
 OFFSCREEN_FONT_DIRS = ("{WINDIR}/Fonts", "/usr/share/fonts", "/Library/Fonts", "/System/Library/Fonts")
 
 
-OFFSCREEN_SCREEN = "2560x1440"          # the virtual screen of a headless run (see window.screen_infos): the platform's own screen is a fixed 800 x 800
+SELFTEST_SCREEN = "2560x1440"           # the virtual screen of the headless self test and its screenshots (`--screen` or GAZEWAKE_QT_SCREEN say another); `prepare_offscreen` itself has none
 
 
-def prepare_offscreen() -> None:
+def selftest_screen(screen: str | None = None) -> str:
+    """The virtual screen the self test and its screenshots use: what the caller asks for (`--screen`), else the environment variable GAZEWAKE_QT_SCREEN, else SELFTEST_SCREEN."""
+    return screen or os.environ.get("GAZEWAKE_QT_SCREEN") or SELFTEST_SCREEN
+
+
+def prepare_offscreen(screen: str | None = None) -> None:
     """Call BEFORE the QApplication exists. Selects the headless platform and, because that platform finds no fonts by itself (text would not draw), points it at
-    the system's font folder. Offscreen text is therefore drawn with whatever fonts that folder holds; it is not what a person sees on a real screen. The windows are
-    fitted to a virtual 2560 x 1440 screen (environment variable GAZEWAKE_QT_SCREEN, kept when it is already set), not to the platform's 800 x 800 one: they open at
-    1480 x 940 as they do on a big screen."""
+    the system's font folder. Offscreen text is therefore drawn with whatever fonts that folder holds; it is not what a person sees on a real screen.
+
+    `screen`: the virtual screen the windows are fitted to ("2560x1440", "1366x768@1.5": see screens.parse_screen_spec), put into the environment variable
+    GAZEWAKE_QT_SCREEN; what the caller asks for wins over what the variable held. Without it the variable is left as it is: windows are fitted to the screen it names when it
+    is set, else to the platform's own screen (a fixed 800 x 800, which says nothing about a laptop). A run that opens windows of 1480 x 940 and wants them left alone, a test
+    or the self test, asks for a big screen itself; a run that wants to see what a small screen does asks for that one."""
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    os.environ.setdefault("GAZEWAKE_QT_SCREEN", OFFSCREEN_SCREEN)
+    if screen:
+        os.environ["GAZEWAKE_QT_SCREEN"] = str(screen)
     if not os.environ.get("QT_QPA_FONTDIR"):
         for d in OFFSCREEN_FONT_DIRS:
             d = d.replace("{WINDIR}", os.environ.get("WINDIR", "C:/Windows")).replace("\\", "/")

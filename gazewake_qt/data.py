@@ -12,30 +12,37 @@ not modify them); this module adds no parsing. Times are milliseconds since the 
     rec.tracks            session.Track list (pupil sizes, the IMU columns, and the tracks of any signals files), each with t_ms and v
     rec.video             zipmember.StoredMember: where the video's bytes lie inside the zip (see player.ZipMemberFile)
 
-The time zone is UTC: `gazewake.timeutil` needs the Windows library icu.dll for every other zone (a finding for the move to Linux and macOS), and the
-Qt front end shows times from t0 anyway.
+The time zone of `load` is UTC unless it is given one (`tz`; the command line of the Qt program gives the browser viewer's default, `resolve_time_zone`):
+`gazewake.timeutil` needs the Windows library icu.dll for every other zone (a finding for the move to Linux and macOS), and the Qt front end shows times
+from t0 anyway; the zone only decides the clock-time columns of the marks' CSV file.
 """
 from __future__ import annotations
 
 import array
+import os
 import bisect
+import math
+import re
 import zipfile
 from dataclasses import dataclass, field
 
 from gazewake import library, localpath, timeutil, zipmember
 from gazewake import signals as signal_files
 from gazewake.neon import Gaze, Intervals, NeonError
-from gazewake.session import ALIGN_EYE, EYE_SOURCE, Session, Track
+from gazewake.session import ALIGN_EYE, ALIGN_GPS, EYE_SOURCE, ROUTE_SPEED_ID, Session, Track
 
 from .route_geometry import RouteData, clean_route, overlap_state
 from .scale import TrackData, gaze_speed
 
-__all__ = ["Recording", "LoadedRecording", "load", "load_all", "find_recordings", "apply_saved_shifts", "set_annotations_dir", "LoadError", "LoadCancelled", "TZ", "IMU_MAX_ROWS"]
+__all__ = ["Recording", "LoadedRecording", "load", "load_all", "find_database", "find_recordings", "apply_saved_shifts", "set_annotations_dir", "LoadError", "LoadCancelled", "TZ", "IMU_MAX_ROWS"]
 __all__ += ["GpxResult", "attach_gpx", "adopt_gpx", "RouteData"]                   # the GPS route (see attach_gpx)
+__all__ += ["resolve_time_zone", "TimeZoneProblem", "NO_ZONE_RULES_SENTENCE"]      # the zone of the clock times (--tz)
+__all__ += ["RouteState", "route_state", "adopt_route_state", "route_shift_s", "set_route_shift", "follow_saved_shift", "route_speed_track", "MAX_ROUTE_SHIFT_S"]     # its time shift (see set_route_shift)
 
 TZ = "UTC"
 IMU_MAX_ROWS = 2_000_000                # an IMU table with more rows (about 5 hours at 110 Hz) is not read: its tracks would need most of a GB
 IMU_CHUNK_BYTES = 40 * 1024 * 1024      # the signals parser takes at most 50 MB, 2,000,000 rows and 4,000,000 numbers per file: the IMU table is handed over in pieces below that
+IMU_PIECE_CELLS = 500_000               # ... and in pieces of at most this many numbers (rows x columns), so that the loading bar gets a real step, and a cancel an answer, after every piece
 INTERVAL_KINDS = ("fixations", "saccades", "blinks")
 DEFAULT_GAZE_MAX_AGE_MS = 50.0       # a gaze sample older than this is not "the gaze at that moment" (the table runs at 200 Hz: one sample is 5 ms)
 
@@ -70,7 +77,9 @@ class Recording:
     notes: list = field(default_factory=list)
     session: Session | None = None
     route: RouteData | None = None                  # the phone GPS route (times in ms from t0), None when there is none or the file could not be used
-    route_note: str = ""                            # one plain sentence about why there is no route, when a GPS file was given ("" otherwise)
+    route_note: str = ""                            # one plain sentence about the route: why there is none, or why it is shown for reference only (no overlap in time, one position); "" otherwise
+    annotations_dir: str | None = None              # the folder `load` was given for the browser viewer's files (saved time shifts); None = the program's own folder
+    tz_note: str = ""                               # one plain sentence when the clock zone asked for could not be used and UTC is shown instead (see resolve_time_zone); "" otherwise
 
     @property
     def n_frames(self) -> int:
@@ -115,9 +124,9 @@ def find_recordings(folder: str):
         raise LoadError(str(e)) from None
 
 
-def _imu_pieces(f, header_cols: int):
-    """The lines of the IMU table in pieces, each with the header line in front: at most 4,000,000 numbers (rows x columns) and IMU_CHUNK_BYTES bytes, which is what
-    `gazewake.signals` accepts from one file. A table that fits in one piece is handed over whole, as it was before."""
+def _imu_pieces(f, header_cols: int, cells: int | None = None):
+    """The lines of the IMU table in pieces, each with the header line in front: at most `cells` numbers (rows x columns; default IMU_PIECE_CELLS, never more than the
+    4,000,000 that `gazewake.signals` accepts from one file) and IMU_CHUNK_BYTES bytes. A table that fits in one piece is handed over whole, as it was before."""
     header = b""
     for line in f:
         if line.strip():
@@ -125,7 +134,7 @@ def _imu_pieces(f, header_cols: int):
             break
     if not header:
         return
-    rows_per_piece = max(1000, signal_files.MAX_CELLS // max(1, header_cols) - 1000)
+    rows_per_piece = max(1000, min(signal_files.MAX_CELLS, IMU_PIECE_CELLS if cells is None else cells) // max(1, header_cols) - 1000)
     lines, size = [], 0
     for line in f:
         if not line.strip():
@@ -139,21 +148,27 @@ def _imu_pieces(f, header_cols: int):
         yield header + b"".join(lines)
 
 
-def _imu_tracks(zip_path: str, start_ns: int, check=None) -> tuple[list, list]:
-    """The columns of imu.csv as tracks, read by the existing signals parser (the session does not read the IMU table). A long table (more than about 30 minutes
-    at 110 Hz) is more than the parser takes from one file, so it is parsed in pieces and the pieces are joined (same parser, same rules for every piece).
-    Returns (tracks, plain notes). `check()` is called before each piece and may raise."""
+def _imu_tracks(zip_path: str, start_ns: int, check=None, progress=None, cells: int | None = None) -> tuple[list, list]:
+    """The columns of imu.csv as tracks, read by the existing signals parser (the session does not read the IMU table). The table is parsed in pieces (IMU_PIECE_CELLS
+    numbers each; the parser takes at most 4,000,000 from one file, which a table of more than about 30 minutes at 110 Hz exceeds) and the pieces are joined (same parser,
+    same rules for every piece). Returns (tracks, plain notes). `check()` is called before each piece and may raise. `progress(bytes_done, bytes_total, rows_done)` is called
+    after each piece: the real share of the table that is read (bytes of the table, not time), which is what the loading bar shows. `cells`: the size of a piece (default IMU_PIECE_CELLS).
+
+    The result is the one that the table gave when it was read in pieces of 4,000,000 numbers: the parser calls data that come faster than every 5 seconds lines with no
+    spacing (`signals.MIN_STEP_MS`), so every piece agrees about that for an IMU table; and when the small pieces disagree about which columns exist (a column that has
+    no numbers for the first few minutes, or text in a later piece) the table is read again in the big pieces, as before."""
     try:
         with zipfile.ZipFile(zip_path) as zf:
             names = [n for n in zf.namelist() if n.replace("\\", "/").rsplit("/", 1)[-1].lower() == "imu.csv" and not library.is_archive_junk(n)]
             if len(names) != 1:
                 return [], []
+            total = max(1, zf.getinfo(names[0]).file_size)
             with zf.open(names[0]) as f:
                 cols = f.readline().count(b",") + 1
             pieces_parsed = []
-            rows = 0
+            rows = consumed = 0
             with zf.open(names[0]) as f:
-                for piece in _imu_pieces(f, cols):
+                for piece in _imu_pieces(f, cols, cells):
                     if check is not None:
                         check()
                     one = signal_files.parse_signals(piece, TZ, name="imu")
@@ -161,12 +176,21 @@ def _imu_tracks(zip_path: str, start_ns: int, check=None) -> tuple[list, list]:
                     if rows > IMU_MAX_ROWS:
                         return [], [f"The IMU table has more than {IMU_MAX_ROWS:,} rows, so the movement signals are not shown."]
                     pieces_parsed.append(one)
+                    try:
+                        consumed = f.tell()                                          # how far the unzipped table is read (the header counts once, the end of the table is exactly `total`)
+                    except (OSError, ValueError):
+                        consumed += len(piece)
+                    if progress is not None:
+                        progress(min(consumed, total), total, rows)
     except signal_files.SignalError as e:
         return [], [f"The IMU table could not be used, so the movement signals are not shown. {e}"]
     except (zipfile.BadZipFile, OSError):
         return [], ["The IMU table could not be read."]
     if not pieces_parsed:
         return [], []
+    small = min(signal_files.MAX_CELLS, IMU_PIECE_CELLS if cells is None else cells) < signal_files.MAX_CELLS          # pieces smaller than the parser's own limit
+    if small and len(pieces_parsed) > 1 and any([t.id for t in one] != [t.id for t in pieces_parsed[0]] for one in pieces_parsed[1:]):
+        return _imu_tracks(zip_path, start_ns, check, progress, signal_files.MAX_CELLS)                                 # the pieces disagree: read it as it was read before
     notes: list[str] = []
     ids = [t.id for t in pieces_parsed[0]]
     for one in pieces_parsed[1:]:                                                    # a column that is a number in one piece and text in another is dropped
@@ -207,6 +231,36 @@ def set_annotations_dir(folder) -> None:
     DEFAULT_ANNOTATIONS_DIR[0] = folder if folder is None else str(folder)
 
 
+NO_ZONE_RULES_SENTENCE = "This PC offers no time zone rules that GazeWake can use, so the clock times are in UTC, not in local time."
+
+
+class TimeZoneProblem(ValueError):
+    """The zone given with --tz is not a zone name that this PC knows. The message is one plain sentence (the one of `gazewake.timeutil`)."""
+
+
+def resolve_time_zone(requested: str | None = None) -> tuple[str, str]:
+    """(zone, note): the zone of the clock times and, when the zone asked for could not be used, the one plain sentence that says the times are UTC instead.
+    `requested` None = the default of the browser viewer's command line (gazewake.server.DEFAULT_TZ, taken from there, never copied). "UTC" is built in and always works.
+    An unknown zone name raises TimeZoneProblem. A PC without time zone rules (timeutil needs the Windows library icu.dll; both an unknown name and a missing library are
+    a TimeZoneError, so a zone that is certainly valid, the default one, is tried to tell them apart) gives ("UTC", NO_ZONE_RULES_SENTENCE): the program goes on in UTC and says so."""
+    from gazewake import server
+    zone = server.DEFAULT_TZ if requested is None else str(requested).strip()
+    if zone == "UTC":
+        return zone, ""
+    try:
+        timeutil.validate_tz(zone)
+        return zone, ""
+    except Exception as problem:                                                      # noqa: BLE001 - a TimeZoneError, or whatever a broken time zone service raises
+        refused = problem
+    try:
+        timeutil.validate_tz(server.DEFAULT_TZ)                                      # a valid name: if this fails too, the PC has no rules at all
+    except Exception:                                                                 # noqa: BLE001
+        return "UTC", NO_ZONE_RULES_SENTENCE
+    if isinstance(refused, timeutil.TimeZoneError):
+        raise TimeZoneProblem(str(refused)) from None
+    raise TimeZoneProblem(f"The time zone '{zone[:40]}' cannot be used on this PC.") from None
+
+
 def apply_saved_shifts(session, annotations_dir=None) -> list:
     """Put the time shifts that the person saved for this recording (the file alignment_<key>.json in the annotations folder, written by the browser viewer) into
     `session`, exactly as the web server does when it opens a recording (server.default_session_factory), and return plain sentences for the recording's notes.
@@ -227,18 +281,51 @@ def apply_saved_shifts(session, annotations_dir=None) -> list:
     return list(alignment.apply_saved_shifts(session, folder, key))
 
 
-def load(zip_path, *, label: str | None = None, signals=(), imu: bool = True, progress=None, cancelled=None, annotations_dir=None, gpx_path=None) -> Recording:
+MAX_DB_LEVELS = 8                       # how many folders above the zip are looked at for the database
+
+
+def find_database(zip_path) -> str | None:
+    """The Urban Heat database that belongs to a recording, found the way the browser viewer finds it (`library.find_db`: `<folder>/database/build/urban_heat.sqlite` or the same one
+    level up), but starting from the zip: the folder of the zip and up to MAX_DB_LEVELS folders above it, the nearest one wins. None when there is none (or the folders cannot be read)."""
+    try:
+        folder = os.path.dirname(os.path.abspath(str(zip_path)))
+    except (OSError, ValueError):
+        return None
+    for _ in range(MAX_DB_LEVELS):
+        try:
+            found = library.find_db(folder)
+        except (library.LibraryError, OSError):
+            found = None
+        if found:
+            return found
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    return None
+
+
+def load(zip_path, *, label: str | None = None, signals=(), imu: bool = True, progress=None, cancelled=None, annotations_dir=None, gpx_path=None,
+         tz: str | None = None, tz_note: str = "", db_path=None) -> Recording:
     """Open one eye-tracker export (a .zip file) and read its tables. Raises LoadError with a plain sentence when the export cannot be used.
     `signals`: CSV files with extra signals (gazewake/signals.py); their tracks join `tracks`. `imu`: also read the IMU table into tracks.
     `annotations_dir`: where the browser viewer keeps its files for this recording (the saved time shifts are read from there; default: the program's own folder).
+    `tz`: the zone of the clock times (the session's, as `--tz` of the browser viewer; default TZ = "UTC", which needs no time zone rules from the PC); `tz_note`: the plain
+    sentence to show when the zone that was asked for could not be used (see `resolve_time_zone`), kept in `rec.tz_note`.
+    `db_path`: the Urban Heat database (urban_heat.sqlite; see `find_database`): its wristband (heart rate, skin temperature ...), air sensor and weather columns join `tracks`,
+    as in the browser viewer; a database that cannot be used never stops the recording from opening (the session says why in `notes`).
     `gpx_path`: a GPS route file (GPX) of the phone, attached as `gazewake/server.py` attaches it (`Session.open(gpx_path=...)`: same reader, same sentences, same time
-    alignment); `rec.route` holds the route (None when the file gives none: a file that is not usable, has fewer than two usable positions or does not overlap the
-    recording) and `rec.route_note` says why, in one plain sentence. A GPS file never stops the recording from opening.
+    alignment); `rec.route` holds the route (None when the file gives none: a file that is not readable or has no usable position) and `rec.route_note` says why, in one
+    plain sentence. A route with one usable position, or one that does not overlap the recording in time, is kept for reference (the web viewer shows it too, with a
+    note): `rec.route` holds it and `rec.route_note` says that it is for reference only. A GPS file never stops the recording from opening.
 
     `progress(fraction, text, rows, nbytes)` (optional) is called after each step: the share of the work that is done (0..1, by the size of the tables), a plain
     sentence about the step that comes next, and the rows and bytes of the tables read so far. The steps are the ones the existing code has (it has no hook inside a
-    table): the gaze and eye-state tables together are the longest. `cancelled()` (optional) is asked between the steps and between the pieces of the IMU table;
-    when it answers True `LoadCancelled` is raised (a table that is being read is read to its end first)."""
+    table): the gaze and eye-state tables together are the longest, and no report is made while they are read (the existing reader, `Session.open`, has no hook: the
+    bar stands at the start of that step until it is done). The movement (IMU) table is the exception: it is parsed in pieces (IMU_PIECE_CELLS numbers each) and a report
+    is made after every piece, with the REAL share of its bytes that is parsed (text "Reading the movement (IMU) table - 37 %"). `cancelled()` (optional) is asked
+    between the steps and before each piece of the IMU table, so a cancel in that table is answered within one piece; when it answers True `LoadCancelled` is raised (the
+    table of the gaze and the eye states is read to its end first)."""
     watch = progress is not None or cancelled is not None
     sizes = _table_sizes(str(zip_path)) if watch else {}
     gaze_work = sizes.get("gaze.csv", 0) + sizes.get("3d_eye_states.csv", 0) + sizes.get("world_timestamps.csv", 0)
@@ -261,8 +348,8 @@ def load(zip_path, *, label: str | None = None, signals=(), imu: bool = True, pr
     gpx_refused = _gpx_on_network(gpx_path)                                          # a GPS file on a network is not read (the web program refuses it at start)
     try:
         localpath.require_local(str(zip_path), "The zip file")
-        entry = library.make_entry(zip_path, label=label, signals=tuple(str(s) for s in signals))
-        session = Session.open(entry.zip_path, tz=TZ, label=entry.label, rid=entry.rid, signals=entry.signals, gpx_path=None if gpx_refused else gpx_path)
+        entry = library.make_entry(zip_path, label=label, db_path=None if db_path is None else str(db_path), signals=tuple(str(s) for s in signals))
+        session = Session.open(entry.zip_path, tz=TZ if tz is None else tz, label=entry.label, rid=entry.rid, db_path=entry.db_path, signals=entry.signals, gpx_path=None if gpx_refused else gpx_path)
     except localpath.NetworkPathError as e:
         raise LoadError(str(e)) from None
     except (NeonError, timeutil.TimeZoneError, library.LibraryError) as e:
@@ -279,10 +366,19 @@ def load(zip_path, *, label: str | None = None, signals=(), imu: bool = True, pr
         session.add_note(note)
     tracks, notes = list(session.effective_tracks()), list(session.notes)
     route, route_note = _route_after_load(session, neon.duration_ns / 1e6, gpx_path is not None, gpx_refused, notes)
+    if route_note:                                                                   # a route that is only for reference (or none) has no speed signal in this recording: as `attach_gpx` leaves it out
+        tracks = [t for t in tracks if t.id != ROUTE_SPEED_ID]
     rows += len(fixations.t0_ms) + len(saccades.t0_ms) + len(blinks.t0_ms) + len(events)
     step(small_work, "Reading the movement (IMU) table", rows)
     if imu:
-        imu_tracks, imu_notes = _imu_tracks(entry.zip_path, neon.start_ns, check)
+        rows_before, work_before = rows, done[0]
+
+        def imu_progress(read: int, whole: int, parsed: int) -> None:                # after every piece of the IMU table: the REAL share of its bytes that is parsed
+            if progress is not None:
+                share = min(1.0, read / max(1, whole))
+                progress(min(1.0, (work_before + imu_work * share) / total), f"Reading the movement (IMU) table - {int(share * 100)} %", rows_before + parsed, int(work_before + imu_work * share))
+
+        imu_tracks, imu_notes = _imu_tracks(entry.zip_path, neon.start_ns, check, imu_progress)
         tracks += imu_tracks
         notes += imu_notes
         rows += len(imu_tracks[0].t_ms) if imu_tracks else 0
@@ -291,7 +387,8 @@ def load(zip_path, *, label: str | None = None, signals=(), imu: bool = True, pr
         path=str(zip_path), label=session.label, rid=session.rid, start_ns=neon.start_ns, start_iso=timeutil.ns_to_iso(neon.start_ns),
         duration_ms=neon.duration_ns / 1e6, width=gaze.width_px, height=gaze.height_px, fps=fps, frame_ms=frame_ms, gaze=gaze,
         fixations=fixations, saccades=saccades, blinks=blinks, events=events,
-        tracks=tracks, video=neon.video, notes=notes, session=session, route=route, route_note=route_note)
+        tracks=tracks, video=neon.video, notes=notes, session=session, route=route, route_note=route_note,
+        annotations_dir=None if annotations_dir is None else str(annotations_dir), tz_note=tz_note)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------- the GPS route
@@ -300,15 +397,26 @@ NO_POSITIONS_SENTENCE = "The GPS file has no usable positions, so no route is sh
 ONE_POSITION_SENTENCE = "The GPS file has only one usable position, so no route line can be drawn."
 NO_OVERLAP_SENTENCE = "The GPS track does not overlap this recording. Check that the GPS data belong to this recording and that their times are UTC."
 NO_OVERLAP_SHIFTED_SENTENCE = "The GPS track does not overlap this recording, even with the time shift that was saved for it. Check that the GPS data belong to this recording."
+NO_OVERLAP_PREFIX = "The GPS track does not overlap"
+REFERENCE_HINT = " It is shown for reference only. If the phone clock is wrong, set the route shift below."
+MAX_ROUTE_SHIFT_S = 3600.0                    # alignment.MAX_SHIFT_S (a test compares them)
+SPEED_LABEL = "Phone GPS: speed (one value per second)"                  # the words of the session's own speed track (a test compares them)
+SPEED_DESCRIPTION = "Walking speed from the phone GPS, one value per second where the phone gave one."
+_STALE_SHIFT_NOTE = re.compile(r"^\d+ saved time shifts? belongs? to signals that are not loaded now")   # the load-time sentence of alignment.apply_saved_shifts (a count: it goes stale)
 
 
 @dataclass
 class GpxResult:
-    """What `attach_gpx` found. `route`: the route to show (None when the file gives none: then the route that was there before stays). `sentence`: one plain sentence
-    about why there is no route ("" when there is one). `notes`: the sentences of the existing code about the file (skipped points, stray fixes ...) that are new."""
+    """What `attach_gpx` found. `route`: the route to show (None when the file gives none: then the route that was there before stays). `sentence`: one plain sentence;
+    with no route it says why there is none, with a route it is "" or says that the route is shown for reference only (one usable position, or no overlap in time with the
+    recording: the phone clock may be wrong, see `set_route_shift`). `notes`: the sentences of the existing code about the file (skipped points, stray fixes ...) that are
+    new; `adopt_gpx` keeps them only when the route is adopted. `track` / `track_data`: the phone speed as a signal (session `Track`, and the `scale.TrackData` with its
+    pyramid, built on the thread that read the file), None when the route holds no speed."""
     route: RouteData | None
     sentence: str = ""
     notes: list = field(default_factory=list)
+    track: Track | None = None
+    track_data: object = None
 
 
 def _gpx_on_network(gpx_path) -> bool:
@@ -331,24 +439,32 @@ def _route_data(session) -> RouteData | None:
     return RouteData(t_ms=array.array("d", ((t - start) / 1e6 for t in r.t_ns)), lat=r.lat, lon=r.lon, speed_ms=r.speed_ms, hacc_m=r.hacc_m)
 
 
+def _first_part(sentence: str) -> str:
+    """The sentence without its advice ("Check that the GPS data belong to this recording ..."): the status line of a narrow panel is short, and the whole sentence stays in
+    the notes (and the tool tip)."""
+    return sentence.partition(" Check that")[0]
+
+
 def _judge_route(route: RouteData, duration_ms: float, notes, shifted: bool = False) -> tuple[RouteData | None, str]:
-    """(the route, "") when it can be shown; else (None, one plain sentence): no usable position, one position, or no overlap in time with the recording (the
-    existing code's own sentence for that is taken from `notes` when it is there; with a saved time shift in force (`shifted`) that sentence, which was worked out
-    on the times of the file as they are, would be wrong, so a sentence of our own says it)."""
+    """(route, sentence). (None, sentence) when no position is usable at all. A route that can be shown only for reference comes back WITH its sentence: one usable
+    position ("no route line can be drawn"), or no overlap in time with the recording (the existing code's own sentence for that is taken from `notes` when it is there;
+    with a time shift in force (`shifted`) that sentence, which was worked out on the times of the file as they are, would be wrong, so a sentence of our own says it;
+    both end with the hint that the phone clock may be wrong). A route that overlaps the recording comes back with ""."""
     clean = clean_route(route.t_ms, route.lat, route.lon)
     if clean is None:
         return None, NO_POSITIONS_SENTENCE
     if clean.n < 2:
-        return None, ONE_POSITION_SENTENCE
+        return route, ONE_POSITION_SENTENCE
     if overlap_state(clean.t[0], clean.t[clean.n - 1], duration_ms) != "overlap":
         if shifted:
-            return None, NO_OVERLAP_SHIFTED_SENTENCE
-        return None, next((s for s in notes if s.startswith("The GPS track does not overlap")), NO_OVERLAP_SENTENCE)
+            return route, _first_part(NO_OVERLAP_SHIFTED_SENTENCE) + REFERENCE_HINT
+        return route, _first_part(next((s for s in notes if s.startswith(NO_OVERLAP_PREFIX)), NO_OVERLAP_SENTENCE)) + REFERENCE_HINT
     return route, ""
 
 
 def _route_after_load(session, duration_ms: float, gpx_given: bool, gpx_refused: bool, notes: list) -> tuple[RouteData | None, str]:
-    """(route, sentence) of a freshly opened session; a sentence that the notes do not hold yet is added to `notes`."""
+    """(route, sentence) of a freshly opened session. With no route, a sentence that the notes do not hold yet is added to `notes`; a route that is shown for reference
+    only keeps its sentence in `rec.route_note` (the notes hold the existing code's own words about it)."""
     if gpx_refused:
         sentence = NETWORK_GPX_SENTENCE
     else:
@@ -356,7 +472,7 @@ def _route_after_load(session, duration_ms: float, gpx_given: bool, gpx_refused:
         if route is not None:
             route, sentence = _judge_route(route, duration_ms, notes, bool(session.offsets_s.get("route")))
             if route is not None:
-                return route, ""
+                return route, sentence
         elif gpx_given:                                                                  # the existing reader said why, or the file had no usable points
             sentence = next((s for s in notes if s.startswith("The GPS file")), NO_POSITIONS_SENTENCE)
         else:
@@ -382,20 +498,26 @@ def attach_gpx(rec: Recording, gpx_path, annotations_dir=None) -> GpxResult:
     """Read a GPS route file (GPX) for an OPEN recording (the menu action "Open GPS route"), with the existing reader of the session (the one `Session.open(gpx_path=...)`
     runs), and return what it found. The time shift that the person saved for the phone route (the browser viewer's Alignment tab) is applied to it, as `load(gpx_path=...)`
     and the web server apply it (`apply_saved_shifts`; `annotations_dir` as in `load`), and the route is judged on its shifted times: a phone clock that is 20 minutes
-    off and was corrected by a saved shift gives a route, not "does not overlap".
-    Never raises: a file that is damaged, not a GPX, empty, on a network, with fewer than two usable positions, or that does not overlap the recording gives `route=None`
-    and one plain sentence. The recording itself is NOT changed (call `adopt_gpx` with the result, on the thread that owns it); the session is, so this must not run twice
-    at once, and a result without a route puts the session's route and shifts back as they were. It may run on a worker thread: a large file takes a while."""
+    off and was corrected by a saved shift gives a route, not "does not overlap". `annotations_dir` None takes the folder that `load` was given (`rec.annotations_dir`).
+    Never raises: a file that is damaged, not a GPX, empty, on a network or without a usable position gives `route=None` and one plain sentence (the session is put back
+    as it was, its notes too, so nothing of a refused file stays anywhere). A file with one usable position, or with positions that do not overlap the recording in time
+    (a phone clock that is wrong), gives the route AND a sentence: it is shown for reference, and the shift of its clock can be set (`set_route_shift`). The recording
+    itself is NOT changed (call `adopt_gpx` with the result, on the thread that owns it); the session is, so this must not run twice at once. It may run on a worker
+    thread: a large file takes a while."""
     session = rec.session
     if session is None:
         return GpxResult(None, "This recording has no session to attach a GPS file to.")
     if _gpx_on_network(gpx_path):
         return GpxResult(None, NETWORK_GPX_SENTENCE)
+    if annotations_dir is None:
+        annotations_dir = rec.annotations_dir
     before_notes, before_route, before_walk = list(session.notes), session.route, session.walk
+    before_raw = list(session._notes)                                                    # the notes the session keeps itself: `notes` adds the sentences about the shifts to them
     before_offsets, before_revision = session.offsets_s, session.alignment_revision
 
     def put_back() -> None:                                                              # the route first, then the shifts (a shift of "route" needs a route to be allowed)
         session.route, session.walk = before_route, before_walk
+        session._notes = list(before_raw)                                                # a refused file leaves no sentence behind in the session
         try:
             session.set_offsets(before_offsets, revision=before_revision, drop_unknown=True)
         except ValueError:
@@ -408,32 +530,199 @@ def attach_gpx(rec: Recording, gpx_path, annotations_dir=None) -> GpxResult:
     read = _new_notes(before_notes, list(session.notes))
     if session.route is before_route:                                                    # nothing was attached: the reader said why, or the file had no usable points
         sentence = next((s for s in read if s.startswith("The GPS file")), NO_POSITIONS_SENTENCE)
+        put_back()
         return GpxResult(None, sentence, read if sentence in read else read + [sentence])
     try:
+        session._notes = [n for n in session._notes if not _STALE_SHIFT_NOTE.match(n)]  # "N saved shifts belong to signals that are not loaded now" counted the route: it is loaded now
         for note in apply_saved_shifts(session, annotations_dir):                       # the route has a clock of its own now: its saved shift counts
             session.add_note(note)
         route = _route_data(session)
         shifted = bool(session.offsets_s.get("route"))
         route, sentence = _judge_route(route, rec.duration_ms, read, shifted) if route is not None else (None, NO_POSITIONS_SENTENCE)
+        if route is not None:
+            track = None if sentence else route_speed_track(route)
+            track_data = _speed_track_data(track)
     except Exception:                                                                    # noqa: BLE001 - as above
         put_back()
         return GpxResult(None, "The GPS file could not be read.")
     if route is None:
         put_back()                                                                       # the session keeps showing what rec.route shows
         return GpxResult(None, sentence, read if sentence in read else read + [sentence])
-    return GpxResult(route, "", _new_notes(before_notes, list(session.notes)))
+    fresh = _new_notes([n for n in before_notes if not _STALE_SHIFT_NOTE.match(n)], list(session.notes))
+    return GpxResult(route, sentence, fresh, track, track_data)
 
 
 def adopt_gpx(rec: Recording, result: GpxResult) -> None:
-    """Put the result of `attach_gpx` into the recording: the route (when there is one) and the new sentences. A result without a route leaves the route that is
-    there; `route_note` then says why the last file was not used only while there is no route at all."""
+    """Put the result of `attach_gpx` into the recording. With a route: the route, its sentence (`route_note`: "" or "shown for reference only ..."), the new sentences of the
+    reader (and not the stale count of saved shifts that did not belong to a loaded signal) and the speed signal. A result without a route changes nothing but `route_note`,
+    and that only while there is no route at all (the sentence says why): the sentences of a file that was refused are not kept in the notes."""
+    if result.route is None:
+        if rec.route is None:
+            rec.route_note = result.sentence
+        return
+    rec.notes[:] = [n for n in rec.notes if not _STALE_SHIFT_NOTE.match(n)]
     for s in result.notes:
         if s not in rec.notes:
             rec.notes.append(s)
-    if result.route is not None:
-        rec.route, rec.route_note = result.route, ""
-    elif rec.route is None:
-        rec.route_note = result.sentence
+    _set_route(rec, result.route, result.sentence, result.track)
+
+
+def _set_route(rec: Recording, route: RouteData | None, sentence: str, track: Track | None) -> None:
+    """The route, its sentence and its speed signal in the recording (the signal replaces the one that was there, or goes when there is none)."""
+    rec.route, rec.route_note = route, sentence
+    at = next((i for i, t in enumerate(rec.tracks) if t.id == ROUTE_SPEED_ID), None)
+    if track is None:
+        if at is not None:
+            del rec.tracks[at]
+    elif at is None:
+        rec.tracks.append(track)
+    else:
+        rec.tracks[at] = track
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- the phone speed as a signal
+def route_speed_track(route: RouteData | None) -> Track | None:
+    """The phone's speed along the route as a signal, the way the session builds it when it opens with a GPS file (`gps_speed_1hz`, group "Phone GPS", m/s, one value
+    per fix): from the route as it is held here (times already shifted). None when no fix holds a speed. The arrays are the route's own, shared."""
+    if route is None or not any(math.isfinite(v) for v in route.speed_ms):
+        return None
+    return Track(id=ROUTE_SPEED_ID, group="Phone GPS", label=SPEED_LABEL, unit="m/s", kind="line", dt_ms=None, t_ms=route.t_ms, v=route.speed_ms, source="phone GPS",
+                 align=ALIGN_GPS, description=SPEED_DESCRIPTION)
+
+
+def _speed_track_data(track: Track | None):
+    """The `scale.TrackData` of a speed signal with its pyramid built (as `load_all` builds them), None for None."""
+    if track is None:
+        return None
+    td = TrackData.from_track(track)
+    td.build_pyramid()
+    return td
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- the clock of the route
+@dataclass
+class RouteState:
+    """The route as the session holds it NOW, after a shift was set or the saved file was followed: `route` (times shifted; None when the recording has no route),
+    `sentence` (as `GpxResult.sentence`: "" or why the route is for reference only), `shift_s` (the shift in force: + moves the route later on the timeline, as in the web
+    viewer's Alignment tab), `track` / `track_data` (the speed signal, None while the route is for reference only or holds no speed). `ok` is False when what was asked
+    was not done; `message` is then one plain sentence about why (and with `ok` True it says what was done)."""
+    route: RouteData | None
+    sentence: str = ""
+    shift_s: float = 0.0
+    track: Track | None = None
+    track_data: object = None
+    ok: bool = True
+    message: str = ""
+
+
+class _ShiftProblem(Exception):
+    """The shifts file of this recording cannot be located; the message is the plain sentence."""
+
+
+def _shift_place(session, annotations_dir=None) -> tuple:
+    """(folder, key) of the alignment file of this recording: where the browser viewer keeps the time shifts (the same rule as `apply_saved_shifts`)."""
+    from gazewake import annotations
+    from gazewake.server import store_key_source
+    try:
+        key = annotations.store_key(store_key_source(session))
+    except (annotations.StoreError, ValueError):
+        raise _ShiftProblem("This recording has no identifier, so no time shift can be saved for it.") from None
+    try:
+        folder = annotations_dir if annotations_dir is not None else (DEFAULT_ANNOTATIONS_DIR[0] or annotations.default_folder())
+    except annotations.StoreError as e:
+        raise _ShiftProblem(f"The folder for the saved time shifts cannot be used. {e}") from None
+    return folder, key
+
+
+def route_shift_s(rec: Recording) -> float:
+    """The shift of the route's clock that is in force now, in seconds (0 for none; + moves the route later on the timeline)."""
+    return float(rec.session.offsets_s.get("route", 0.0)) if rec.session is not None else 0.0
+
+
+def route_state(rec: Recording) -> RouteState:
+    """The route of the session as it is now (see RouteState), worked out from the session: its times, the sentence about it and the speed signal. Does not change the
+    recording (`set_route_shift` and the caller of `follow_saved_shift` put it in)."""
+    session = rec.session
+    route = _route_data(session) if session is not None else None
+    if route is None:
+        return RouteState(None, "", route_shift_s(rec))
+    shifted = bool(session.offsets_s.get("route"))
+    route, sentence = _judge_route(route, rec.duration_ms, session.notes, shifted)
+    track = None if sentence or route is None else route_speed_track(route)
+    return RouteState(route, sentence, route_shift_s(rec), track, _speed_track_data(track))
+
+
+def adopt_route_state(rec: Recording, state: RouteState) -> None:
+    """Put a RouteState into the recording (the route, its sentence and its speed signal), on the thread that owns it."""
+    _set_route(rec, state.route, state.sentence, state.track)
+
+
+def follow_saved_shift(rec: Recording, annotations_dir=None) -> bool:
+    """Look at the saved time shifts again and make the session hold what the file holds, as the web server does on the way to every answer (`alignment.follow_file`:
+    cheap when nothing changed, never raises). True when the session's shifts changed (the caller then asks `route_state` and shows it)."""
+    from gazewake import alignment
+    session = rec.session
+    if session is None:
+        return False
+    try:
+        folder, key = _shift_place(session, rec.annotations_dir if annotations_dir is None else annotations_dir)
+    except _ShiftProblem:
+        return False
+    return bool(alignment.follow_file(session, folder, key))
+
+
+def signed_seconds(x: float) -> str:
+    """'+20 s', '-1.5 s', 'no shift' (whole milliseconds, like the Alignment tab)."""
+    x = round(x, 3) + 0.0
+    return "no shift" if x == 0 else f"{x:+.3f}".rstrip("0").rstrip(".") + " s"
+
+
+def set_route_shift(rec: Recording, seconds, annotations_dir=None) -> RouteState:
+    """Set the shift of the phone route's clock (`seconds`: + moves the route and its speed signal later on the timeline, - earlier; 0 takes the shift away) and keep it,
+    in the file of the browser viewer's Alignment tab: the same shipped store (`alignment.AlignmentStore`), the same revision check, so the viewer shows the shift made
+    here and this one shows what the viewer saved. The shifts of the other sources in the file are not touched, and neither are the video, the gaze and the other
+    clocks. The session, `rec.route`, `rec.route_note` and the speed signal in `rec.tracks` follow at once. Run it on the thread that owns `rec`.
+    Never raises: when it cannot be done (no route, not a number, more than an hour, a file that cannot be written, the file changed in between) the answer has
+    `ok=False` and a plain sentence, and what the session holds is what the file holds."""
+    from gazewake import alignment
+    session = rec.session
+    fail, damaged = None, ""
+    if session is None or session.route is None:
+        fail = "There is no GPS route to shift."
+    else:
+        try:
+            wanted = alignment.validate_offsets({"route": seconds}, allowed={"route"})
+        except ValueError as e:
+            fail = str(e)
+    if fail is None:
+        try:
+            folder, key = _shift_place(session, rec.annotations_dir if annotations_dir is None else annotations_dir)
+            with alignment.CHANGE_LOCK:                                                  # the file and the session change together
+                store = alignment.shared_store(folder, key)
+                told = store.load_note
+                doc = store.document()
+                if store.load_note and store.load_note != told:                           # the file was damaged since it was last read: it was set aside, the shifts start at zero
+                    damaged = store.load_note
+                offsets = {n: x for n, x in doc["offsets_s"].items() if n != "route"}    # every other shift in the file stays as it is (also those of sources this run does not have)
+                try:
+                    store.replace({**offsets, **wanted}, doc["revision"])
+                except alignment.Conflict:
+                    fail = "The time shifts were changed somewhere else and have been loaded again. Please set the route shift once more."
+                alignment.bring_up_to_date(session, store.document())                    # the file is the truth: the session takes its shifts and revision
+        except _ShiftProblem as e:
+            fail = str(e)
+        except (alignment.StoreError, ValueError, OSError) as e:
+            fail = str(e) if isinstance(e, alignment.StoreError) else "The route shift could not be saved."
+    state = route_state(rec)
+    if fail is None:
+        state.message = f"The route clock is shifted by {signed_seconds(state.shift_s)}. It is saved with the recording." if state.shift_s else "The route shift is removed."
+    else:
+        state.ok, state.message = False, fail
+    if damaged:
+        state.message = f"{state.message} {damaged}"
+    if state.route is not None:
+        adopt_route_state(rec, state)
+    return state
 
 
 @dataclass
@@ -446,7 +735,8 @@ class LoadedRecording:
     seconds: float = 0.0
 
 
-def load_all(zip_path, *, label: str | None = None, signals=(), imu: bool = True, progress=None, cancelled=None, annotations_dir=None, gpx_path=None) -> LoadedRecording:
+def load_all(zip_path, *, label: str | None = None, signals=(), imu: bool = True, progress=None, cancelled=None, annotations_dir=None, gpx_path=None,
+             tz: str | None = None, tz_note: str = "", db_path=None) -> LoadedRecording:
     """Everything the window needs from a zip, in one call that can run on any thread: `load` (the tables), then the `TrackData` of every track, the speed of the
     gaze and the pyramids that the timeline draws from. `progress(fraction, text, rows, nbytes)` and `cancelled()` as in `load` (the second part checks `cancelled`
     every few thousand rows); the tables take the first 65 % of the fraction, the tracks the rest by their number of samples."""
@@ -460,7 +750,8 @@ def load_all(zip_path, *, label: str | None = None, signals=(), imu: bool = True
         seen_rows[0] = max(seen_rows[0], rows)
         progress(fraction * first_part, text, rows, nbytes)
 
-    rec = load(zip_path, label=label, signals=signals, imu=imu, progress=scaled if progress is not None else None, cancelled=cancelled, annotations_dir=annotations_dir, gpx_path=gpx_path)
+    rec = load(zip_path, label=label, signals=signals, imu=imu, progress=scaled if progress is not None else None, cancelled=cancelled, annotations_dir=annotations_dir, gpx_path=gpx_path,
+                tz=tz, tz_note=tz_note, db_path=db_path)
 
     def check() -> None:
         if cancelled is not None and cancelled():

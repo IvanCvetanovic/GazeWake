@@ -72,7 +72,7 @@ def tearDownModule():
 def qt_app():
     """The one QApplication of the test process (a bare QCoreApplication cannot show widgets, and only one application may exist). Offscreen, with fonts."""
     from gazewake_qt import appearance
-    appearance.prepare_offscreen()
+    appearance.prepare_offscreen(screen=appearance.SELFTEST_SCREEN)         # these windows open at 1480 x 940: the virtual screen is a big one, named here (the platform's own is 800 x 800)
     return appearance.make_app()
 
 

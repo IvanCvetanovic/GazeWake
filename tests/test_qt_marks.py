@@ -8,7 +8,11 @@ What is proved, and how:
   * THE SAME FILE AS THE BROWSER VIEWER: the file a MarkStore saves is read back by the shipped AnnotationStore, by the real server code (gazewake.server in a thread, plain HTTP
     on 127.0.0.1, no browser) and the CSV is the shipped to_csv; what the server's PUT saves is taken over by the store.
   * NOTHING IS LOST: two stores on one folder never overwrite each other (the shipped stamp check), a failing disk leaves the marks in memory with a plain sentence, marks
-    made by the stimulus part ("stim-") go back into the file as they were read and cannot be changed here.
+    made by the stimulus part ("stim-") go back into the file as they were read and cannot be changed here. Two stores in two PROCESSES that save in the same few milliseconds
+    lose no mark either (the save lock of annotations.py; the same test fails without it). A label typed into the form and not confirmed is in the file when the window closes
+    and when the application ends. A drag that is under way when the file changes is given up and leaves no unsaved mark; a merge says that the undo steps are gone.
+  * THE CLOCK ZONE: the CSV of the Qt window and the browser viewer's "Save notes" are the same bytes in the browser viewer's default zone and in UTC; --tz, the fallback to
+    UTC with one sentence on a PC without time zone rules, the plain error for an unknown zone (exit code 2), and the folder and zone that the loader is given.
   * THE WINDOW: keys, list, form, timeline rows with the mouse, both themes. Everything runs offscreen, in this process, on widgets that are never shown on a real screen;
     mouse events are made here and sent to the widget (nothing touches the pointer of the PC). Waits are on conditions with a timeout that only bounds a failure; no test sleeps.
 
@@ -35,6 +39,63 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")             # before PySide6 is imported: no real screen is needed
+
+
+def marks_worker(root: str, folder: str, key_source: str, name: str, gate: str) -> None:
+    """The child of the two-programs test (a second Python process; no window, no recording, nothing else loaded): one MarkStore on the shared folder. It waits for
+    'prep' (take over what the file holds now), 'go N' (arm, spin on the file gate/goN, add a mark, save it through the model's own way of saving, conflict rounds
+    included) and 'quit', and answers with one line each."""
+    sys.path.insert(0, root)
+    from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
+    from gazewake_qt.marks import MarkStore
+    app = QCoreApplication([])
+    store = MarkStore(key_source, folder, duration_ms=60_000.0, debounce_ms=5, retry_ms=40)
+    merges = [0]
+    store.messageRaised.connect(lambda level, text: merges.__setitem__(0, merges[0] + 1) if "changed" in text else None)
+
+    def say(text: str) -> None:
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+
+    def until(condition, seconds: float = 40.0) -> bool:
+        end = time.monotonic() + seconds
+        while not condition():
+            if time.monotonic() > end:
+                return False
+            loop = QEventLoop()
+            QTimer.singleShot(2, loop.quit)
+            loop.exec()
+        return True
+
+    for line in sys.stdin:
+        cmd = line.split()
+        if cmd[0] == "prep":
+            store.refresh_from_disk()
+            until(lambda: not store.dirty)
+            say(f"ready {store.revision}")
+        elif cmd[0] == "go":
+            n = int(cmd[1])
+            gofile = os.path.join(gate, f"go{n}")
+            merges[0] = 0
+            say("armed")
+            end = time.monotonic() + 60.0
+            while not os.path.exists(gofile):                     # no sleep: both children leave this loop within microseconds of each other
+                if time.monotonic() > end:
+                    sys.exit(3)
+            store.add_point(1000.0 * n + (0.0 if name == "A" else 500.0), f"{name}{n}")
+            store._debounce.stop()
+            store._pump()                                         # the save starts now, on the model's worker thread, as it does a few hundred ms after a change in the window
+            if not until(lambda: not store.dirty and store.state == "saved"):
+                say(f"stuck {store.state_text}")
+                sys.exit(4)
+            say(f"done {merges[0]}")
+        elif cmd[0] == "quit":
+            break
+
+
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--marks-worker":
+    marks_worker(sys.argv[2], *sys.argv[3:7])
+    sys.exit(0)
 
 try:
     import PySide6.QtCore  # noqa: F401
@@ -201,7 +262,7 @@ class TimeOriginAndShifts(unittest.TestCase):
 
 # ------------------------------------------------------------------------------------------------------------------------------ everything below needs PySide6
 if HAVE_QT:
-    from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QSettings, Qt
+    from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QSettings, Qt, QTimer
     from PySide6.QtGui import QImage, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QToolTip
@@ -209,13 +270,13 @@ if HAVE_QT:
     import qt_long_helpers as helpers
     from gazewake_qt import appearance, selftest, theme
     from gazewake_qt.controller import Controller
-    from gazewake_qt.marks import DEFAULT_PRESETS, MAX_CONFLICT_ROUNDS, MarkStore, check_item, is_generated, merge_lists, new_id, parse_time
-    from gazewake_qt.marks_panel import READ_ONLY_TEXT, LabelsDialog, MarksActions
+    from gazewake_qt.marks import DEFAULT_PRESETS, MAX_CONFLICT_ROUNDS, UNDO_GONE_TEXT, MarkStore, check_item, is_generated, merge_lists, new_id, parse_time
+    from gazewake_qt.marks_panel import READ_ONLY_TEXT, LabelsDialog, MarksActions, zone_sentence
     from gazewake_qt.timeline import MARK_ROW_H, MAX_MARK_ROWS, TimelineView
     from gazewake_qt.window import MainWindow
 
     def qt_app():
-        appearance.prepare_offscreen()
+        appearance.prepare_offscreen(screen=appearance.SELFTEST_SCREEN)         # these windows open at 1480 x 940: a big virtual screen
         return appearance.make_app()
 
     def pump(condition=None, timeout: float = 5.0) -> bool:
@@ -675,6 +736,110 @@ if HAVE_QT:
             self.assertTrue(a2.flush())
             self.assertEqual(len(read_back(self.folder).items()), 4)
 
+        def test_the_merge_sentence_says_that_the_undo_steps_are_gone_and_only_when_there_were_some(self):
+            seed(self.folder, [item("x1", 1000, label="one")])
+            a = self.store()
+            a.add_point(2000, "mine")                                     # one undo step
+            self.settled(a)
+            self.assertTrue(a.can_undo)
+            other = read_back(self.folder)
+            other.replace([*other.items(), item("zz", 500, label="theirs")], other.revision)
+            self.said.clear()
+            self.assertTrue(a.refresh_from_disk())
+            self.assertFalse(a.can_undo or a.can_redo, "the steps were made on the old list")
+            self.assertIn("shown here now", self.last_message())
+            self.assertTrue(self.last_message().endswith(" " + UNDO_GONE_TEXT), self.last_message())
+            other.replace([*other.items(), item("yy", 600, label="again")], other.revision)
+            self.said.clear()
+            self.assertTrue(a.refresh_from_disk())
+            self.assertNotIn(UNDO_GONE_TEXT, self.last_message(), "nothing to undo, nothing to say")
+            a.add_point(3000, "second step")                              # a step again, and now a conflict at the save
+            other.replace([*other.items(), item("ww", 700, label="and again")], other.revision)
+            self.said.clear()
+            self.settled(a)
+            self.assertIn("changed somewhere else", self.last_message())
+            self.assertIn("Your change was kept and added to them.", self.last_message())
+            self.assertTrue(self.last_message().endswith(" " + UNDO_GONE_TEXT), self.last_message())
+            self.assertFalse(a.can_undo)
+
+        def test_a_drag_under_way_when_the_file_changes_is_given_up_and_leaves_no_unsaved_mark(self):
+            seed(self.folder, [item("x1", 1000, 2000, label="span"), item("x2", 5000, label="point")])
+            a = self.store()
+            other = read_back(self.folder)
+            other.replace([*other.items(), item("zz", 9000, label="theirs")], other.revision)
+            a.begin_live()
+            self.assertTrue(a.patch_live("x2", 7000.0, None))
+            self.assertEqual(a.get("x2")["t0_ms"], 7000.0)
+            self.said.clear()
+            self.assertTrue(a.refresh_from_disk())
+            self.assertEqual(a.get("x2")["t0_ms"], 5000.0, "the old position stays")
+            self.assertEqual(sorted(m["id"] for m in a.items()), ["x1", "x2", "zz"])
+            self.assertFalse(a.dirty, "a move that is only in memory would never be written")
+            self.assertEqual(a.state_text, "Saved")
+            self.assertFalse(a.patch_live("x2", 8000.0, None), "the mouse is still down but the drag is over")
+            self.assertFalse(a.end_live(), "and its end changes nothing")
+            self.assertFalse(a._undo, "no undo step was made")
+            self.assertFalse(any("drag" in t.lower() for _l, t in self.said), "nothing is said about a drag")
+            self.assertEqual(a.items(), read_back(self.folder).items(), "memory and file are the same")
+
+        def test_a_drag_under_way_when_a_save_meets_a_conflict_is_given_up_too_and_the_other_changes_are_kept(self):
+            seed(self.folder, [item("x2", 5000, label="point")])
+            a = self.store(debounce_ms=60_000)
+            a.add_point(100, "new")                                       # waits for its save
+            other = read_back(self.folder)
+            other.replace([*other.items(), item("zz", 9000, label="theirs")], other.revision)
+            a.begin_live()
+            a.patch_live("x2", 7000.0, None)
+            a._debounce.stop()
+            a._pump()                                                     # the save is based on the old revision: a conflict
+            self.assertTrue(pump(lambda: a.state == "saved" and not a.dirty, 5.0), a.state_text)
+            self.assertEqual({m["label"]: m["t0_ms"] for m in a.items()}, {"new": 100.0, "point": 5000.0, "theirs": 9000.0})
+            self.assertFalse(a.end_live())
+            self.assertEqual(a.items(), read_back(self.folder).items())
+
+    # ------------------------------------------------------------------------------------------------------------------------ two programs on one folder
+    class TwoProgramsTests(MarksCase):
+        ROUNDS = 40
+
+        def test_two_stores_in_two_programs_saving_at_the_same_moment_lose_no_mark(self):
+            """Two Python processes, one MarkStore each, released together by a file that both spin on; each adds a mark and saves it through the model's own path. Before the
+            save lock of annotations.py the second write replaced the first without a Conflict (check_race.py of the earlier round: 40 of 80 marks missing)."""
+            from test_annotations_lock import Child
+            key_source = server.store_key_source(self.rec.session)
+            gate = Path(STATE["tmp"].name) / f"gate_{_COUNTER[0]}"
+            gate.mkdir()
+            kids = []
+            try:
+                for name in "AB":
+                    kids.append(Child("--marks-worker", str(self.folder), key_source, name, str(gate), log_dir=STATE["tmp"].name, script=str(Path(__file__).resolve())))
+                a, b = kids
+                missing, rounds_with_merge = [], 0
+                for n in range(self.ROUNDS):
+                    for k in kids:
+                        k.say("prep")
+                    self.assertEqual(len({k.expect("ready") for k in kids}), 1, f"round {n}: the two stores are not at one revision")
+                    for k in kids:
+                        k.say(f"go {n}")
+                    for k in kids:
+                        k.expect("armed")
+                    (gate / f"go{n}").write_bytes(b"")                   # both children spin on this file: released together
+                    merged = sum(int(k.expect("done").split()[1]) for k in kids)
+                    rounds_with_merge += 1 if merged else 0
+                    labels = {m["label"] for m in read_back(self.folder).items()}
+                    missing += [w for w in (f"A{n}", f"B{n}") if w not in labels]
+                for k in kids:
+                    k.say("quit")
+            finally:
+                for k in kids:
+                    k.stop()
+            print(f"  two programs: {self.ROUNDS} rounds, {rounds_with_merge} rounds with a merge, {len(missing)} marks missing", flush=True)
+            self.assertEqual(missing, [], "a mark that two windows saved at the same moment is missing from the file")
+            final = read_back(self.folder)
+            self.assertEqual(final.revision, 2 * self.ROUNDS)
+            self.assertEqual(len(final.items()), 2 * self.ROUNDS)
+            self.assertGreater(rounds_with_merge, 0, "the two programs never overlapped: this run proved nothing")
+            self.assertEqual(sorted(p.name for p in self.folder.iterdir()), [f"annotations_{key_of(self.rec)}.json"], "nothing but the notes stays in the folder")
+
     # ------------------------------------------------------------------------------------------------------------------------ the disk fails
     class FailureTests(MarksCase):
         def test_a_file_that_becomes_a_folder_keeps_the_marks_in_memory_says_not_saved_and_tries_again(self):
@@ -857,6 +1022,149 @@ if HAVE_QT:
                 srv.shutdown()
                 srv.server_close()
 
+        def test_the_csv_of_qt_equals_the_csv_of_the_browser_viewer_byte_for_byte_in_the_default_zone_and_in_utc(self):
+            made = {}
+            default_zone, note = data.resolve_time_zone(None)
+            for zone in ("UTC", default_zone):
+                if zone == default_zone and note:
+                    continue                                                  # no time zone rules on this PC: the fallback test below covers it
+                with self.subTest(zone=zone):
+                    folder = new_folder()
+                    rec = data.load(STATE["zip"], tz=zone, annotations_dir=new_folder("sh"))
+                    self.assertEqual(rec.session.tz, zone)
+                    entry = library.make_entry(STATE["zip"], label="walk")
+                    srv = server.GazeWakeServer([entry], annotations_dir=folder, tz=zone)
+                    srv.start_in_thread()
+                    try:
+                        s = MarkStore.for_recording(rec, folder, debounce_ms=10, retry_ms=60)
+                        self._stores.append(s)
+                        s.add_point(1500.5, "Sun", note="n\u00e4")
+                        s.add_span(3000, 6000.25, "Crossing", lane="Street")
+                        s.add_point(30_000.0, "=formula")
+                        self.settled(s)
+                        status, web_csv = self.request(srv, "GET", f"api/rec/{entry.rid}/export/annotations.csv")
+                        self.assertEqual(status, 200)
+                        self.assertEqual(web_csv, s.csv_bytes(), "the browser viewer's 'Save notes' and the Qt export are the same bytes")
+                        made[zone] = web_csv
+                    finally:
+                        srv.shutdown()
+                        srv.server_close()
+            if len(made) == 2 and default_zone != "UTC":
+                self.assertNotEqual(made["UTC"], made[default_zone], "the clock columns differ between the zones, so this test can tell them apart")
+                self.assertRegex(made[default_zone].decode("utf-8"), r"\+0[12]:00")
+
+    # ------------------------------------------------------------------------------------------------------------------------ the zone of the clock times, and what the loader is given
+    class ZoneTests(MarksCase):
+        def test_the_default_zone_is_the_one_of_the_browser_viewer_taken_from_its_code_and_utc_always_works(self):
+            self.assertEqual(data.resolve_time_zone("UTC"), ("UTC", ""))
+            self.assertEqual(data.resolve_time_zone(" UTC "), ("UTC", ""))
+            zone, note = data.resolve_time_zone(None)
+            if note:
+                self.assertEqual((zone, note), ("UTC", data.NO_ZONE_RULES_SENTENCE))
+                self.skipTest("this PC has no time zone rules (the Windows library icu.dll)")
+            self.assertEqual((zone, note), (server.DEFAULT_TZ, ""))
+            self.assertEqual(data.resolve_time_zone("Europe/Berlin"), ("Europe/Berlin", ""))
+            src = (ROOT / "gazewake_qt" / "data.py").read_text(encoding="utf-8") + (ROOT / "gazewake_qt" / "__main__.py").read_text(encoding="utf-8")
+            self.assertNotIn(f'"{server.DEFAULT_TZ}"', src, "the default is imported from the shipped code, never copied")
+
+        def test_a_zone_name_that_is_not_known_is_a_plain_error_and_not_taken_for_a_missing_library(self):
+            zone, note = data.resolve_time_zone(None)
+            if note:
+                self.skipTest("this PC has no time zone rules (the Windows library icu.dll)")
+            with self.assertRaises(data.TimeZoneProblem) as cm:
+                data.resolve_time_zone("Nowhere/Atlantis")
+            self.assertEqual(str(cm.exception), "The time zone 'Nowhere/Atlantis' is not known. Use a name like Europe/Vienna, Europe/Berlin or UTC.")
+            with self.assertRaises(data.TimeZoneProblem):
+                data.resolve_time_zone("")
+            with self.assertRaises(data.TimeZoneProblem):
+                data.resolve_time_zone("x" * 100)
+            self.assertIsInstance(cm.exception, ValueError)
+
+        def test_a_pc_without_time_zone_rules_gets_utc_and_one_plain_sentence_whatever_zone_was_asked_for(self):
+            from gazewake import timeutil
+            for broken in (timeutil.TimeZoneError("no icu"), OSError("icu.dll"), AttributeError("ucal_open")):
+                with self.subTest(error=type(broken).__name__), mock.patch.object(data.timeutil, "validate_tz", side_effect=broken):
+                    self.assertEqual(data.resolve_time_zone(None), ("UTC", data.NO_ZONE_RULES_SENTENCE))
+                    self.assertEqual(data.resolve_time_zone("Europe/Berlin"), ("UTC", data.NO_ZONE_RULES_SENTENCE))
+                    self.assertEqual(data.resolve_time_zone("Nowhere/Atlantis"), ("UTC", data.NO_ZONE_RULES_SENTENCE), "(a bad name cannot be told from a missing library then)")
+                    self.assertEqual(data.resolve_time_zone("UTC"), ("UTC", ""), "UTC is built in: no time zone rules are needed, nothing to say")
+            self.assertEqual(data.NO_ZONE_RULES_SENTENCE.count("."), 1, "one sentence")
+            self.assertNotIn("icu", data.NO_ZONE_RULES_SENTENCE.lower())
+
+        def test_a_name_is_refused_only_when_the_rules_themselves_work(self):
+            from gazewake import timeutil
+
+            def only_the_default_works(name):
+                if name in ("UTC", server.DEFAULT_TZ):
+                    return name
+                raise timeutil.TimeZoneError(f"The time zone '{name}' is not known. Use a name like Europe/Vienna, Europe/Berlin or UTC.")
+            with mock.patch.object(data.timeutil, "validate_tz", side_effect=only_the_default_works):
+                self.assertEqual(data.resolve_time_zone(None), (server.DEFAULT_TZ, ""))
+                with self.assertRaises(data.TimeZoneProblem):
+                    data.resolve_time_zone("Europe/Paris")
+
+        def test_the_zone_reaches_the_session_and_the_note_the_recording_and_the_marks(self):
+            rec = data.load(STATE["zip"], annotations_dir=new_folder("sh"))
+            self.assertEqual((rec.session.tz, rec.tz_note), ("UTC", ""), "without a zone data.load stays at UTC")
+            rec = data.load(STATE["zip"], tz="UTC", tz_note="a sentence", annotations_dir=new_folder("sh"))
+            self.assertEqual((rec.session.tz, rec.tz_note), ("UTC", "a sentence"))
+            s = self.store()
+            self.assertEqual(s.tz, "UTC")
+            s2 = MarkStore.for_recording(rec, new_folder())
+            self._stores.append(s2)
+            self.assertEqual((s2.zone_note, s2.notices), ("a sentence", ["a sentence"]))
+            self.assertEqual(zone_sentence(s2), "a sentence")
+            zone, note = data.resolve_time_zone(None)
+            if note:
+                self.skipTest("this PC has no time zone rules (the Windows library icu.dll)")
+            vienna = data.load(STATE["zip"], tz=zone, annotations_dir=new_folder("sh"))
+            self.assertEqual(vienna.session.tz, zone)
+            self.assertEqual(MarkStore.for_recording(vienna, new_folder()).tz, zone)
+            with self.assertRaises(data.LoadError):
+                data.load(STATE["zip"], tz="Nowhere/Atlantis", annotations_dir=new_folder("sh"))
+
+    class LoaderPassThroughTests(MarksCase):
+        """The loader's worker is given the folder of the marks (so --annotations-dir moves the saved shifts and the marks together) and the zone."""
+
+        def run_loader(self, **options):
+            from gazewake_qt.loader import Loader
+            loader = Loader(STATE["zip"], signals=[STATE["wrist"]], **options)
+            loader.start()
+            self.assertTrue(loader.wait(120), "the loader did not finish")
+            pump(None)
+            self.assertIsNone(loader.error, loader.error)
+            return loader.result.rec
+
+        def test_the_saved_shifts_come_from_the_folder_the_loader_was_given_and_not_from_the_default_one(self):
+            elsewhere, folder = new_folder("elsewhere"), new_folder("marks")
+            plain = data.load(STATE["zip"], signals=[STATE["wrist"]], annotations_dir=new_folder("none"))
+            alignment.AlignmentStore(folder, key_of(plain)).replace({"imported: wrist": 5.0}, None)
+            self.addCleanup(data.set_annotations_dir, None)
+            data.set_annotations_dir(elsewhere)                           # the default folder of this program: no shifts there
+            by_id = {t.id: t for t in plain.tracks}
+
+            def imported(rec):
+                return [t for t in rec.tracks if t.source == "imported: wrist"]
+            without = self.run_loader()
+            self.assertEqual(len(imported(without)), 2)
+            for t in imported(without):
+                self.assertEqual(list(t.t_ms), list(by_id[t.id].t_ms), "without the pass-through the shift is not found")
+            with_it = self.run_loader(annotations_dir=folder)
+            self.assertEqual(with_it.annotations_dir, str(folder))
+            self.assertEqual(len(imported(with_it)), 2)
+            for t in imported(with_it):
+                for moved, was in zip(t.t_ms, by_id[t.id].t_ms):
+                    self.assertAlmostEqual(moved - 5000.0, was, places=6, msg=t.id)
+            self.assertTrue(any("shifted by +5 s" in n for n in with_it.notes), with_it.notes)
+
+        def test_the_zone_and_its_note_reach_the_session_and_the_recording(self):
+            rec = self.run_loader(tz="UTC", tz_note="the note")
+            self.assertEqual((rec.session.tz, rec.tz_note), ("UTC", "the note"))
+            zone, note = data.resolve_time_zone(None)
+            if not note:
+                self.assertEqual(self.run_loader(tz=zone).session.tz, zone)
+            self.assertEqual(self.run_loader().session.tz, "UTC", "nothing given: the default of data.load")
+
     # ------------------------------------------------------------------------------------------------------------------------ the way the program starts
     class StartPathTests(MarksCase):
         def test_the_folder_of_the_command_line_is_the_folder_of_the_marks_and_of_the_saved_shifts_and_closing_saves(self):
@@ -882,6 +1190,7 @@ if HAVE_QT:
                 def ready(win):
                     seen["folder"], seen["enabled"] = win.marks.folder, win.marks.enabled
                     seen["shifts_folder"] = data.DEFAULT_ANNOTATIONS_DIR[0]
+                    seen["zone"], seen["loaded_from"] = win.marks.tz, win.rec.annotations_dir        # what the loader's worker was given by main
                     win.marks.add_point(300.0, "made before closing")           # still waiting for its save when the window closes
                     win.marks._debounce_ms = 60_000
                     win.marks._mark_dirty()
@@ -890,8 +1199,66 @@ if HAVE_QT:
             code = cli.main(["--zip", info["path"], "--settings", str(ini), "--annotations-dir", str(self.folder), "--player", "pyav", "--theme", "light"], on_started=hook)
             self.assertEqual(code, 0)
             self.assertEqual((seen["folder"], seen["enabled"], seen["shifts_folder"]), (self.folder, True, str(self.folder)))
+            self.assertEqual((seen["zone"], seen["loaded_from"]), (data.resolve_time_zone(None)[0], str(self.folder)), "the real start path hands the zone and the folder to the loader")
             rec = data.load(info["path"], annotations_dir=new_folder("x"))
             self.assertEqual([m["label"] for m in read_back(self.folder, rec).items()], ["made before closing"], "the close wrote what was waiting")
+
+        def run_main(self, argv):
+            """cli.main with a stand-in for the Launcher (no window, no loading): the keyword arguments that main gives it, and the exit code."""
+            from gazewake_qt import __main__ as cli
+            made = {}
+
+            class StandIn:
+                class Signal:
+                    @staticmethod
+                    def connect(slot):
+                        pass
+
+                def __init__(self, tm, zip_path, **kw):
+                    made.update(kw, zip_path=zip_path)
+                    self.failed = self.ready = self.Signal()
+
+                def start(self):
+                    pass
+
+            self.app.setQuitOnLastWindowClosed(True)
+            self.addCleanup(self.app.setStyleSheet, "")
+            self.addCleanup(theme.set_current, theme.LIGHT)
+            self.addCleanup(data.set_annotations_dir, None)
+            ini = Path(STATE["tmp"].name) / f"tz_{_COUNTER[0]}.ini"
+            with mock.patch("gazewake_qt.window.Launcher", StandIn):
+                code = cli.main(["--zip", STATE["zip"], "--settings", str(ini), "--theme", "light", *argv], on_started=lambda launcher: QTimer.singleShot(0, self.app.quit))
+            return code, made
+
+        def test_the_command_line_gives_the_loader_the_zone_the_note_and_the_folder_of_the_marks(self):
+            folder = new_folder("cli")
+            code, made = self.run_main(["--annotations-dir", str(folder)])
+            self.assertEqual(code, 0)
+            zone, note = data.resolve_time_zone(None)
+            self.assertEqual((made["tz"], made["tz_note"]), (zone, note), "no --tz: the default of the browser viewer's command line (or UTC and the sentence on a PC without rules)")
+            self.assertEqual((made["marks_dir"], made["annotations_dir"]), (str(folder), str(folder)), "the saved shifts and the marks share the folder")
+            code, made = self.run_main(["--tz", "UTC"])
+            self.assertEqual((code, made["tz"], made["tz_note"]), (0, "UTC", ""))
+            self.assertIsNone(made["annotations_dir"])
+            if not note:
+                code, made = self.run_main(["--tz", "Europe/Berlin"])
+                self.assertEqual((code, made["tz"], made["tz_note"]), (0, "Europe/Berlin", ""))
+            with mock.patch.object(data.timeutil, "validate_tz", side_effect=OSError("icu.dll")):
+                code, made = self.run_main(["--tz", "Europe/Berlin"])
+                self.assertEqual((code, made["tz"], made["tz_note"]), (0, "UTC", data.NO_ZONE_RULES_SENTENCE))
+
+        def test_a_zone_that_is_not_known_gives_a_plain_error_and_exit_code_2_and_never_a_window_or_a_traceback(self):
+            if data.resolve_time_zone(None)[1]:
+                self.skipTest("this PC has no time zone rules (the Windows library icu.dll): a name cannot be judged here")
+            import contextlib
+            import io
+            err, out = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                code, made = self.run_main(["--tz", "Nowhere/Atlantis"])
+            self.assertEqual(code, 2)
+            self.assertEqual(made, {}, "nothing was opened")
+            self.assertEqual(err.getvalue().strip(), "--tz: The time zone 'Nowhere/Atlantis' is not known. Use a name like Europe/Vienna, Europe/Berlin or UTC.")
+            self.assertNotIn("Traceback", err.getvalue() + out.getvalue())
 
     # ------------------------------------------------------------------------------------------------------------------------ the window
     def send_mouse(widget, kind: str, x: float, y: float, button=Qt.MouseButton.LeftButton, mods=Qt.KeyboardModifier.NoModifier) -> None:
@@ -1361,6 +1728,146 @@ if HAVE_QT:
             bad.marks_actions.close_prompt = lambda parent, text: True
             bad.close()
             self.assertFalse(bad.isVisible())
+
+        # ---- text typed into the form and not confirmed
+        def select_and_type(self, win, ident, text):
+            """Select a mark, put the cursor in its label field and type `text` over the label, without Enter and without leaving the field."""
+            win.marks.select(ident)
+            win.marks_panel.refresh()
+            pump(None)
+            win.marks_panel.label_edit.setFocus()
+            pump(None)
+            win.marks_panel.label_edit.selectAll()
+            QTest.keyClicks(win.marks_panel.label_edit, text)
+
+        def test_a_label_typed_but_not_confirmed_is_in_the_file_when_the_window_closes_and_nothing_runs_after_that(self):
+            folder = new_folder()
+            win = self.make_window(folder)
+            win.marks._debounce_ms = 60_000                                # the delayed save never fires in this test: only the close can write
+            a = win.marks.add_point(10_000, "alpha")
+            win.marks._debounce.stop()
+            self.assertTrue(win.marks.flush())
+            self.select_and_type(win, a["id"], "typed then closed")
+            self.assertEqual(win.marks.get(a["id"])["label"], "alpha", "not confirmed yet")
+            steps = len(win.marks._undo)
+            win.close()                                                    # and no event loop runs afterwards: the program may end right here
+            self.assertEqual([m["label"] for m in read_back(folder).items()], ["typed then closed"])
+            self.assertEqual(len(win.marks._undo), steps + 1, "one undo step, and the focus-out that follows the close adds none")
+            self.assertFalse(win.marks.dirty)
+
+        def test_what_was_typed_is_written_when_the_application_ends_without_the_window_being_closed(self):
+            folder = new_folder()
+            win = self.make_window(folder)
+            win.marks._debounce_ms = 60_000
+            a = win.marks.add_point(10_000, "alpha")
+            win.marks._debounce.stop()
+            self.assertTrue(win.marks.flush())
+            self.select_and_type(win, a["id"], "typed then the program ended")
+            guard = QTimer()                                               # a test that never ends its loop must not hang
+            guard.setSingleShot(True)
+            guard.timeout.connect(self.app.quit)
+            guard.start(20_000)
+            self.addCleanup(guard.stop)
+            QTimer.singleShot(0, self.app.quit)                            # the loop ends at once, as when the last window is gone
+            self.app.exec()
+            self.assertEqual([m["label"] for m in read_back(folder).items()], ["typed then the program ended"])
+
+        def test_the_form_changes_only_what_was_typed_and_a_time_that_is_shown_rounded_is_never_rewritten(self):
+            self.make()
+            odd = self.marks.add_point(12_345.678, "odd")                  # the form shows 0:12.346
+            self.settled(self.marks)
+            self.marks.select(odd["id"])
+            self.panel.refresh()
+            pump(None)
+            self.assertEqual(self.panel.start_edit.text(), "0:12.346", "the form rounds to the millisecond")
+            self.assertNotEqual(parse_time(self.panel.start_edit.text()), 12_345.678, "so writing the shown text back would change the mark")
+            steps = len(self.marks._undo)
+            self.assertFalse(self.panel.apply_form(), "nothing was typed")
+            self.assertEqual(self.marks.get(odd["id"])["t0_ms"], 12_345.678)
+            self.assertEqual(len(self.marks._undo), steps)
+            self.assertFalse(self.marks.dirty)
+            self.panel.label_edit.setText("typed")
+            self.panel.note_edit.setPlainText("a note")
+            self.panel.start_edit.setText("0:20.5")
+            self.assertTrue(self.panel.apply_form())
+            got = self.marks.get(odd["id"])
+            self.assertEqual((got["label"], got["note"], got["t0_ms"]), ("typed", "a note", 20_500.0))
+            self.assertEqual(len(self.marks._undo), steps + 1, "all the fields are ONE undo step")
+            self.marks.undo()
+            got = self.marks.get(odd["id"])
+            self.assertEqual((got["label"], got["note"], got["t0_ms"]), ("odd", "", 12_345.678))
+
+        def test_the_form_keeps_the_rules_of_the_start_and_the_end_of_a_stretch(self):
+            self.make()
+            span = self.marks.items()[1]                                   # 5.000 - 9.500
+            self.marks.select(span["id"])
+            self.panel.refresh()
+            pump(None)
+            self.panel.start_edit.setText("0:10")                          # after the end: the end goes along
+            self.assertTrue(self.panel.apply_form())
+            got = self.marks.get(span["id"])
+            self.assertEqual((got["t0_ms"], got["t1_ms"]), (10_000.0, 10_000.0))
+            self.panel.refresh()
+            pump(None)
+            self.panel.start_edit.setText("0:04")
+            self.panel.end_edit.setText("0:08.250")                        # both typed: both are taken
+            self.assertTrue(self.panel.apply_form())
+            got = self.marks.get(span["id"])
+            self.assertEqual((got["t0_ms"], got["t1_ms"]), (4000.0, 8250.0))
+            self.panel.refresh()
+            pump(None)
+            self.panel.end_edit.setText("0:02")                            # before the start: the end is the start
+            self.assertTrue(self.panel.apply_form())
+            got = self.marks.get(span["id"])
+            self.assertEqual((got["t0_ms"], got["t1_ms"]), (4000.0, 4000.0))
+            self.panel.refresh()
+            pump(None)
+            self.panel.start_edit.setText("soon")
+            self.assertFalse(self.panel.apply_form(), "a time that cannot be read changes nothing")
+            self.assertIn("start time could not be read", self.last_message())
+
+        def test_what_was_typed_is_in_the_file_that_the_export_writes(self):
+            self.make()
+            first = self.marks.items()[0]
+            self.select_and_type(self.win, first["id"], "typed for the export")
+            target = Path(STATE["tmp"].name) / f"export_typed_{_COUNTER[0]}.csv"
+            self.win.marks_actions.save_dialog = lambda parent, name: str(target)
+            self.win.marks_actions.export_csv.trigger()
+            self.assertIn(b"typed for the export", target.read_bytes())
+
+        def test_the_export_message_names_the_zone_and_a_pc_without_time_zone_rules_says_so_once_in_the_status_bar_and_in_the_message(self):
+            sentence = data.NO_ZONE_RULES_SENTENCE
+            rec = data.load(STATE["zip"], tz="UTC", tz_note=sentence, annotations_dir=new_folder("sh"))
+            self.assertEqual(rec.tz_note, sentence)
+            win = self.make_window(new_folder(), rec=rec)
+            self.assertEqual(win.marks.notices.count(sentence), 1)
+            self.assertEqual(win.statusBar().currentMessage(), sentence)
+            win.marks.add_point(1000, "x")
+            target = Path(STATE["tmp"].name) / f"export_zone_{_COUNTER[0]}.csv"
+            win.marks_actions.save_dialog = lambda parent, name: str(target)
+            win.marks.messageRaised.connect(lambda level, text: self.said.append((level, text)))
+            win.marks_actions.export_csv.trigger()
+            self.assertTrue(self.last_message().startswith("Saved 1 mark to "), self.last_message())
+            self.assertTrue(self.last_message().endswith(" " + sentence), self.last_message())
+            self.assertEqual(self.last_message().count(sentence), 1)
+            self.assertNotIn("local time in", self.last_message())
+            plain = data.load(STATE["zip"], tz="UTC", annotations_dir=new_folder("sh"))                 # asked for UTC: nothing to apologise for
+            self.assertEqual(MarkStore.for_recording(plain, new_folder()).notices, [])
+            self.assertEqual(zone_sentence(MarkStore.for_recording(plain, new_folder())), "The clock times in it are UTC.")
+
+        def test_the_export_message_names_the_zone_that_the_clock_times_are_in(self):
+            zone, note = data.resolve_time_zone(None)
+            if note:
+                self.skipTest("this PC has no time zone rules (the Windows library icu.dll): see the fallback test")
+            rec = data.load(STATE["zip"], tz=zone, annotations_dir=new_folder("sh"))
+            win = self.make_window(new_folder(), rec=rec)
+            win.marks.add_point(1000, "x")
+            target = Path(STATE["tmp"].name) / f"export_vienna_{_COUNTER[0]}.csv"
+            win.marks_actions.save_dialog = lambda parent, name: str(target)
+            win.marks.messageRaised.connect(lambda level, text: self.said.append((level, text)))
+            win.marks_actions.export_csv.trigger()
+            self.assertTrue(self.last_message().endswith(f" The clock times in it are local time in {server.DEFAULT_TZ}."), self.last_message())
+            self.assertEqual(win.marks.notices, [])
 
     # ------------------------------------------------------------------------------------------------------------------------ the rows of marks on the timeline
     class TimelineTests(WindowCase):

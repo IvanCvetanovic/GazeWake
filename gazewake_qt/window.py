@@ -52,9 +52,13 @@ DOCK_TITLES = {"video": "Scene video", "video2": "Scene video 2", "timeline": "S
 COMPACT_VIDEO_MIN = QSize(180, 110)                       # the smallest scene video of the compact layout (the standard layout keeps the video view's own 240 x 160)
 STANDARD_VIDEO_MIN = QSize(240, 160)
 COMPACT_MIN_TRACK_H = 16                                  # the least height of one signal track in the compact layout (the timeline's own minimum is timeline.MIN_TRACK_H, 50)
-STANDARD_MIN_TRACK_H = MIN_TRACK_H
-SIDE_PANEL_W = 230                                       # the width of the signals / map tabs at the left of the compact layout, where the screen is wide enough
+STANDARD_MIN_TRACK_H = MIN_TRACK_H                        # ... and in the standard layout (50: enough for the name, the value under the playhead and a readable curve)
+SIDE_PANEL_W = 230                                      # the width of the signals / map tabs at the left of the compact layout, where the screen is wide enough
 MAX_SAVED_WINDOWS = 8                                     # the extra video windows that a saved layout remembers
+TIMELINE_DEFAULT_H = 346                                  # the height asked for the timeline dock of the standard layout (never less than the dock's own minimum, which follows its rows)
+PLAYBACK_DEFAULT_H = 96                                   # the height asked for the playback dock of the standard layout
+CHROME_ALLOWANCE = 150                                    # what the standard layout leaves out of the window's height when it asks for the video: menu, tool bar, status bar and the separators
+LAYOUT_CHOICES = ("auto", "standard", "compact")           # the View menu's choice of default layout: by the screen (the default), or this one on any screen (remembered in the settings file)
 
 
 def _rect(q: QRect) -> screens.Rect:
@@ -89,9 +93,10 @@ def real_screen_infos() -> list:
 
 def screen_infos() -> list:
     """The screens the windows are fitted to (what the pure functions of screens.py are given): the platform's screens, unless the environment variable
-    GAZEWAKE_QT_SCREEN holds a virtual one ("2560x1440" or "1366x768@1.5", see screens.parse_screen_spec; `appearance.prepare_offscreen` sets a big default, because the
-    headless platform's own screen is a fixed 800 x 800 and the self test and the tests open windows of 1480 x 940). A test that wants other screens gives the window
-    another provider (`window.screens_provider = lambda: [...]`)."""
+    GAZEWAKE_QT_SCREEN holds a virtual one ("2560x1440" or "1366x768@1.5", see screens.parse_screen_spec). The headless platform's own screen is a fixed 800 x 800 and says
+    nothing about a laptop, so a headless run that opens windows of 1480 x 940 names a screen itself (`appearance.prepare_offscreen(screen=...)`, `--screen` of the self test;
+    `appearance.prepare_offscreen()` alone leaves the variable as it is). A test that wants other screens gives the window another provider (`window.screens_provider =
+    lambda: [...]`)."""
     virtual = screens.parse_screen_spec(os.environ.get("GAZEWAKE_QT_SCREEN", ""))
     return virtual if virtual else real_screen_infos()
 
@@ -137,6 +142,15 @@ class LayoutSettings:
 
     def layout_mode(self) -> str:
         return "compact" if str(self.q.value("layout/mode", "standard")) == "compact" else "standard"
+
+    def layout_choice(self) -> str:
+        """The View menu's choice of default layout: "auto" (by the screen; also what a missing or damaged value means), "standard" or "compact"."""
+        v = str(self.q.value("layout/choice", "auto"))
+        return v if v in LAYOUT_CHOICES else "auto"
+
+    def set_layout_choice(self, choice: str) -> None:
+        self.q.setValue("layout/choice", choice if choice in LAYOUT_CHOICES else "auto")
+        self.q.sync()
 
     def save_window(self, geometry: QByteArray, place: dict | None = None) -> None:
         """The place, size, maximised state and screen of the window (saved when it closes, apart from the layout)."""
@@ -328,6 +342,7 @@ class MainWindow(QMainWindow):
         self._restored = False                                   # a layout or a window place was restored: the default sizes must not undo it
         self.screens_provider = screen_infos                     # a test hands over fake screens (a list of screens.ScreenInfo)
         self._layout_mode = "standard"                           # "standard" or "compact" (screens.layout_class): which default layout is applied
+        self._layout_choice = self.settings.layout_choice() if self.settings is not None else "auto"       # "auto" (by the screen), or the layout that the View menu forces (LAYOUT_CHOICES)
         self._screen_check_pending = False
         self._window_handle_wired = False
         self._gone_screens: set = set()                          # names of screens that were just unplugged (Qt may still list them while it says so)
@@ -387,13 +402,35 @@ class MainWindow(QMainWindow):
     def apply_default_layout(self, compact: bool | None = None) -> None:
         """The arrangement at start and after 'Reset layout': signals list | scene video | map in the top row, the timeline below, the playback bar at the bottom.
         The second scene video is hidden (View menu). `compact`: True for the layout of a small screen (see `_apply_compact_layout`), False for the standard one;
-        None (what 'Reset layout' passes) takes the one that fits the screen the window is on (screens.layout_class)."""
+        None (what 'Reset layout' passes) takes the one that the View menu's choice says; with the choice "auto" the standard layout is applied and MEASURED (`standard_fits`:
+        the window's real minimum size, with the rows of the timeline), and the compact one takes its place when the standard one does not fit this screen."""
         if compact is None:
-            info = self._screen_here()
-            compact = info is not None and screens.layout_class(info.available) == "compact"
+            if self._layout_choice != "auto":
+                compact = self._layout_choice == "compact"
+            else:
+                info = self._screen_here()
+                self._apply_standard_layout()                                       # measured, not guessed: the minimum size of the window is the real need of every panel
+                if info is None or self.standard_fits(info.available):
+                    return
+                compact = True
         if compact:
             self._apply_compact_layout()
-            return
+        else:
+            self._apply_standard_layout()
+
+    def standard_need(self) -> tuple:
+        """(width, height) of the outer size at which the STANDARD layout, as it is applied now, gives the scene video its comfort height (screens.STANDARD_VIDEO_COMFORT_H) and
+        cuts nothing: the window's minimum size (the panels' own minimum sizes, the timeline's from its rows, the playback bar's) plus what the video lacks of its comfort
+        height, and at least screens.STANDARD_MIN_W wide. Only meaningful while the standard layout is the one that is applied."""
+        w, h = self._min_outer()
+        return max(w, screens.STANDARD_MIN_W), h + max(0, screens.STANDARD_VIDEO_COMFORT_H - self.video_view.minimumSize().height())
+
+    def standard_fits(self, area: screens.Rect) -> bool:
+        """Does the standard layout (it must be the one that is applied) fit `area` with a comfortable video and nothing cut?"""
+        return screens.layout_class(area, self.standard_need()) == "standard"
+
+    def _apply_standard_layout(self) -> None:
+        """The standard arrangement (see `apply_default_layout`)."""
         for d in self.docks.values():
             d.setFloating(False)
             self.removeDockWidget(d)
@@ -418,6 +455,16 @@ class MainWindow(QMainWindow):
         self._restored = False
         self._set_layout_mode("standard")
         self._apply_default_sizes()
+        self._activate_layout()
+
+    def _activate_layout(self) -> None:
+        """Make the window's own minimum size follow the layout that was just applied. Qt does that on its next trip through the event loop; a window that is cut to the
+        screen before that is still held to the minimum of the layout it had before (a compact window that came out of the standard one stayed 521 pixels high, 100 more
+        than its panels need)."""
+        lay = self.layout()
+        if lay is not None:
+            lay.invalidate()
+            lay.activate()
 
     def _set_layout_mode(self, mode: str) -> None:
         """What goes with a default layout besides the places of the panels: the tool bar (the compact layout has none: its menus say the same), the height of the panels'
@@ -441,12 +488,12 @@ class MainWindow(QMainWindow):
         """The arrangement for a screen that is too small for the standard one (screens.layout_class): the scene video and the timeline SIDE BY SIDE in one row, the
         playback bar under them over the whole width, no tool bar, slimmer panel title bars; so the three that matter need about 250 logical pixels of height less than in
         the standard layout. Every other panel (the signals list, the map, and any that is added later) is tabbed into one group at the left of the video when the screen
-        is wide enough (screens.COMPACT_SIDE_MIN_W), else hidden; the View menu shows them."""
+        is wide and high enough (screens.COMPACT_SIDE_MIN_W and COMPACT_SIDE_MIN_H), else hidden; the View menu shows them."""
         D, L, B = self.docks, Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.BottomDockWidgetArea
         core = ("video", "video2", "timeline", "playback")
         side = [d for key, d in D.items() if key not in core]
         info = self._screen_here()
-        self._compact_side = bool(side) and info is not None and info.available.w >= screens.COMPACT_SIDE_MIN_W
+        self._compact_side = bool(side) and info is not None and info.available.w >= screens.COMPACT_SIDE_MIN_W and info.available.h >= screens.COMPACT_SIDE_MIN_H
         for d in D.values():
             d.setFloating(False)
             self.removeDockWidget(d)
@@ -472,6 +519,7 @@ class MainWindow(QMainWindow):
         self._restored = False
         self._set_layout_mode("compact")
         self._apply_default_sizes()
+        self._activate_layout()
 
     def _apply_default_sizes(self) -> None:
         D = self.docks
@@ -488,9 +536,10 @@ class MainWindow(QMainWindow):
             return
         side = 270
         self.resizeDocks([D["signals"], D["video"], D["map"]], [side, max(400, w - 2 * side - 40), side + 40], Qt.Orientation.Horizontal)
-        timeline_h = 346                                         # 310 for the tracks and lanes, and a row of hand marks (30) below them
-        play_h = 96
-        self.resizeDocks([D["video"], D["timeline"], D["playback"]], [max(260, h - timeline_h - play_h - 150), timeline_h, play_h], Qt.Orientation.Vertical)
+        timeline_h = max(TIMELINE_DEFAULT_H, D["timeline"].minimumSizeHint().height())          # (the dock's own minimum follows the rows of the timeline: a row added there is counted)
+        play_h = max(PLAYBACK_DEFAULT_H, D["playback"].minimumSizeHint().height())
+        video_h = max(STANDARD_VIDEO_MIN.height(), h - timeline_h - play_h - CHROME_ALLOWANCE)  # the video gives way before the timeline does (the timeline's rows are never cut)
+        self.resizeDocks([D["video"], D["timeline"], D["playback"]], [video_h, timeline_h, play_h], Qt.Orientation.Vertical)
 
     def fix_tab_bars(self) -> None:
         """The tab bars of tabbed panels are made by Qt on demand; with a style sheet's padding they cut short names ("Sign..."), so they get no eliding."""
@@ -669,7 +718,7 @@ class MainWindow(QMainWindow):
         changed = False
         outer = self._outer_rect()
         info = screens.screen_for_rect(outer, infos)
-        if self._layout_mode != "compact" and not self.layout_fits(info.available):
+        if self._layout_mode != "compact" and self._layout_choice != "standard" and not self.layout_fits(info.available):          # (the person who chose "Standard layout" keeps it)
             self.apply_default_layout(compact=True)
             self.statusBar().showMessage("This screen is too small for the saved layout: the compact layout is shown. 'Reset layout' re-arranges the panels for this screen.", 15000)
             changed = True
@@ -680,18 +729,18 @@ class MainWindow(QMainWindow):
         return changed
 
     def fit_to_screen(self) -> bool:
-        """What the start path does with a window whose layout and size are still the defaults: the default layout that fits this screen (screens.layout_class), the
-        window cut to the usable area of the screen (the task bar taken off, the frame reserved: 16 x 40 pixels at least), and a window that was never shown centred on the
-        area. At 150 % scaling a 1366 x 768 laptop screen is 911 x 512 logical pixels, a 1280 x 720 one 853 x 480: the default size of 1480 x 940 does not fit those, and
-        neither do the standard layout's minimum sizes (547 pixels of height), hence the compact layout. Safe to call twice. Returns True when the geometry changed."""
+        """What the start path does with a window whose layout and size are still the defaults: the default layout that fits this screen (`_choose_default_layout`: the one
+        that the View menu's choice forces, else the standard layout when its real minimum size, with the rows of the timeline, leaves the video a comfortable size on this
+        screen, else the compact one), the window cut to the usable area of the screen (the task bar taken off, the frame reserved: 16 x 40 pixels at least), and a window that
+        was never shown centred on the area. At 150 % scaling a 1366 x 768 laptop screen is 911 x 512 logical pixels, a 1280 x 720 one 853 x 480: the default size of 1480 x 940
+        does not fit those, and neither do the standard layout's minimum sizes (about 880 pixels of height), hence the compact layout. Safe to call twice. Returns True when
+        the geometry changed."""
         info = self._screen_here()
         if info is None:
             return False
         before = self.geometry()
         if not self._restored:
-            wanted = screens.layout_class(info.available)
-            if wanted != self._layout_mode:
-                self.apply_default_layout(compact=wanted == "compact")
+            self._choose_default_layout(info.available)
         self.ensure_fits()
         if not self._restored and not self.isVisible():
             outer = self._outer_rect()
@@ -700,6 +749,35 @@ class MainWindow(QMainWindow):
             if centred != outer:
                 self.setGeometry(_qrect(screens.deflate(centred, margins_of(self))))
         return self.geometry() != before
+
+    def _choose_default_layout(self, area: screens.Rect) -> None:
+        """Make the layout that this screen's `area` gets by default the one that is applied: the one the View menu's choice forces, else (choice "auto") the standard layout
+        when it fits `area` comfortably (`standard_fits`: measured with the standard layout applied), else the compact one. Nothing is re-arranged when it is applied already."""
+        if self._layout_choice != "auto":
+            if (self._layout_choice == "compact") != (self._layout_mode == "compact"):
+                self.apply_default_layout(compact=self._layout_choice == "compact")
+            return
+        if self._layout_mode != "standard":
+            self._apply_standard_layout()                                          # (to measure it)
+        if not self.standard_fits(area):
+            self._apply_compact_layout()
+
+    def set_layout_choice(self, choice: str) -> None:
+        """The View menu's "Automatic layout" / "Standard layout" / "Compact layout": which default layout this window uses on whatever screen it is on (`auto`: by the
+        screen). It is remembered in the settings file, the panels are re-arranged at once as 'Reset layout' does, and the window is made to fit the screen again."""
+        if choice not in LAYOUT_CHOICES:
+            raise ValueError(f"unknown layout choice {choice!r}; use one of {LAYOUT_CHOICES}")
+        self._layout_choice = choice
+        if self.settings is not None:
+            self.settings.set_layout_choice(choice)
+        act = getattr(self, "layout_choice_actions", {}).get(choice)
+        if act is not None and not act.isChecked():
+            act.blockSignals(True)                                                 # (the menu shows the choice without asking for it again)
+            act.setChecked(True)
+            act.blockSignals(False)
+        self.apply_default_layout()
+        self.ensure_fits()
+        self.statusBar().showMessage({"auto": "Layout chosen by the screen.", "standard": "Standard layout.", "compact": "Compact layout."}[choice], 4000)
 
     def restore_window(self) -> bool:
         """Put the window at the place, size and screen it had when it was closed the last time (False when nothing is saved). A place that no longer fits the screens is
@@ -923,6 +1001,14 @@ class MainWindow(QMainWindow):
             a = self._action(text, lambda on, ch=choice: on and self.set_theme(ch), checkable=True, checked=self.thememgr.choice == choice)
             self.theme_group.addAction(a)
             self.theme_actions[choice] = a
+        self.layout_choice_group = QActionGroup(self)                                      # which default layout this window uses on any screen (remembered; View menu)
+        self.layout_choice_actions = {}
+        for choice, text, tip in (("auto", "Automatic layout", "The layout that fits the screen the window is on (the compact one on a small screen)"),
+                                  ("standard", "Standard layout", "The panels in a row over the timeline, on any screen (it may not fit a small one)"),
+                                  ("compact", "Compact layout", "The video and the timeline side by side, on any screen")):
+            a = self._action(text, lambda on, ch=choice: on and self.set_layout_choice(ch), checkable=True, checked=self._layout_choice == choice, tip=tip)
+            self.layout_choice_group.addAction(a)
+            self.layout_choice_actions[choice] = a
 
     def set_theme(self, choice: str) -> None:
         self.thememgr.set_choice(choice)
@@ -948,6 +1034,9 @@ class MainWindow(QMainWindow):
         self.menu_view.addAction(self.act_gaze)
         self.menu_view.addAction(self.act_trail)
         self.menu_view.addAction(self.act_whole)
+        self.menu_view.addSeparator()
+        for a in self.layout_choice_actions.values():
+            self.menu_view.addAction(a)
         m = mb.addMenu("&Playback")
         for a in (self.act_play, self.act_back, self.act_fwd, self.act_back_s, self.act_fwd_s):
             m.addAction(a)
@@ -1050,6 +1139,7 @@ class MainWindow(QMainWindow):
 
     # ---- closing
     def closeEvent(self, ev) -> None:
+        self.marks_panel.apply_form()                                                                        # a label typed and not yet confirmed goes into the marks first (its focus-out comes too late)
         if not self.marks.flush() and self.isVisible() and not self.marks_actions.confirm_close(self):       # what waits is written now (bounded)
             ev.ignore()                                                                                      # the person chose to stay: marks that could not be saved are not lost
             return
@@ -1069,8 +1159,9 @@ class LoadWindow(QWidget):
     """The window that is shown while a recording is opened: the file's name, a progress bar, what is being read, the rows and megabytes so far, the time that has
     passed and a Cancel button. The reading happens on a worker thread (loader.Loader), so this window stays alive (it repaints, moves and closes) the whole time.
     Closing it, or Cancel, stops the work at the next check without waiting for it. The bar moves in steps (one per table or signal): the existing readers have no
-    progress inside a table, and the text says so by naming the table that is being read. While the movement (IMU) table is read the loader reports an ESTIMATE every
-    quarter of a second (the text then ends in "- about N %"; see loader.py), so that the bar does not stand still for the seconds that table takes."""
+    progress inside a table, and the text says so by naming the table that is being read. The movement (IMU) table is the exception: it is parsed in pieces and the bar
+    moves after every piece by the real share of its bytes (the text ends in "- 37 %"; see loader.py). The reading of the gaze and eye-state tables has no hook: the bar
+    stands at the start of that step until it is done."""
 
     opened = Signal(object)                              # data.LoadedRecording, when everything is ready
     failed = Signal(str)                                 # a plain sentence

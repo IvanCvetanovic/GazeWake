@@ -1204,7 +1204,7 @@ class QtWindowTests:
 
     def test_the_panels_exist_from_the_start_and_the_default_arrangement(self):
         D = self.win.docks
-        self.assertEqual(sorted(D), ["map", "playback", "signals", "timeline", "video", "video2"])
+        self.assertEqual(sorted(D), ["map", "marks", "playback", "signals", "timeline", "video", "video2"])
         for key in ("video", "timeline", "signals", "map", "playback"):
             self.assertTrue(D[key].isVisible() and not D[key].isFloating(), key)
         self.assertFalse(D["video2"].isVisible())
@@ -1290,7 +1290,7 @@ class QtWindowTests:
         from PySide6.QtWidgets import QTabBar
         self.win.tabifyDockWidget(self.win.docks["signals"], self.win.docks["map"])
         self.pump(None, 0.2)
-        self.assertEqual([d.objectName() for d in self.win.tabifiedDockWidgets(self.win.docks["signals"])], ["dock_map"])
+        self.assertEqual(sorted(d.objectName() for d in self.win.tabifiedDockWidgets(self.win.docks["signals"])), ["dock_map", "dock_marks"])       # (the Marks panel is a tab beside the signals list from the start)
         bars = self.win.findChildren(QTabBar)
         self.assertTrue(bars and all(b.elideMode() == Qt.TextElideMode.ElideNone for b in bars), "tab names are not cut short")
 
@@ -1756,6 +1756,8 @@ class SmallDefects(unittest.TestCase):
 
     def test_the_default_size_is_cut_to_the_usable_area_of_a_small_screen(self):
         win = self.window("small-screen.ini")
+        from gazewake_qt.window import real_screen_infos
+        win.screens_provider = real_screen_infos                           # the platform's own (800 x 800) screen, not the virtual big one that headless runs use
         area = win.screen().availableGeometry()
         win.resize(area.width() + 600, area.height() + 400)                # bigger than the screen, like the default 1480 x 940 on a laptop at 150 % scaling
         self.assertTrue(win.fit_to_screen())

@@ -9,7 +9,8 @@ What it asserts (each is a line of the report):
   * saveState then restoreState reproduces the layout, also from the settings file;
   * switching the theme changes the style sheet, the palette and the pixels;
   * the keys (Space, arrows, Shift+arrows) work in the main window, in a floating panel and in a second window;
-  * the timeline's gestures (scrub, zoom about the pointer, pan, show or hide tracks) and its speed.
+  * the timeline's gestures (scrub, zoom about the pointer, pan, show or hide tracks) and its speed;
+  * the map: the empty state, and (with --gpx FILE) the route read on a worker thread, painted in both themes, a click that seeks, the marker that follows the clock, the wheel, a double click.
 Not exercised headless: dropping a dragged panel onto another one (Qt's own drop targets; the offscreen platform did not complete the drop), a real screen, high DPI and a
 second monitor, and the operating system's own colour scheme (the offscreen platform cannot report one).
 """
@@ -144,8 +145,137 @@ def _image_bytes(img) -> bytes:
     return b"".join(bits[y * img.bytesPerLine():y * img.bytesPerLine() + row] for y in range(img.height()))
 
 
-def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool = True, player_kind: str = "auto") -> int:
-    """Run the whole self test with the video player `player_kind` ("auto", "pyav" or "qtmm"). Returns 0 when every check passed."""
+def check_marks(rep, win, app, shot_dir=None, shots: bool = True, log=print) -> None:
+    """The hand marks of a window (marks.py, marks_panel.py, the marks rows of the timeline): the keys, the mouse on the timeline, the file that the browser viewer reads,
+    the CSV, a change made by another program, both themes and the layout. Works on any MainWindow whose marks folder is a throw-away one (the self test gives it
+    `<out>/marks`); it adds a few marks to what is there and leaves them in the file."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from gazewake import annotations
+    from gazewake import server as web_server
+
+    from . import theme
+
+    marks, ctl, tl, rec = win.marks, win.ctl, win.timeline, win.rec
+    log("   the hand marks")
+
+    def send(kind: str, x: float, y: float) -> None:
+        pos = QPointF(x, y)
+        glob = QPointF(tl.mapToGlobal(pos.toPoint()))
+        if kind == "move":
+            ev = QMouseEvent(QEvent.Type.MouseMove, pos, glob, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        elif kind == "press":
+            ev = QMouseEvent(QEvent.Type.MouseButtonPress, pos, glob, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        else:
+            ev = QMouseEvent(QEvent.Type.MouseButtonRelease, pos, glob, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(tl, ev)
+
+    win.activateWindow()
+    win.raise_()
+    pump(app, lambda: QApplication.activeWindow() is win, 1.0)
+    win.docks["marks"].show()
+    win.docks["marks"].raise_()
+    pump(app, None, 0.1)
+    rep.check("the hand marks are on, and their file is in the marks folder of the window", marks.enabled and marks.path is not None and marks.path.parent == marks.folder,
+              str(marks.path))
+    n0 = marks.count
+    t = float(rec.frame_ms[min(rec.n_frames - 1, max(1, rec.n_frames // 5))]) + 0.4
+    ctl.seek_time(t)
+    pump(app, None, 0.05)
+    QTest.keyClick(win, Qt.Key.Key_A)
+    ok_a = marks.count == n0 + 1 and marks.get(marks.selected) is not None and marks.get(marks.selected)["t0_ms"] == t and marks.get(marks.selected)["t1_ms"] is None
+    rep.check("the key A marks the playhead (a point at exactly its time) and selects it", ok_a, f"{marks.count - n0} new, at {t:.3f} ms")
+    mine = marks.selected
+    QTest.keyClick(win, Qt.Key.Key_1)
+    rep.check("the key 1 gives the selected mark the label of key 1", marks.get(mine) is not None and marks.get(mine)["label"] == marks.presets()[0], str(marks.get(mine) and marks.get(mine)["label"]))
+    ctl.seek_time(min(rec.duration_ms - 5000.0, t + 6000.0))
+    pump(app, None, 0.05)
+    QTest.keyClick(win, Qt.Key.Key_A, Qt.KeyboardModifier.ShiftModifier)
+    span = marks.get(marks.selected)
+    rep.check("Shift+A marks a stretch of 3 seconds", span is not None and span["t1_ms"] is not None and abs((span["t1_ms"] - span["t0_ms"]) - 3000.0) < 1e-6 and marks.count == n0 + 2,
+              str(span and (span["t0_ms"], span["t1_ms"])))
+    panel = win.marks_panel
+    pump(app, None, 0.1)
+    panel.label_edit.setFocus()
+    was = panel.label_edit.text()
+    panel.label_edit.selectAll()
+    QTest.keyClicks(panel.label_edit, "a1")
+    typed = panel.label_edit.text()
+    panel.label_edit.setText(was)
+    rep.check("a text field keeps its letters and digits (typing 'a1' in the label makes no mark and labels none)", typed == "a1" and marks.count == n0 + 2, f"{typed!r}, {marks.count - n0} new")
+    win.setFocus()
+    # the mouse on the timeline: drag the stretch to the right
+    row = next((r for r in tl._mark_rows()), None)
+    moved_ok = False
+    if row is not None and span is not None:
+        y = row[2] + row[3] / 2.0
+        x0 = (tl.x_at(span["t0_ms"]) + tl.x_at(span["t1_ms"])) / 2.0
+        before = (span["t0_ms"], span["t1_ms"])
+        send("press", x0, y)
+        for k in range(1, 7):
+            send("move", x0 + 12.0 * k, y)
+        send("release", x0 + 72.0, y)
+        now = marks.get(span["id"])
+        moved_ok = now is not None and now["t0_ms"] > before[0] and abs((now["t1_ms"] - now["t0_ms"]) - 3000.0) < 1e-6
+        rep.check("dragging a stretch on the timeline moves it and keeps its length (one undo step)", moved_ok, f"{before[0]:.0f} -> {now['t0_ms']:.0f} ms" if now else "gone")
+        QTest.keyClick(win, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        back = marks.get(span["id"])
+        rep.check("Ctrl+Z puts the dragged stretch back", back is not None and (back["t0_ms"], back["t1_ms"]) == before)
+    n_before_delete = marks.count
+    marks.select(span["id"] if span else None)
+    QTest.keyClick(win, Qt.Key.Key_Delete)
+    deleted = marks.count == n_before_delete - 1
+    QTest.keyClick(win, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    rep.check("Delete removes the selected mark and Ctrl+Z brings it back", deleted and marks.count == n_before_delete)
+    rep.check("everything is written to the file (flush)", marks.flush() and marks.state == "saved", marks.state_text)
+    shipped = annotations.AnnotationStore(marks.folder, annotations.store_key(web_server.store_key_source(rec.session)))
+    rep.check("the file is read back by the shipped store of the browser viewer: same marks, same revision", shipped.items() == marks.items() and shipped.revision == marks.revision,
+              f"{len(shipped.items())} marks, revision {shipped.revision}")
+    rep.check("the CSV is the one the browser viewer makes", marks.csv_bytes() == shipped.to_csv(rec.session.tz, rec.start_ns))
+    first = marks.get(mine)
+    import csv
+    import io
+    import math
+    rows = list(csv.reader(io.StringIO(marks.csv_bytes().decode("utf-8-sig"), newline="")))[1:]
+    want = f"{math.floor(t) // 1000}.{math.floor(t) % 1000:03d}"
+    rep.check("a mark made at the video time X is in the CSV at X (milliseconds cut off) and on frame_index_at(X)",
+              first is not None and any(r[2] == want for r in rows) and rec.frame_index_at(first["t0_ms"]) == rec.frame_index_at(t), f"X = {t:.3f} ms -> {want}, frame {rec.frame_index_at(t)}")
+    other = [*shipped.items(), {"id": "selftest-from-elsewhere", "lane": "Annotation", "label": "from the browser", "t0_ms": 1000.0, "t1_ms": None, "note": "", "created": "2026-01-01T00:00:00.000Z"}]
+    shipped.replace(other, shipped.revision)
+    took = marks.refresh_from_disk()
+    rep.check("a mark that another program saved is taken over when the window looks again", took and marks.get("selftest-from-elsewhere") is not None)
+    drawn = {}
+    for choice in ("light", "dark"):
+        win.thememgr.set_choice(choice)
+        pump(app, None, 0.15)
+        marks.select(None)
+        pump(app, None, 0.05)
+        img = tl.grab().toImage()
+        x = int(tl.x_at(t))
+        rows_ = tl._mark_rows()
+        yy = int(rows_[0][2] + rows_[0][3] / 2) - 3 if rows_ else 0
+        empty = img.pixelColor(int(tl.x_at(rec.duration_ms * 0.97)), yy)
+        mark = img.pixelColor(x, yy)
+        drawn[choice] = sum(abs(a - b) for a, b in zip((mark.red(), mark.green(), mark.blue()), (empty.red(), empty.green(), empty.blue())))
+        if shots and shot_dir is not None:
+            from pathlib import Path
+            win.marks_panel.grab().save(str(Path(shot_dir) / f"13_{choice}_marks_panel.png"))
+            tl.grab().save(str(Path(shot_dir) / f"13b_{choice}_marks_timeline.png"))
+    win.thememgr.set_choice("light")
+    rep.check("the marks are drawn in a colour that differs from the row's background, in the light and in the dark theme", min(drawn.values()) > 30, str(drawn))
+    rep.check("the colours of the mark rows have a contrast of at least 3 to the row, in both themes",
+              all(theme.contrast_ratio(tok.series[slot], tok.sunken) >= 3.0 for tok in (theme.LIGHT, theme.DARK) for slot in (1, 5, 3, 4)))
+    win.reset_layout()
+    pump(app, None, 0.2)
+    rep.check("Reset layout keeps the Marks panel (a tab beside the signals list)", not win.docks["marks"].isHidden() and "dock_marks" in [x.objectName() for x in win.tabifiedDockWidgets(win.docks["signals"])])
+
+
+def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool = True, player_kind: str = "auto", gpx_path=None) -> int:
+    """Run the whole self test with the video player `player_kind` ("auto", "pyav" or "qtmm"). Returns 0 when every check passed. `gpx_path`: a GPS route file for
+    the map checks (without it only the empty map is checked)."""
     from . import appearance
     if app is None:
         appearance.prepare_offscreen()
@@ -174,7 +304,7 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     rec = data.load(zip_path)
     log(f"recording: {rec.n_frames} frames, {rec.duration_ms / 1000:.1f} s, {rec.width}x{rec.height}, {len(rec.tracks)} tracks, "
         f"{len(rec.fixations.t0_ms)} fixations, {len(rec.saccades.t0_ms)} saccades, {len(rec.blinks.t0_ms)} blinks")
-    win = MainWindow(rec, tm, settings_path=settings_path, player_kind=player_kind)
+    win = MainWindow(rec, tm, settings_path=settings_path, player_kind=player_kind, marks_dir=out / "marks")        # the hand marks of the self test go into the output folder
     win.setAnimated(False)
     win.show()
     ctl: Controller = win.ctl
@@ -303,7 +433,7 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     win.docks["signals"].raise_()
     pump(app, None, 0.3)
     tabbed = sorted(x.objectName() for x in win.tabifiedDockWidgets(win.docks["signals"]))
-    rep.check("tabifying puts two panels into one tab group", tabbed == ["dock_map"], str(tabbed))
+    rep.check("tabifying puts two panels into one tab group (the Marks panel is a tab beside the signals list from the start)", tabbed == ["dock_map", "dock_marks"], str(tabbed))
     tm.set_choice("dark")
     pump(app, None, 0.3)
     shot("04_dark_tabbed.png")
@@ -532,6 +662,78 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     w4.close()
     d2.setFloating(False)
     d2.hide()
+
+    # ------------------------------------------------------------------------------------------------------------ 7m. the map
+    log("7m. the map")
+    mpanel, mv = win.map_panel, win.map_panel.view
+    tm.set_choice("light")
+    pump(app, None, 0.2)
+    if rec.route is None and gpx_path is None:
+        rep.check("without a GPS route the map says so in a plain sentence and offers the button that opens one",
+                  mpanel.stack.currentWidget() is mpanel.empty and "No GPS route" in mpanel.empty.title.text() and mpanel.empty.open_btn.text().startswith("Open GPS route"),
+                  mpanel.empty.title.text())
+        shot("11_light_map_empty.png")
+    else:
+        if rec.route is None:
+            win.open_gpx(gpx_path)
+            pump(app, lambda: not mpanel.busy, 20.0)
+        rep.check("the GPS file is read on a worker thread and the route is on the map", (not mpanel.busy) and rec.route is not None and mpanel.stack.currentWidget() is mv,
+                  mpanel.status.text() or rec.route_note)
+        clean = mv.clean
+        if clean is not None:
+            def near(c1, c2, tol=14):
+                return abs(c1.red() - c2.red()) <= tol and abs(c1.green() - c2.green()) <= tol and abs(c1.blue() - c2.blue()) <= tol
+            inside = [i for i in range(clean.n) if 0.0 <= clean.t[i] <= ctl.duration_ms]
+            k = inside[len(inside) // 2] if inside else clean.n // 2
+            ctl.seek_time(0.0)
+            pump(app, None, 0.1)
+            for choice in ("light", "dark"):
+                tm.set_choice(choice)
+                pump(app, None, 0.15)
+                mv.set_option(grid=False)
+                img = mv.grab().toImage()
+                from . import route_geometry as rg_
+                route_colour = QColor(rg_.PALETTE[choice]["route"])
+                p0 = mv.px_of_fix(k)
+                seen = [QColor(img.pixel(int(round(p0.x() + dx)), int(round(p0.y() + dy)))) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if 0 <= p0.x() + dx < img.width() and 0 <= p0.y() + dy < img.height()]
+                rep.check(f"the route is painted in the {choice} theme (route colour under a fix; background is the panel colour)",
+                          any(near(c, route_colour) for c in seen) and not near(QColor(tm.tokens.panel), route_colour), f"{p0.x():.0f},{p0.y():.0f}")
+                mv.set_option(grid=True)
+                shot(f"11_{choice}_map.png")
+            tm.set_choice("light")
+            pump(app, None, 0.15)
+            QTest.mouseClick(mv, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, mv.px_of_fix(k).toPoint())
+            pump(app, lambda: abs(ctl.playhead_ms - clean.t[k]) < 1e-6)
+            rep.check("a click on the route seeks to the time of the nearest fix", abs(ctl.playhead_ms - clean.t[k]) < 1e-6, f"{ctl.playhead_ms:.1f} vs {clean.t[k]:.1f} ms")
+            mid = (clean.t[k] + clean.t[k + 1]) / 2.0 if k + 1 < clean.n else clean.t[k]
+            ctl.seek_time(mid)
+            pump(app, None, 0.1)
+            a, b, m = mv.px_of_fix(k), mv.px_of_fix(min(k + 1, clean.n - 1)), mv.marker_px()
+            rep.check("the marker follows the clock: half way between two fixes it is half way between them", abs(m[0] - (a.x() + b.x()) / 2) < 0.6 and abs(m[1] - (a.y() + b.y()) / 2) < 0.6,
+                      f"{m[0]:.1f},{m[1]:.1f}")
+            QTest.mouseMove(mv, mv.px_of_fix(k).toPoint())
+            pump(app, None, 0.1)
+            rep.check("hovering the route marks the fix and has its time to tell", mv.hover == k and bool(mv.tooltip_for(k)), mv.tooltip_for(k))
+            scale0 = mv.view.scale
+            cx = int(mv.width() / 2)
+            wheel = QWheelEvent(QPointF(cx, 100), QPointF(mv.mapToGlobal(QPoint(cx, 100))), QPoint(0, 0), QPoint(0, 240), Qt.MouseButton.NoButton,
+                                Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+            QApplication.sendEvent(mv, wheel)
+            pump(app, None, 0.1)
+            zoomed = mv.view.scale > scale0 * 1.4
+            QTest.mouseDClick(mv, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(3, 3))
+            pump(app, None, 0.1)
+            rep.check("the wheel zooms the map and a double click shows the whole route again", zoomed and abs(mv.view.scale - scale0) < 1e-9, f"{scale0:.4f} -> {mv.view.scale:.4f}")
+            for choice in ("dark", "light"):
+                tm.set_choice(choice)
+                pump(app, None, 0.15)
+                shot(f"12_{choice}_map_in_window.png")
+    tm.set_choice("light")
+
+    # ------------------------------------------------------------------------------------------------------------ 7b. the hand marks
+    log("7b. the hand marks")
+    check_marks(rep, win, app, shot_dir, shots=shots, log=log)
+    tm.set_choice("light")
 
     # ------------------------------------------------------------------------------------------------------------ 8. states for the screenshots
     log("8. screenshots")

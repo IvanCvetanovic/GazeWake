@@ -10,6 +10,7 @@ Recipes (measured on the public sample recordings with `mp4_info.py`; the sample
   neon_like_cb  the same with the flags x264 writes (Constrained Baseline): Qt hands it to the graphics card, which it does NOT do for the camera's own Baseline
               (the profile_compatibility byte 0x80 of neon_like is what the public samples have; Qt decodes those by software even when hardware decoding is on)
   cloud_like  the cloud export: H.264 Main level 4.0, yuv420p, no B-frames, a key frame every 12 pictures, gaps between pictures of 33.3 and 50 ms, mixed.
+  cloud_like_b  the same stream with two B-frames (Main 4.0, closed GOP of 12): pictures stored out of order; no recording looked at has B-frames, this is the hard case.
   full_range_like  full-range H.264 Main (video_full_range_flag = 1), a key frame every 30 pictures.
   open_gop_like  not what a camera writes but the case the player must not get wrong: H.264 High with B-frames and an OPEN GOP (a key frame that is no IDR picture, with
               pictures after it in the stream that are shown before it: "leading pictures"). x264 writes one with profile high, preset fast and the x264 parameters
@@ -67,6 +68,9 @@ RECIPES = {
                               note="full-range video (video_full_range_flag = 1, yuvj420p): hardware decoding gets its colours wrong, software decoding does not"),
     "cloud_like": Recipe("cloud_like", {"profile": "main", "level": "4.0", "preset": "veryfast", "bf": "0"}, gop=12, times="cloud",
                          note="Main 4.0, no B-frames, GOP 12, gaps of 33.3 and 50 ms"),
+    "cloud_like_b": Recipe("cloud_like_b", {"profile": "main", "level": "4.0", "preset": "veryfast", "bf": "2"}, gop=12, times="cloud",
+                           note="the cloud export's stream WITH B-frames (Main 4.0, two B-frames, closed GOP of 12, gaps of 33.3 and 50 ms): pictures are stored out of order. The recordings "
+                                "that were looked at have none, so this is the hard case of the same family, used where the order of the stored pictures matters"),
     "open_gop_like": Recipe("open_gop_like", {"profile": "high", "preset": "fast", "x264-params": "keyint=30:min-keyint=10:scenecut=0:bframes=3:open-gop=1:b-adapt=0"}, gop=30,
                             width=640, height=480, times="neon", noise_rows=60, bitrate=2_000_000,
                             note="High, B-frames and an OPEN GOP: key frames that are no IDR pictures, with leading pictures after them in the stream (x264 can write that)"),

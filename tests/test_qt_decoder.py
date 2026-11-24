@@ -54,6 +54,7 @@ SPECS = {                                       # a pathological clip (B-frames 
     "t_odd": dict(w=322, h=242, n=90, gop=20, b=2, seed=13, noise=20),
     "t_cfr": dict(w=320, h=240, n=90, gop=30, b=0, seed=None, noise=20),
     "t_aac": dict(w=160, h=120, n=90, gop=30, b=2, seed=17, noise=10, audio=True),
+    "t_aac44": dict(w=160, h=120, n=90, gop=30, b=0, seed=None, noise=10, audio=True, audio_rate=44100),      # what the study's recordings have: mono AAC at 44.1 kHz
     "t_late": dict(w=160, h=120, n=90, gop=30, b=2, seed=19, noise=10, first_pts_ms=1000.0),      # the video track starts at 1 s; the frame table starts at 0
 }
 
@@ -788,6 +789,108 @@ class AudioAndTheWindow(unittest.TestCase):
         self.assertEqual(player.frameCount, rec.n_frames)
         self.assertAlmostEqual(player.durationMs, player.core._table.duration_ms)
         view.grab()                                                       # painting the picture works
+
+
+@unittest.skipUnless(HAVE_QT and HAVE_AV, "PySide6 with QtMultimedia and PyAV (clip maker and oracle) are needed")
+class AudioOutputs(unittest.TestCase):
+    """What the Qt Multimedia player does with the sound of a video (the recordings of the study have one mono AAC track, 44.1 kHz). Offscreen nothing can be HEARD (and nothing
+    here may be: a test that unmutes an output sets its volume to 0 before the video starts), so this is about the objects: is there an output, is it muted, does closing delete
+    it. The program itself never asks for sound: `player_factory.make_player` and the window pass no `audio` option and the default is "off"."""
+
+    def facts(self, name: str, **options):
+        from gazewake_qt import qt_bench
+        d = qt_bench.Driver(qt_bench.Clip(STATE["folder"], name), **options)
+        self.addCleanup(d.close)
+        return d
+
+    def test_the_program_makes_no_audio_output_so_nothing_is_ever_heard(self):
+        from gazewake_qt import data, player_factory
+        rec = data.load(STATE["folder"] / "t_aac44.zip")
+        p = player_factory.make_player("qtmm", rec)
+        self.addCleanup(lambda: (p.close(), self.assertTrue(p.isReleased)))
+        self.assertIsNone(p.audio_output, "the factory passes no `audio` option and the default is 'off'")
+        self.assertIsNone(p.media_player.audioOutput())
+
+    def test_a_video_with_a_sound_track_still_has_none_attached_by_default(self):
+        d = self.facts("t_aac44")
+        self.assertTrue(d.pl.media_player.hasAudio(), "the clip has its sound track (AAC, mono, 44.1 kHz)")
+        self.assertEqual(len(d.pl.media_player.audioTracks()), 1)
+        self.assertIsNone(d.pl.audio_output)
+        self.assertIsNone(d.pl.media_player.audioOutput(), "with no output attached the sound track is not played")
+
+    def test_a_muted_output_exists_and_stays_muted_at_every_speed_and_through_seeks_steps_and_play(self):
+        for name in ("t_aac", "t_aac44"):                                              # 48 kHz and 44.1 kHz
+            d = self.facts(name, audio="muted")
+            out = d.pl.audio_output
+            self.assertIsNotNone(out)
+            self.assertIs(d.pl.media_player.audioOutput(), out)
+            self.assertTrue(out.isMuted(), name)
+            for speed in (0.25, 0.5, 1.0, 1.5, 2.0, 1.0):
+                d.pl.setSpeed(speed)
+                self.assertTrue(out.isMuted(), (name, speed))
+            clip = clip_of(name)
+            for want in (0, 40, 10, clip.n - 1, 11):                                    # (seeks make runs forward at 16x: the output is muted for those too)
+                frames, _ms, settled = d.run(d.pl.seekToFrame, want)
+                self.assertTrue(settled)
+                self.assertEqual(problems(clip, frames, want), [], (name, want))
+                self.assertTrue(out.isMuted(), (name, want))
+            d.run(d.pl.step, -1)
+            d.pl.setSpeed(2.0)
+            d.frames.clear()
+            d.pl.play()
+            self.assertTrue(d.wait(lambda: len(d.frames) >= 10, 30000))
+            d.pl.pause()
+            self.assertTrue(d.wait(lambda: d.pl.isSettled, 10000))
+            self.assertTrue(out.isMuted(), name)
+            self.assertEqual(d.errors, [], name)
+
+    def test_with_sound_on_the_player_itself_never_mutes_the_output_at_other_speeds_or_during_runs_forward(self):
+        """DOCUMENTS what the code does, so that nobody believes otherwise: `audio="on"` is not used by the program; if it were, the output would be audible at 0.25x and 2x
+        (pitch changed) and in the 16x runs forward that every seek and step makes. Nothing is heard here: the volume is set to 0 at once."""
+        from gazewake_qt import data, qt_player
+        rec = data.load(STATE["folder"] / "t_aac44.zip")
+        p = qt_player.QtMultimediaPlayer.from_recording(rec, audio="on")
+        p.audio_output.setVolume(0.0)
+        self.addCleanup(lambda: (p.close(), self.assertTrue(p.isReleased)))
+        out = p.audio_output
+        self.assertFalse(out.isMuted())
+        self.assertTrue(self.wait(p, lambda: p.ready))
+        for speed in (0.25, 1.0, 2.0):
+            p.setSpeed(speed)
+            self.assertFalse(out.isMuted(), speed)
+        self.assertEqual(out.volume(), 0.0)
+        runs = p.stats.nudges
+        p.seekToFrame(60)
+        self.assertTrue(self.wait(p, lambda: p.isSettled))
+        self.assertGreater(p.stats.nudges + p.stats.seeks, runs, "the seek moved Qt")
+        self.assertFalse(out.isMuted(), "the player does not mute the output while it runs forward to the picture")
+        self.assertEqual(out.volume(), 0.0)
+
+    def test_an_output_is_made_for_a_video_without_sound_too_when_one_is_asked_for(self):
+        d = self.facts("t_cfr", audio="muted")
+        self.assertFalse(d.pl.media_player.hasAudio(), "this clip has no sound track")
+        self.assertIsNotNone(d.pl.audio_output, "the output is made by the constructor, before anything is known about the video")
+        self.assertTrue(d.pl.audio_output.isMuted())
+        none = self.facts("t_cfr")
+        self.assertIsNone(none.pl.audio_output, "no output without being asked: this is what the program does")
+
+    def test_closing_deletes_the_audio_output_and_the_qt_player(self):
+        import shiboken6
+        from gazewake_qt import data, qt_player
+        for mode in ("muted", "on"):
+            rec = data.load(STATE["folder"] / "t_aac44.zip")
+            p = qt_player.QtMultimediaPlayer.from_recording(rec, audio=mode)
+            out, mp = p.audio_output, p.media_player
+            out.setVolume(0.0)
+            self.assertTrue(self.wait(p, lambda: p.ready))
+            self.assertTrue(shiboken6.isValid(out) and shiboken6.isValid(mp))
+            p.close()
+            self.assertTrue(p.isReleased, mode)
+            self.assertTrue(self.wait(p, lambda: not shiboken6.isValid(out) and not shiboken6.isValid(mp)), f"{mode}: the output and the Qt player must be deleted when close() has returned")
+
+    def wait(self, player, condition, timeout_ms: float = 20000.0) -> bool:
+        import qt_long_helpers
+        return qt_long_helpers.wait_until(qt_app(), condition, timeout_ms / 1000.0)
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 with QtMultimedia is not installed")

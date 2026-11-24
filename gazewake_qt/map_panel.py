@@ -1,0 +1,1024 @@
+"""The map panel: the GPS route of the walk, drawn with QPainter and no map tiles at all, so it works offline and tells nobody anything. (The web viewer's rule:
+tiles are opt-in; this panel has none, no network code, no QtWebEngine, no QtLocation and no QtPositioning. A test reads the source of this file and of
+route_geometry.py for those names and patches the socket functions to fail.)
+
+    panel = MapPanel(controller, thememgr)        # a dock's content; follows controller.positionChanged and seeks controller.seek_time
+    panel.load_gpx("route.gpx")                   # reads the file on a worker thread (the existing reader of gazewake), then shows the route
+    panel.show_route(rec.route)                   # or a route that data.load(gpx_path=...) already attached
+
+What it shows: the route as a line coloured plain, by speed or by GPS accuracy (48 steps of one blue ramp, both themes), holes of 5 s or more as a dashed grey line, a green
+start and a dark end marker, the position now (orange, interpolated between the fixes; grey and "stale" while the playhead is inside a hole or outside the route in time),
+an optional accuracy circle, a grid and a scale bar in metres, a legend. A click or drag on the route (within 14 pixels) seeks to the time of the nearest fix; a press far from
+the route, a middle or right drag, or Shift and a drag pans; the wheel zooms about the pointer; a double click shows the whole route again; hovering the route shows the time
+and the speed. Keys (the map has the focus): + and - zoom, 0 shows the whole route, Ctrl and an arrow pans, Page up and Page down seek to the previous or next fix. (Space,
+Left, Right and Home stay the play and step keys of the window.)
+
+The geometry (projection, fit, nearest fix, gaps, colours) is in `route_geometry.py`, free of Qt; this file only paints and listens.
+"""
+from __future__ import annotations
+
+import bisect
+import datetime
+import math
+import os
+import threading
+
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QStackedWidget, QToolButton, QToolTip,
+                               QVBoxLayout, QWidget)
+
+from . import data, icons, theme
+from . import route_geometry as rg
+from .panels import PanelBody
+from .scale import format_time
+
+__all__ = ["MapView", "MapPanel", "ask_for_gpx", "MODES", "WHEEL_STEP"]
+
+MODES = ("plain", "speed", "accuracy")
+MODE_TEXT = {"plain": "Plain", "speed": "Speed", "accuracy": "Accuracy"}
+MODE_TIP = {"plain": "One colour for the whole route", "speed": "Colour the route by the walking speed from the phone GPS",
+            "accuracy": "Colour the route by the accuracy the phone GPS reported (smaller is better)"}
+MODE_UNIT = {"speed": "m/s", "accuracy": "m"}
+MODE_TITLE = {"speed": "Speed", "accuracy": "GPS accuracy"}
+WHEEL_STEP = 1.25                              # one notch of the wheel zooms by this factor
+KEY_ZOOM = 1.4
+SCRUB_TOLERANCE_FACTOR = 3.0                   # while a drag is scrubbing, the pointer may stray this much further from the route than a click may
+DEFAULT_HINT = ("The map shows the phone's GPS route of the walk. It needs no internet and sends nothing anywhere. "
+                "Choose the GPX file that belongs to this recording.")
+
+
+def ask_for_gpx(parent=None, folder: str = "") -> str:
+    """The GPS file the person picks in a file dialog ("" when the dialog is closed). A separate function so that a test can replace it (a test never opens a dialog)."""
+    path, _ = QFileDialog.getOpenFileName(parent, "Open the GPS route of the walk (a GPX file)", folder, "GPS routes (*.gpx);;All files (*)")
+    return path
+
+
+class _Push(QPushButton):
+    """A button that keeps Space and Return for itself (the window's Space is play and pause)."""
+
+    def event(self, ev) -> bool:
+        if ev.type() == QEvent.Type.ShortcutOverride and isinstance(ev, QKeyEvent) and ev.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            ev.accept()
+            return True
+        return super().event(ev)
+
+
+class _Tool(QToolButton):
+    def event(self, ev) -> bool:
+        if ev.type() == QEvent.Type.ShortcutOverride and isinstance(ev, QKeyEvent) and ev.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            ev.accept()
+            return True
+        return super().event(ev)
+
+
+def _qcolor(h: str, alpha: float = 1.0) -> QColor:
+    c = QColor(h)
+    c.setAlphaF(alpha)
+    return c
+
+
+def _utc_text(start_ns: int | None, t_ms: float) -> str:
+    """The clock time (UTC) of a time in the recording, '12:03:41', or '' when the start is not known."""
+    if start_ns is None:
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp((start_ns + t_ms * 1e6) / 1e9, datetime.timezone.utc).strftime("%H:%M:%S")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------------ the canvas
+class MapView(QWidget):
+    """The painted route. Knows nothing of the controller: `set_time` moves the marker, `seekRequested(ms)` asks for a seek."""
+
+    seekRequested = Signal(float)                    # the time (ms) of the fix that was clicked, dragged to or reached by a key
+    hoverChanged = Signal(int)                       # the fix under the pointer, -1 when none
+    viewChanged = Signal()                           # zoomed, panned or fitted
+
+    def __init__(self, thememgr=None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.route: rg.RouteData | None = None
+        self.clean: rg.CleanRoute | None = None
+        self.proj: rg.Projection | None = None
+        self.xs = self.ys = None
+        self.index: rg.RouteIndex | None = None
+        self.view: rg.View | None = None
+        self.fit_scale = 1.0
+        self.auto_fit = True
+        self.mode = "plain"
+        self.show_circle = False
+        self.show_grid = True
+        self.follow = False
+        self.now_ms = 0.0
+        self.duration_ms: float | None = None
+        self.start_ns: int | None = None
+        self.hover = -1
+        self.drag: str | None = None
+        self.layers_built = 0
+        self._layer: QPixmap | None = None
+        self._layer_key = None
+        self._pan_last = QPointF()
+        self._bins: dict = {}
+        self._ranges: dict = {}
+        self._version = 0
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setMinimumSize(160, 120)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self.setAccessibleName("Map of the GPS route")
+        self.setAccessibleDescription("Click the route to go to that moment. Plus and minus zoom, 0 shows the whole route, Control with an arrow moves the map, "
+                                      "Page up and Page down go to the previous or next GPS fix.")
+        if thememgr is not None:
+            thememgr.changed.connect(self.update)
+
+    def sizeHint(self) -> QSize:
+        return QSize(360, 300)
+
+    # ---- the route
+    def set_route(self, route: rg.RouteData | None, duration_ms: float | None = None, start_ns: int | None = None) -> rg.CleanRoute | None:
+        """Show `route` (None clears the map). Returns the clean route (None when no usable fix is left). The view is fitted to the whole route."""
+        self.hover, self.drag = -1, None
+        self.route = route
+        self.duration_ms, self.start_ns = duration_ms, start_ns
+        self.clean = rg.clean_route(route.t_ms, route.lat, route.lon, route.speed_ms, route.hacc_m) if route is not None else None
+        self._bins, self._ranges = {}, {}
+        self._version += 1
+        if self.clean is None:
+            self.proj = self.xs = self.ys = self.index = self.view = None
+            self._layer = None
+            self.update()
+            return None
+        self.proj = rg.make_projection(self.clean.lat, self.clean.lon)
+        self.xs, self.ys = rg.project_route(self.clean, self.proj)
+        self.index = rg.RouteIndex(self.xs, self.ys)
+        for mode, col in (("speed", self.clean.speed), ("accuracy", self.clean.hacc)):
+            self._ranges[mode] = rg.value_range(col)
+        self.auto_fit = True
+        self._fit_now()
+        self.update()
+        return self.clean
+
+    def available_modes(self) -> tuple:
+        """The colourings this route can have: plain always; speed and accuracy when the GPS file holds values for them."""
+        return ("plain",) + tuple(m for m in ("speed", "accuracy") if self._ranges.get(m) is not None)
+
+    def set_mode(self, mode: str) -> None:
+        if mode not in MODES:
+            raise ValueError(f"unknown colouring {mode!r}; use one of {MODES}")
+        if mode not in self.available_modes():
+            mode = "plain"
+        if mode != self.mode:
+            self.mode = mode
+            self._layer = None
+            self.update()
+
+    def set_option(self, circle: bool | None = None, grid: bool | None = None, follow: bool | None = None) -> None:
+        if circle is not None:
+            self.show_circle = bool(circle)
+        if grid is not None and bool(grid) != self.show_grid:
+            self.show_grid = bool(grid)
+            self._layer = None
+        if follow is not None:
+            self.follow = bool(follow)
+            if self.follow:
+                self._keep_marker_in_view(force=True)
+        self.update()
+
+    # ---- the view
+    def _fit_now(self) -> None:
+        if self.clean is None:
+            return
+        self.view = rg.fit_view(self.xs, self.ys, self.width(), self.height())
+        self.fit_scale = self.view.scale
+        self._layer = None
+
+    def fit(self) -> None:
+        """Show the whole route (and let the panel follow its size again)."""
+        self.auto_fit = True
+        self._fit_now()
+        self.viewChanged.emit()
+        self.update()
+
+    def zoom(self, factor: float, px: float | None = None, py: float | None = None) -> bool:
+        if self.view is None:
+            return False
+        px = self.width() / 2.0 if px is None else px
+        py = self.height() / 2.0 if py is None else py
+        if self.follow and self.clean is not None:                                   # while following, zooming keeps the marker where it is
+            mx, my = self.marker_px()
+            px, py = mx, my
+        changed = self.view.zoom_about(factor, px, py, rg.min_scale_for(self.fit_scale))
+        if changed:
+            self.auto_fit = False
+            self._layer = None
+            self.viewChanged.emit()
+            self.update()
+        return changed
+
+    def pan(self, dx: float, dy: float) -> None:
+        if self.view is None:
+            return
+        self.view.pan_px(dx, dy)
+        self.auto_fit = False
+        self._layer = None
+        self.viewChanged.emit()
+        self.update()
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        if self.view is None or (self.view.width, self.view.height) == (float(self.width()), float(self.height())):
+            return                                                                      # (no route yet, or the size is the one the view has: nothing to redo)
+        if self.auto_fit:
+            self._fit_now()
+        else:
+            self.view.width, self.view.height = max(float(self.width()), 1.0), max(float(self.height()), 1.0)
+            self._layer = None
+
+    # ---- the time
+    def set_time(self, ms: float) -> None:
+        """The playhead moved: the marker follows (interpolated between the fixes)."""
+        self.now_ms = float(ms)
+        if self.follow:
+            self._keep_marker_in_view()
+        self.update()
+
+    def position_now(self) -> rg.Position | None:
+        return rg.position_at(self.clean, self.now_ms) if self.clean is not None else None
+
+    def marker_px(self) -> tuple[float, float]:
+        pos = self.position_now()
+        return self.view.to_px(*self.proj.project(pos.lat, pos.lon))
+
+    def _keep_marker_in_view(self, force: bool = False) -> None:
+        if self.view is None or self.clean is None:
+            return
+        x, y = self.marker_px()
+        w, h = self.view.width, self.view.height
+        if force or not (0.2 * w <= x <= 0.8 * w and 0.2 * h <= y <= 0.8 * h):
+            pos = self.position_now()
+            self.view.cx, self.view.cy = self.proj.project(pos.lat, pos.lon)
+            self.auto_fit = False
+            self._layer = None
+
+    # ---- what is under a point
+    def px_of_fix(self, i: int) -> QPointF:
+        return QPointF(*self.view.to_px(self.xs[i], self.ys[i]))
+
+    def hit_at(self, pos, factor: float = 1.0) -> rg.Hit | None:
+        """The fix nearest to the pointer when the route is within the pick tolerance (14 pixels, times `factor`), else None."""
+        if self.view is None:
+            return None
+        x, y = self.view.to_world(pos.x(), pos.y())
+        return self.index.nearest(x, y, rg.PICK_TOLERANCE_PX * factor / self.view.scale)
+
+    def tooltip_for(self, i: int) -> str:
+        c = self.clean
+        parts = [format_time(c.t[i])]
+        clock = _utc_text(self.start_ns, c.t[i])
+        if clock:
+            parts[0] += f" (UTC {clock})"
+        if math.isfinite(c.speed[i]):
+            parts.append(rg.format_speed(c.speed[i]))
+        if math.isfinite(c.hacc[i]):
+            parts.append(f"GPS +/-{c.hacc[i]:.0f} m")
+        return "  |  ".join(parts)
+
+    def _seek_to_fix(self, i: int) -> None:
+        self.seekRequested.emit(float(self.clean.t[i]))
+
+    # ---- the mouse
+    def mousePressEvent(self, ev) -> None:
+        if self.view is None:
+            return
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        btn, mods, pos = ev.button(), ev.modifiers(), ev.position()
+        if btn == Qt.MouseButton.LeftButton and not (mods & Qt.KeyboardModifier.ShiftModifier):
+            hit = self.hit_at(pos)
+            if hit is not None:
+                self.drag = "scrub"
+                self._seek_to_fix(hit.index)
+            else:                                                                    # far from the route: a click does nothing, a drag moves the map
+                self.drag = "pan"
+                self._pan_last = pos
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        elif btn in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton) or (btn == Qt.MouseButton.LeftButton and mods & Qt.KeyboardModifier.ShiftModifier):
+            self.drag = "pan"
+            self._pan_last = pos
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def mouseMoveEvent(self, ev) -> None:
+        if self.view is None:
+            return
+        pos = ev.position()
+        if self.drag == "scrub":
+            hit = self.hit_at(pos, SCRUB_TOLERANCE_FACTOR)
+            if hit is not None:
+                self._seek_to_fix(hit.index)
+            self._set_hover(hit.index if hit is not None else -1, ev)
+        elif self.drag == "pan":
+            d = pos - self._pan_last
+            self._pan_last = pos
+            self.pan(d.x(), d.y())
+        else:
+            hit = self.hit_at(pos)
+            self._set_hover(hit.index if hit is not None else -1, ev)
+
+    def _set_hover(self, i: int, ev=None) -> None:
+        if i != self.hover:
+            self.hover = i
+            self.setCursor(Qt.CursorShape.PointingHandCursor if i >= 0 else Qt.CursorShape.ArrowCursor)
+            self.hoverChanged.emit(i)
+            self.update()
+        if i >= 0 and ev is not None:
+            QToolTip.showText(ev.globalPosition().toPoint(), self.tooltip_for(i), self)
+        elif ev is not None:
+            QToolTip.hideText()
+
+    def mouseReleaseEvent(self, _ev) -> None:
+        if self.drag == "pan":
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.drag = None                                                              # (nothing is sought on release: the press and the moves did it)
+
+    def mouseDoubleClickEvent(self, ev) -> None:
+        if ev.button() == Qt.MouseButton.LeftButton and self.view is not None:
+            self.fit()
+
+    def leaveEvent(self, _ev) -> None:
+        if self.hover != -1:
+            self.hover = -1
+            self.hoverChanged.emit(-1)
+            self.update()
+        QToolTip.hideText()
+
+    def wheelEvent(self, ev) -> None:
+        d = ev.angleDelta().y()
+        if d and self.view is not None:
+            self.zoom(WHEEL_STEP ** (d / 120.0), ev.position().x(), ev.position().y())
+        ev.accept()
+
+    # ---- the keys
+    _KEYS = (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus, Qt.Key.Key_0, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown)
+
+    def event(self, ev) -> bool:
+        if ev.type() == QEvent.Type.ShortcutOverride and isinstance(ev, QKeyEvent):
+            ctrl = bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier)
+            if (ev.key() in self._KEYS and not ctrl) or (ctrl and ev.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down)):
+                ev.accept()                                                           # these keys belong to the map while it has the focus
+                return True
+        return super().event(ev)
+
+    def keyPressEvent(self, ev) -> None:
+        key, ctrl = ev.key(), bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        if self.view is None:
+            return super().keyPressEvent(ev)
+        if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal) and not ctrl:
+            self.zoom(KEY_ZOOM)
+        elif key == Qt.Key.Key_Minus and not ctrl:
+            self.zoom(1.0 / KEY_ZOOM)
+        elif key == Qt.Key.Key_0 and not ctrl:
+            self.fit()
+        elif key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+            self.seek_neighbour(-1 if key == Qt.Key.Key_PageUp else 1)
+        elif ctrl and key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
+            step = 0.2 * (self.width() if key in (Qt.Key.Key_Left, Qt.Key.Key_Right) else self.height())
+            dx = {Qt.Key.Key_Left: step, Qt.Key.Key_Right: -step}.get(key, 0.0)
+            dy = {Qt.Key.Key_Up: step, Qt.Key.Key_Down: -step}.get(key, 0.0)
+            self.pan(dx, dy)
+        else:
+            super().keyPressEvent(ev)
+
+    def seek_neighbour(self, direction: int) -> bool:
+        """Ask for the fix before (-1) or after (+1) the playhead. False when there is none."""
+        if self.clean is None:
+            return False
+        ts, n = self.clean.t, self.clean.n
+        if direction > 0:
+            i = bisect.bisect_right(ts, self.now_ms + 0.5, 0, n)
+            if i >= n:
+                return False
+        else:
+            i = bisect.bisect_left(ts, self.now_ms - 0.5, 0, n) - 1
+            if i < 0:
+                return False
+        self._seek_to_fix(i)
+        return True
+
+    def focusInEvent(self, ev) -> None:
+        super().focusInEvent(ev)
+        self.update()
+
+    def focusOutEvent(self, ev) -> None:
+        super().focusOutEvent(ev)
+        self.update()
+
+    # ---- painting
+    def _dark(self) -> bool:
+        return theme.current().dark
+
+    def _mode_bins(self, mode: str):
+        if mode == "plain" or self.clean is None:
+            return None
+        if mode not in self._bins:
+            self._bins[mode] = rg.segment_bins(self.clean.speed if mode == "speed" else self.clean.hacc, self.clean.n)
+        return self._bins[mode]
+
+    def _font(self, px: int, bold: bool = False) -> QFont:
+        f = QFont(self.font())
+        f.setPixelSize(px)
+        f.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
+        return f
+
+    def _runs(self):
+        t_hi = self.duration_ms if self.duration_ms is not None else math.inf
+        return rg.segment_runs(self.clean, self._mode_bins(self.mode), 0.0 if self.duration_ms is not None else -math.inf, t_hi)
+
+    def _ensure_layer(self) -> QPixmap:
+        dpr = self.devicePixelRatioF()
+        key = (self.width(), self.height(), dpr, self.view.cx, self.view.cy, self.view.scale, self.mode, self._dark(), self.show_grid, self._version)
+        if self._layer is None or key != self._layer_key:
+            pm = QPixmap(max(1, int(round(self.width() * dpr))), max(1, int(round(self.height() * dpr))))
+            pm.setDevicePixelRatio(dpr)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            self._paint_static(p, theme.current())
+            p.end()
+            self._layer, self._layer_key = pm, key
+            self.layers_built += 1
+        return self._layer
+
+    def _paint_static(self, p: QPainter, t: theme.Tokens) -> None:
+        P = rg.PALETTE["dark" if t.dark else "light"]
+        w, h, v, c = self.width(), self.height(), self.view, self.clean
+        p.fillRect(0, 0, w, h, QColor(t.panel))
+        if self.show_grid:
+            self._paint_grid(p, t, v)
+        pxs = [0.0] * c.n
+        pys = [0.0] * c.n
+        for i in range(c.n):
+            pxs[i], pys[i] = v.to_px(self.xs[i], self.ys[i])
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        casing = QPen(_qcolor(P["casing"][0], P["casing"][1]), 9.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(casing)
+        for first, last in rg.casing_parts(c):
+            self._polyline(p, pxs, pys, first, last)
+        runs = self._runs()
+        has_gap = has_outside = False
+        for run in runs:
+            if run.kind == "gap":
+                has_gap = True
+                pen = QPen(_qcolor(P["gap"], 0.9), 2.0, Qt.PenStyle.CustomDashLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.RoundJoin)
+                pen.setDashPattern([3.0, 3.5])
+            else:
+                has_outside = has_outside or run.outside
+                if self.mode == "plain":
+                    colour, width = P["faint"] if run.outside else P["route"], 3.0 if run.outside else 5.0
+                else:
+                    colour, width = rg.bin_colour(t.dark, run.bin), 3.0 if run.outside else 5.0
+                pen = QPen(_qcolor(colour, 0.55 if run.outside and self.mode != "plain" else 1.0), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                           Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            self._polyline(p, pxs, pys, run.first, run.last)
+        self._paint_ends(p, t, P, pxs, pys)
+        self._paint_north(p, t)
+        self._paint_scale_bar(p, t)
+        self._paint_legend(p, t, P, has_gap, has_outside, pxs, pys)
+
+    @staticmethod
+    def _polyline(p: QPainter, pxs, pys, first: int, last: int) -> None:
+        idx = rg.thin(pxs, pys, first, last)
+        if len(idx) == 1:                                                              # a run on one pixel: a dot
+            p.drawPoint(QPointF(pxs[idx[0]], pys[idx[0]]))
+            return
+        p.drawPolyline(QPolygonF([QPointF(pxs[i], pys[i]) for i in idx]))
+
+    def _paint_grid(self, p: QPainter, t: theme.Tokens, v: rg.View) -> None:
+        step = rg.grid_step(v.scale)
+        if not step > 0:
+            return
+        x0, y0, x1, y1 = v.world_rect()
+        nx, ny = (x1 - x0) / step, (y1 - y0) / step
+        if nx > 60 or ny > 60:
+            return
+        p.setPen(QPen(QColor(t.grid), 1.0))
+        k = math.floor(x0 / step)
+        while k * step <= x1:
+            x = v.to_px(k * step, 0.0)[0]
+            p.drawLine(QPointF(x, 0.0), QPointF(x, float(v.height)))
+            k += 1
+        k = math.floor(y0 / step)
+        while k * step <= y1:
+            y = v.to_px(0.0, k * step)[1]
+            p.drawLine(QPointF(0.0, y), QPointF(float(v.width), y))
+            k += 1
+
+    def _label(self, p: QPainter, t: theme.Tokens, x: float, y: float, text: str, above: bool = True) -> None:
+        """A small label in a pill on the panel colour, centred on x, its bottom (above=True) or top (False) at y; kept inside the panel."""
+        f = self._font(theme.FONT_PX["caption"], True)
+        fm = QFontMetrics(f)
+        tw, th = fm.horizontalAdvance(text) + 10, fm.height() + 2
+        rx = min(max(x - tw / 2.0, 2.0), max(self.width() - tw - 2.0, 2.0))
+        ry = min(max(y - th if above else y, 2.0), max(self.height() - th - 2.0, 2.0))
+        r = QRectF(rx, ry, tw, th)
+        p.setPen(QPen(QColor(t.border_strong), 1.0))
+        p.setBrush(_qcolor(t.panel, 0.92))
+        p.drawRoundedRect(r, 4, 4)
+        p.setFont(f)
+        p.setPen(QColor(t.text))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+    def _paint_ends(self, p: QPainter, t: theme.Tokens, P: dict, pxs, pys) -> None:
+        n = self.clean.n
+        sx, sy, ex, ey = pxs[0], pys[0], pxs[n - 1], pys[n - 1]
+        together = math.hypot(sx - ex, sy - ey) < 30.0
+        p.setPen(QPen(QColor(P["end"]), 3.0))
+        p.setBrush(QColor(P["ring"]))
+        p.drawEllipse(QPointF(ex, ey), 8.0, 8.0)
+        p.setPen(QPen(QColor(P["ring"]), 3.0))
+        p.setBrush(QColor(P["start"]))
+        p.drawEllipse(QPointF(sx, sy), 5.0, 5.0)
+        if together:
+            self._label(p, t, sx, sy - 12, "start / end")
+        else:
+            self._label(p, t, sx, sy - 9, "start")
+            self._label(p, t, ex, ey - 12, "end")
+
+    def _paint_north(self, p: QPainter, t: theme.Tokens) -> None:
+        x, y = 16.0, 14.0
+        p.setPen(QPen(QColor(t.text_dim), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawLine(QPointF(x, y + 18), QPointF(x, y))
+        p.drawLine(QPointF(x, y), QPointF(x - 4, y + 6))
+        p.drawLine(QPointF(x, y), QPointF(x + 4, y + 6))
+        p.setFont(self._font(theme.FONT_PX["caption"], True))
+        p.setPen(QColor(t.text_dim))
+        p.drawText(QRectF(x + 6, y - 2, 14, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "N")
+
+    def _paint_scale_bar(self, p: QPainter, t: theme.Tokens) -> None:
+        metres, px = rg.scale_bar(self.view.scale)
+        if metres <= 0 or px < 8:
+            return
+        x0, y = 12.0, self.height() - 12.0
+        p.setPen(QPen(QColor(t.text), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+        p.drawLine(QPointF(x0, y), QPointF(x0 + px, y))
+        p.drawLine(QPointF(x0, y - 4), QPointF(x0, y + 1))
+        p.drawLine(QPointF(x0 + px, y - 4), QPointF(x0 + px, y + 1))
+        p.setFont(self._font(theme.FONT_PX["caption"]))
+        p.drawText(QRectF(x0, y - 20, max(px, 60.0), 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, rg.format_length(metres))
+
+    def _paint_legend(self, p: QPainter, t: theme.Tokens, P: dict, has_gap: bool, has_outside: bool, pxs, pys) -> None:
+        if self.width() < 230 or self.height() < 170:
+            return
+        mode = self.mode
+        rows = []                                                                      # ("kind", text)
+        if mode != "plain":
+            rows.append(("title", f"{MODE_TITLE[mode]} ({MODE_UNIT[mode]})"))
+            rows.append(("ramp", ""))
+        if has_gap:
+            rows.append(("gap", "GPS gap (5 s or more)"))
+        if has_outside:
+            rows.append(("faded", "Outside this recording"))
+        if not rows:
+            return
+        f = self._font(theme.FONT_PX["caption"])
+        fm = QFontMetrics(f)
+        rng = self._ranges.get(mode) if mode != "plain" else None
+        lo_text = hi_text = ""
+        if rng is not None:
+            lo, hi = rng
+            lo_text, hi_text = rg.format_value(lo, lo, hi), rg.format_value(hi, lo, hi)
+            if not hi > lo:
+                hi_text = ""
+                lo_text += " (no change)"
+        width = max([fm.horizontalAdvance(text) + 30 for kind, text in rows if kind != "ramp"] + [fm.horizontalAdvance(lo_text) + fm.horizontalAdvance(hi_text) + 40, 110])
+        height = 8 + sum(30 if kind == "ramp" else 16 for kind, _ in rows)
+        box = QRectF(self.width() - width - 8, 8, width, height)                       # top right, or bottom right when fewer fixes lie under it there
+        low = QRectF(self.width() - width - 8, self.height() - height - 8, width, height)
+
+        def under(r: QRectF) -> int:
+            r = r.adjusted(-12, -12, 12, 12)
+            return sum(1 for x, y in zip(pxs, pys) if r.contains(x, y))
+        if under(low) < under(box):
+            box = low
+        p.setPen(QPen(QColor(t.border), 1.0))
+        p.setBrush(_qcolor(t.panel, 0.93))
+        p.drawRoundedRect(box, 6, 6)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setFont(f)
+        y = box.top() + 5
+        for kind, text in rows:
+            if kind == "title":
+                p.setPen(QColor(t.text))
+                p.drawText(QRectF(box.left() + 8, y, width - 12, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+                y += 16
+            elif kind == "ramp":
+                bar = QRectF(box.left() + 8, y + 2, width - 16, 8)
+                grad = QLinearGradient(bar.left(), 0, bar.right(), 0)
+                ramp = P["ramp"]
+                for k, colour in enumerate(ramp):
+                    grad.setColorAt(k / (len(ramp) - 1), QColor(colour))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(grad)
+                p.drawRoundedRect(bar, 3, 3)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QColor(t.text_dim))
+                p.drawText(QRectF(bar.left(), y + 11, bar.width(), 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, lo_text)
+                p.drawText(QRectF(bar.left(), y + 11, bar.width(), 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, hi_text)
+                y += 30
+            else:
+                if kind == "gap":
+                    pen = QPen(_qcolor(P["gap"], 0.9), 2.0, Qt.PenStyle.CustomDashLine)
+                    pen.setDashPattern([3.0, 3.5])
+                else:
+                    pen = QPen(_qcolor(P["faint"] if self.mode == "plain" else P["route"], 0.55), 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+                p.setPen(pen)
+                p.drawLine(QPointF(box.left() + 8, y + 7), QPointF(box.left() + 24, y + 7))
+                p.setPen(QColor(t.text_dim))
+                p.drawText(QRectF(box.left() + 30, y, width - 34, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+                y += 16
+
+    def paintEvent(self, _ev) -> None:
+        t = theme.current()
+        p = QPainter(self)
+        if self.view is None or self.clean is None:
+            p.fillRect(self.rect(), QColor(t.panel))
+            p.end()
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.drawPixmap(0, 0, self._ensure_layer())
+        self._paint_dynamic(p, t)
+        if self.hasFocus():
+            p.setPen(QPen(QColor(t.accent_text), 2.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(QRectF(self.rect()).adjusted(1, 1, -1, -1))
+        p.end()
+
+    def _paint_dynamic(self, p: QPainter, t: theme.Tokens) -> None:
+        P = rg.PALETTE["dark" if t.dark else "light"]
+        c, v = self.clean, self.view
+        pos = rg.position_at(c, self.now_ms)
+        x, y = v.to_px(*self.proj.project(pos.lat, pos.lon))
+        live = pos.state == "live"
+        if self.show_circle:                                                           # the accuracy the phone reported, as a circle on the ground
+            acc = self._accuracy_at(pos)
+            if acc is not None and acc * v.scale >= 3.0:
+                p.setPen(QPen(_qcolor(P["live"] if live else P["stale"], 0.7), 1.5))
+                p.setBrush(_qcolor(P["live"] if live else P["stale"], 0.16))
+                p.drawEllipse(QPointF(x, y), acc * v.scale, acc * v.scale)
+        if self.hover >= 0:
+            hx, hy = v.to_px(self.xs[self.hover], self.ys[self.hover])
+            p.setPen(QPen(QColor(P["hover"]), 2.5))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(hx, hy), 8.0, 8.0)
+        p.setPen(QPen(QColor(P["ring"]), 3.0 if live else 2.5))
+        p.setBrush(QColor(P["live"] if live else P["stale"]))
+        r = 8.0 if live else 7.0
+        p.drawEllipse(QPointF(x, y), r, r)
+        note = self.state_note(pos)
+        if note:                                                                        # why the marker is grey: a label next to it (above, or below when there is no room)
+            f = self._font(theme.FONT_PX["caption"])
+            fm = QFontMetrics(f)
+            width = min(fm.horizontalAdvance(note) + 14, self.width() - 16)
+            height = fm.height() + 6
+            bx = min(max(x - width / 2.0, 8.0), max(self.width() - width - 8.0, 8.0))
+            by = y - r - 8.0 - height
+            if by < 8.0:
+                by = y + r + 8.0
+            box = QRectF(bx, min(by, max(self.height() - height - 8.0, 8.0)), max(width, 40), height)
+            p.setPen(QPen(QColor(t.border_strong), 1.0))
+            p.setBrush(_qcolor(t.panel, 0.95))
+            p.drawRoundedRect(box, 5, 5)
+            p.setFont(f)
+            p.setPen(QColor(t.text))
+            p.drawText(box.adjusted(7, 0, -5, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, fm.elidedText(note, Qt.TextElideMode.ElideRight, int(box.width() - 12)))
+
+    def _accuracy_at(self, pos: rg.Position) -> float | None:
+        c = self.clean
+        a = c.hacc[pos.i]
+        if pos.state == "live" and pos.i + 1 < c.n and math.isfinite(a) and math.isfinite(c.hacc[pos.i + 1]):
+            span = c.t[pos.i + 1] - c.t[pos.i]
+            f = (self.now_ms - c.t[pos.i]) / span if span > 0 else 0.0
+            a = a + min(max(f, 0.0), 1.0) * (c.hacc[pos.i + 1] - a)
+        return float(a) if math.isfinite(a) else None
+
+    def state_note(self, pos: rg.Position | None = None) -> str:
+        """The sentence that says why the marker is grey ("" while it is live)."""
+        pos = pos or self.position_now()
+        if pos is None or pos.state == "live":
+            return ""
+        if pos.state == "before":
+            return "No GPS yet. Showing the first known position."
+        if pos.state == "after":
+            return "The GPS record has ended. Showing the last known position."
+        return f"No GPS signal for {round(pos.gap_ms / 1000.0)} s. Showing the last known position."
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------------ reading a GPX file off the GUI thread
+class _GpxWorker(QObject):
+    """Runs `data.attach_gpx` on a thread of its own (a day-long GPX file takes seconds) and hands the result back to the GUI thread through a queued signal. A result
+    that is no longer wanted (another file was chosen meanwhile) is recognised by its token."""
+
+    done = Signal(int, object)
+
+    def start(self, rec, path: str, token: int) -> None:
+        threading.Thread(target=self._run, args=(rec, path, token), name="gazewake-gpx", daemon=True).start()
+
+    def _run(self, rec, path: str, token: int) -> None:
+        try:
+            result = data.attach_gpx(rec, path)
+        except Exception:                                                              # noqa: BLE001 - attach_gpx never raises; this is the last net
+            result = data.GpxResult(None, "The GPS file could not be read.")
+        try:
+            self.done.emit(token, result)
+        except RuntimeError:                                                           # the panel went away while the file was read
+            pass
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------------ the panel
+class _EmptyPage(PanelBody):
+    """What the map says while there is no route: a plain sentence, the one-line offer of a GPS file found next to the recording, and the button that opens a file."""
+
+    def __init__(self, thememgr=None, parent: QWidget | None = None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(theme.SPACING[3], theme.SPACING[3], theme.SPACING[3], theme.SPACING[3])
+        lay.setSpacing(theme.SPACING[1])
+        lay.addStretch(1)
+        self.icon = QLabel()
+        self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self.icon)
+        self.title = QLabel("No GPS route for this recording")
+        self.title.setProperty("role", "title")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title.setWordWrap(True)
+        lay.addWidget(self.title)
+        self.hint = QLabel(DEFAULT_HINT)
+        self.hint.setProperty("role", "dim")
+        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hint.setWordWrap(True)
+        lay.addWidget(self.hint)
+        self.note = QLabel("")                                                          # why the last file could not be used
+        self.note.setProperty("role", "dim")
+        self.note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.note.setWordWrap(True)
+        self.note.setAccessibleName("Why there is no route")
+        lay.addWidget(self.note)
+        lay.addSpacing(theme.SPACING[1])
+        self.offer = QLabel("")                                                         # "A GPS route file was found next to this recording."
+        self.offer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.offer.setWordWrap(True)
+        lay.addWidget(self.offer)
+        self.use_btn = _Push("")
+        self.use_btn.setProperty("primary", True)
+        self.use_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        lay.addWidget(self.use_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.open_btn = _Push("Open GPS route (GPX)...")
+        self.open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_btn.setToolTip("Choose the GPS route file (GPX) of this walk")
+        lay.addWidget(self.open_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        lay.addStretch(2)
+        self.offer.hide()
+        self.use_btn.hide()
+        self.setMinimumSize(160, 120)
+        self._thememgr = thememgr
+        self.refresh_icon()
+        if thememgr is not None:
+            thememgr.changed.connect(self.refresh_icon)
+
+    def refresh_icon(self, *_args) -> None:
+        self.icon.setPixmap(icons.render_pixmap("map", 36, colour=theme.current().text_faint, dpr=self.devicePixelRatioF()))
+
+    def set_offer(self, path: str | None) -> None:
+        name = os.path.basename(path) if path else ""
+        self.offer.setVisible(bool(name))
+        self.use_btn.setVisible(bool(name))
+        if name:
+            self.offer.setText("A GPS route file was found in the gps folder next to this recording.")
+            fm = QFontMetrics(self.use_btn.font())
+            self.use_btn.setText(f"Use {fm.elidedText(name, Qt.TextElideMode.ElideMiddle, 250)}?")
+            self.use_btn.setToolTip(f"Use {name} as the GPS route of this walk. The file is read only when you click.")
+            self.use_btn.setAccessibleName(f"Use the GPS route file {name}")
+
+
+class MapPanel(PanelBody):
+    """The dock's content: a toolbar (colouring, fit, options), the canvas or the empty page, and the one-line status."""
+
+    message = Signal(str)                             # a plain sentence for the window's status bar
+    routeChanged = Signal()                           # a route was shown or cleared
+    finished = Signal()                               # the GPS file that was being read has been dealt with (route shown or sentence given)
+
+    def __init__(self, controller, thememgr=None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.ctl = controller
+        self.rec = controller.rec
+        self.suggestion: str | None = None
+        self._busy = False
+        self._token = 0
+        self._tried: set[str] = set()                                                   # the files that were read already: never offered again
+        self._worker = _GpxWorker(self)
+        self._worker.done.connect(self._on_worker_done)
+        s = theme.SPACING
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        bar = PanelBody()
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(s[1], s[1], s[1], s[1])
+        bl.setSpacing(s[1])
+        seg = QFrame()
+        seg.setObjectName("Segmented")
+        sl = QHBoxLayout(seg)
+        sl.setContentsMargins(3, 3, 3, 3)
+        sl.setSpacing(2)
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        self.mode_buttons: dict[str, QToolButton] = {}
+        for mode in MODES:
+            b = _Tool()
+            b.setText(MODE_TEXT[mode])
+            b.setCheckable(True)
+            b.setChecked(mode == "plain")
+            b.setProperty("chip", True)
+            b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(MODE_TIP[mode])
+            b.clicked.connect(lambda _c=False, m=mode: self.set_mode(m))
+            self.mode_group.addButton(b)
+            self.mode_buttons[mode] = b
+            sl.addWidget(b)
+        bl.addWidget(seg)
+        bl.addStretch(1)
+        self.fit_btn = _Tool()
+        self.fit_btn.setText("Fit")
+        self.fit_btn.setProperty("flat", True)
+        self.fit_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.fit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fit_btn.setToolTip("Show the whole route (0, or a double click on the map)")
+        bl.addWidget(self.fit_btn)
+        self.more_btn = _Tool()
+        self.more_btn.setText("More")
+        self.more_btn.setProperty("flat", True)
+        self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more_btn.setToolTip("More choices for the map")
+        self.menu = QMenu(self.more_btn)
+        self.act_follow = self.menu.addAction("Keep the position in view")
+        self.act_follow.setCheckable(True)
+        self.act_circle = self.menu.addAction("Show the GPS accuracy circle")
+        self.act_circle.setCheckable(True)
+        self.act_grid = self.menu.addAction("Show the grid")
+        self.act_grid.setCheckable(True)
+        self.act_grid.setChecked(True)
+        self.menu.addSeparator()
+        self.act_open = self.menu.addAction("Open another GPS route (GPX)...")
+        self.more_btn.setMenu(self.menu)
+        outer.addWidget(bar)
+        self.bar = bar
+
+        self.stack = QStackedWidget()
+        self.view = MapView(thememgr)
+        self.empty = _EmptyPage(thememgr)
+        self.stack.addWidget(self.view)
+        self.stack.addWidget(self.empty)
+        outer.addWidget(self.stack, 1)
+
+        foot = PanelBody()                                                               # the status line, and the menu of more choices at its right end
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(0, 0, s[1], 0)
+        fl.setSpacing(s[1])
+        self.status = QLabel("")
+        self.status.setProperty("role", "caption")
+        self.status.setWordWrap(True)
+        self.status.setContentsMargins(s[1], s[0], s[1], s[0])
+        self.status.setAccessibleName("Map status")
+        fl.addWidget(self.status, 1)
+        fl.addWidget(self.more_btn, 0, Qt.AlignmentFlag.AlignTop)
+        outer.addWidget(foot)
+        self.foot = foot
+
+        self.fit_btn.clicked.connect(self.view.fit)
+        self.act_follow.toggled.connect(lambda on: self.view.set_option(follow=on))
+        self.act_circle.toggled.connect(lambda on: self.view.set_option(circle=on))
+        self.act_grid.toggled.connect(lambda on: self.view.set_option(grid=on))
+        self.act_open.triggered.connect(lambda _c=False: self.choose_and_load())
+        self.empty.open_btn.clicked.connect(lambda _c=False: self.choose_and_load())
+        self.empty.use_btn.clicked.connect(lambda _c=False: self.accept_suggestion())
+        self.view.seekRequested.connect(self.ctl.seek_time)
+        controller.positionChanged.connect(self._on_position)
+        self.view.hoverChanged.connect(self._on_hover)
+        self.setMinimumSize(160, 120)
+        self.show_route(self.rec.route, self.rec.route_note)
+        self.view.set_time(controller.playhead_ms)
+
+    # ---- the route
+    def show_route(self, route: rg.RouteData | None, note: str = "") -> bool:
+        """Show a route that is already in memory (the recording's own, or the result of a read). False when it has no usable fix: the empty page then says why."""
+        clean = self.view.set_route(route, self.rec.duration_ms, self.rec.start_ns)
+        if clean is None:
+            route = None
+        self.rec.route = route if clean is not None else None
+        if route is None:
+            if self.rec.path and not self._busy:
+                offered = rg.find_sibling_gpx(self.rec.path)                            # (a listing of two folders: the file itself is not opened)
+                self.suggestion = offered if offered and self._key(offered) not in self._tried else None
+            self.empty.note.setText(note or self.rec.route_note)
+            self.empty.note.setVisible(bool(self.empty.note.text()))
+            self.empty.set_offer(self.suggestion)
+            self.stack.setCurrentWidget(self.empty)
+            self.status.setText("")
+        else:
+            self.suggestion = None
+            self.empty.set_offer(None)
+            self.stack.setCurrentWidget(self.view)
+            text = rg.status_text(clean)
+            if clean.dropped:
+                text += f". {clean.dropped} fix{'es' if clean.dropped != 1 else ''} without a usable position left out"
+            self.status.setText(text)
+            self.status.setToolTip("\n".join(n for n in self.rec.notes if "GPS" in n))
+        modes = self.view.available_modes()
+        self.bar.setVisible(route is not None)                                           # the colouring and the view buttons mean something only with a route
+        self.foot.setVisible(route is not None)
+        for mode, b in self.mode_buttons.items():
+            b.setVisible(mode in modes)                                                  # a GPS file without speed values has no Speed colouring
+        if self.view.mode not in modes:
+            self.view.set_mode("plain")
+        self.mode_buttons[self.view.mode].setChecked(True)
+        for w in (self.fit_btn, self.act_circle, self.act_follow, self.act_grid):
+            w.setEnabled(route is not None)
+        self.routeChanged.emit()
+        return route is not None
+
+    def set_mode(self, mode: str) -> None:
+        self.view.set_mode(mode)
+        self.mode_buttons[self.view.mode].setChecked(True)
+
+    # ---- opening a file
+    @staticmethod
+    def _key(path) -> str:
+        return os.path.normcase(os.path.abspath(str(path)))
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    def load_gpx(self, path) -> bool:
+        """Read a GPS route file (GPX) for this recording and show it. The file is read on a worker thread; the answer comes back through `finished` (and `message`).
+        False when a file is being read already."""
+        if self._busy:
+            return False
+        self._busy = True
+        self._token += 1
+        self._tried.add(self._key(path))
+        self._set_reading(True, os.path.basename(str(path)))
+        self._worker.start(self.rec, str(path), self._token)
+        return True
+
+    def _set_reading(self, on: bool, name: str = "") -> None:
+        for b in (self.empty.open_btn, self.empty.use_btn, self.act_open):
+            b.setEnabled(not on)
+        if on:
+            text = f"Reading the GPS file {name} ..."
+            if self.rec.route is None:                                                  # the empty page is what is on show: it says it
+                self.empty.note.setText(text)
+                self.empty.note.setVisible(True)
+            else:
+                self.status.setText(text)
+
+    def _on_worker_done(self, token: int, result) -> None:
+        if token != self._token:
+            return
+        self._busy = False
+        self._set_reading(False)
+        data.adopt_gpx(self.rec, result)
+        if result.route is not None:
+            self.show_route(result.route)
+            self.message.emit(f"GPS route read: {result.route.n:,} fixes.")
+        else:
+            sentence = result.sentence or "The GPS file could not be used."
+            if self.rec.route is None:
+                self.show_route(None, self.rec.route_note)                              # no route at all: the page says why
+            else:                                                                       # the route that was there stays as it is (zoom and all); the status line says what happened
+                self.status.setText(f"{rg.status_text(self.view.clean)}. {sentence}")
+                self._set_reading(False)
+            self.message.emit(sentence)
+        self.finished.emit()
+
+    def choose_and_load(self) -> bool:
+        """Ask for a GPS file and read it ("" from the dialog: nothing happens)."""
+        folder = os.path.dirname(self.suggestion) if self.suggestion else (os.path.dirname(self.rec.path) if self.rec.path else "")
+        path = ask_for_gpx(self, folder)
+        return self.load_gpx(path) if path else False
+
+    def accept_suggestion(self) -> bool:
+        """The person said yes to the offered file: read it now (never before)."""
+        return self.load_gpx(self.suggestion) if self.suggestion else False
+
+    # ---- the clock
+    def _on_position(self, ms: float, _index: int) -> None:
+        self.view.set_time(ms)
+
+    def _on_hover(self, i: int) -> None:
+        pass

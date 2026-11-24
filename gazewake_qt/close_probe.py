@@ -171,7 +171,8 @@ def main(argv=None) -> int:
     run = _Run(args, rec)
     out.update(case=case, hardware=args.hardware, audio=args.audio, platform_asked=args.platform)
     if case == "cut_zip":
-        qt_player.WATCHDOG_MS = 500                                      # (8 seconds a try, four tries: the request would be answered after half a minute otherwise)
+        qt_player.WATCHDOG_MS = 500                                      # (the player now knows from the index that the picture is lost and answers at once; a package of an older commit, given by
+                                                                         # --package-root, tries four times for 8 seconds: that request would be answered after half a minute)
         player = run.make()
         answers: list = []
         player.unavailable.connect(lambda i, sink=answers: sink.append(("unavailable", i)))

@@ -7,6 +7,9 @@ Three kinds of test, so the file is useful on every PC:
   * the public sample recordings (read only, never copied into the repository, only into a temporary folder that is removed): skipped unless the environment
     variable GAZEWAKE_SAMPLE_ZIP_DIR names the folder that holds them (see gazewake_qt/qt_clips.py).
 Open-GOP leading pictures are tested on hand-assembled indexes and on a clip that x264 writes (the recipe `open_gop_like` of gazewake_qt/qt_clips.py).
+Where the pictures lie in the file (`sample_offsets`, `sample_sizes`) and which pictures a file that is cut short loses (`lost_pictures`) are tested on hand-built indexes with a
+layout that can be arranged freely, against the packets of PyAV on whole and cut clips (a second implementation of the rule, from PyAV's own positions) and, when the
+public samples are there, on those.
 Run:   python -I -B -X utf8 tests/test_mp4_info.py
 """
 import io
@@ -184,13 +187,28 @@ def sample_entry(fourcc: bytes, w: int, h: int, children: bytes) -> bytes:
     return box(fourcc, body + children)
 
 
+def layout_boxes(per_chunk, offsets, wide=False) -> bytes:
+    """The sample-to-chunk box (`per_chunk`: [(first chunk, samples per chunk), ...], 1-based) and the chunk offset box (stco, or co64 when `wide`) of a track."""
+    stsc = full_box(b"stsc", 0, struct.pack(">I", len(per_chunk)) + b"".join(struct.pack(">III", first, per, 1) for first, per in per_chunk))
+    stco = full_box(b"co64" if wide else b"stco", 0, struct.pack(">I", len(offsets)) + b"".join(struct.pack(">Q" if wide else ">I", o) for o in offsets))
+    return stsc + stco
+
+
 def video_trak(*, w=1600, h=1200, durations=((10, 3000),), ctts=None, ctts_version=0, key=None, sizes=None, timescale=90000, entry=None, no_stsz_count=None,
-               handler=b"vide", tkhd_version=0, extra_stbl=b"") -> bytes:
+               handler=b"vide", tkhd_version=0, extra_stbl=b"", constant_size=None, stz2_bits=None) -> bytes:
+    """`constant_size`: every sample has this size (stsz without a table); `stz2_bits`: the sizes in a compact size box with 4, 8 or 16 bits for each."""
     n = sum(c for c, _ in durations)
     stts = full_box(b"stts", 0, struct.pack(">I", len(durations)) + b"".join(struct.pack(">II", c, d) for c, d in durations))
     ctts_box = b"" if ctts is None else full_box(b"ctts", ctts_version, struct.pack(">I", len(ctts)) + b"".join(struct.pack(">Ii", c, o) for c, o in ctts))
     sizes = sizes if sizes is not None else [1000] * n
-    stsz = full_box(b"stsz", 0, struct.pack(">II", 0, len(sizes) if no_stsz_count is None else no_stsz_count) + b"".join(struct.pack(">I", s) for s in sizes))
+    if constant_size is not None:
+        stsz = full_box(b"stsz", 0, struct.pack(">II", constant_size, n))
+    elif stz2_bits is not None:
+        packed = (b"".join(struct.pack(">H", v) for v in sizes) if stz2_bits == 16 else bytes(sizes) if stz2_bits == 8
+                  else bytes((sizes[i] << 4) | (sizes[i + 1] if i + 1 < len(sizes) else 0) for i in range(0, len(sizes), 2)))
+        stsz = full_box(b"stz2", 0, bytes([0, 0, 0, stz2_bits]) + struct.pack(">I", len(sizes)) + packed)
+    else:
+        stsz = full_box(b"stsz", 0, struct.pack(">II", 0, len(sizes) if no_stsz_count is None else no_stsz_count) + b"".join(struct.pack(">I", s) for s in sizes))
     stss = b"" if key is None else full_box(b"stss", 0, struct.pack(">I", len(key)) + b"".join(struct.pack(">I", k) for k in key))
     entry = entry if entry is not None else sample_entry(b"avc1", w, h, avcc(make_sps(mbs_w=w // 16, mbs_h=h // 16)))
     stsd = full_box(b"stsd", 0, struct.pack(">I", 1) + entry)
@@ -747,6 +765,312 @@ class PublicSamples(unittest.TestCase):
                 v = c.streams.video[0]
                 n = sum(1 for p in c.demux(v) if p.size)
             self.assertEqual(info.picture_count, n)
+
+
+# --------------------------------------------------------------------------------------------------------- where the samples lie, and what a cut file loses
+def one_chunk_each(offsets):
+    """The layout boxes of a track whose every sample is a chunk of its own (so the offsets can be chosen freely)."""
+    return layout_boxes([(1, 1)], offsets)
+
+
+class SampleLayout(unittest.TestCase):
+    """`info.sample_offsets` and `info.sample_sizes`: where each picture of the first video track lies in the file, from stsz, stsc and stco / co64."""
+
+    def test_samples_in_chunks_of_several_samples(self):
+        sizes = [100, 200, 300, 400, 500, 600, 700, 800]
+        info = read(mp4(video_trak(durations=((8, 3000),), sizes=sizes, extra_stbl=layout_boxes([(1, 3), (3, 2)], [1000, 5000, 9000]))))      # chunks 1 and 2 hold 3 samples, chunk 3 the last 2
+        self.assertEqual(list(info.sample_sizes), sizes)
+        self.assertEqual(list(info.sample_offsets), [1000, 1100, 1300, 5000, 5400, 5900, 9000, 9700])
+        self.assertEqual(info.notes, [])
+
+    def test_chunk_offsets_of_64_bits_give_the_same_answer(self):
+        sizes = [100, 200, 300, 400]
+        narrow = read(mp4(video_trak(durations=((4, 3000),), sizes=sizes, extra_stbl=layout_boxes([(1, 2)], [1000, 5000]))))
+        wide = read(mp4(video_trak(durations=((4, 3000),), sizes=sizes, extra_stbl=layout_boxes([(1, 2)], [1000, 5000], wide=True))))
+        self.assertEqual(list(narrow.sample_offsets), [1000, 1100, 5000, 5300])
+        self.assertEqual(list(wide.sample_offsets), list(narrow.sample_offsets))
+        big = read(mp4(video_trak(durations=((2, 3000),), sizes=[10, 10], extra_stbl=layout_boxes([(1, 1)], [2 ** 33, 2 ** 33 + 77], wide=True))))
+        self.assertEqual(list(big.sample_offsets), [2 ** 33, 2 ** 33 + 77], "an offset beyond 4 GB is read")
+
+    def test_a_constant_sample_size_and_the_compact_size_box(self):
+        info = read(mp4(video_trak(durations=((5, 3000),), constant_size=250, extra_stbl=layout_boxes([(1, 5)], [4000]))))
+        self.assertEqual((list(info.sample_sizes), list(info.sample_offsets)), ([250] * 5, [4000, 4250, 4500, 4750, 5000]))
+        for bits, sizes in ((8, [10, 200, 30, 40, 50]), (16, [10, 2000, 30, 40, 50]), (4, [1, 2, 3, 4, 5])):
+            info = read(mp4(video_trak(durations=((5, 3000),), sizes=sizes, stz2_bits=bits, extra_stbl=layout_boxes([(1, 5)], [100]))))
+            self.assertEqual(list(info.sample_sizes), sizes, bits)
+            self.assertEqual(info.picture_count, 5)
+            self.assertEqual(list(info.sample_offsets), [100 + sum(sizes[:i]) for i in range(5)], bits)
+
+    def test_no_chunk_boxes_means_no_layout_and_no_note(self):
+        info = read(mp4(video_trak(durations=((5, 3000),))))
+        self.assertEqual((info.sample_offsets, info.sample_sizes), (None, None))
+        self.assertEqual(info.notes, [])
+        self.assertIsNone(mp4_info.lost_pictures(info, 10 ** 9), "nothing can be said without a layout")
+
+    def test_tables_that_do_not_add_up_leave_the_layout_unknown_and_say_so(self):
+        too_few_chunks = read(mp4(video_trak(durations=((8, 3000),), extra_stbl=layout_boxes([(1, 3)], [1000, 5000]))))                 # 6 samples fit, 8 exist
+        self.assertIsNone(too_few_chunks.sample_offsets)
+        self.assertTrue(any("chunk" in n for n in too_few_chunks.notes), too_few_chunks.notes)
+        a_chunk_beyond = read(mp4(video_trak(durations=((4, 3000),), extra_stbl=layout_boxes([(1, 2), (5, 2)], [1000, 5000]))))      # the second entry starts at chunk 5 of 2
+        self.assertIsNone(a_chunk_beyond.sample_offsets)
+        self.assertTrue(a_chunk_beyond.notes)
+        self.assertIsNone(mp4_info.lost_pictures(too_few_chunks, 10 ** 9))
+
+    def test_the_other_tracks_are_laid_out_too(self):
+        sound = video_trak(handler=b"soun", durations=((4, 1000),), sizes=[200] * 4, extra_stbl=layout_boxes([(1, 2)], [1100, 1500]))
+        info = read(mp4(video_trak(durations=((4, 3000),), sizes=[100] * 4, extra_stbl=one_chunk_each([1000, 1300, 1600, 1900])), sound))
+        self.assertEqual(len(info.other_tracks), 1)
+        self.assertEqual((list(info.other_tracks[0][0]), list(info.other_tracks[0][1])), ([1100, 1300, 1500, 1700], [200] * 4))
+        before = read(mp4(sound, video_trak(durations=((4, 3000),), sizes=[100] * 4, extra_stbl=one_chunk_each([1000, 1300, 1600, 1900]))))
+        self.assertEqual((len(before.other_tracks), list(before.sample_offsets)), (1, [1000, 1300, 1600, 1900]), "a track in front of the video counts as well")
+
+
+def cut_info(sizes, offsets, *, key, durations=None, ctts=None, extra=b"", tracks=()):
+    n = len(sizes)
+    return read(mp4(video_trak(durations=durations or ((n, 3000),), sizes=sizes, key=key, ctts=ctts, extra_stbl=one_chunk_each(offsets) + extra), *tracks))
+
+
+class LostPictures(unittest.TestCase):
+    """`mp4_info.lost_pictures(info, length)`: which pictures cannot be shown when only the first `length` bytes of the video exist. Hand-built indexes, so that the
+    layout of the file can be arranged freely (the same rules are held against PyAV's packets of real clips further down)."""
+
+    def ten(self, **options):
+        return cut_info([100] * 10, [1000 + 100 * i for i in range(10)], key=[1, 6], **options)
+
+    def test_a_whole_file_loses_nothing_and_has_no_end(self):
+        lost = mp4_info.lost_pictures(self.ten(), 2000)
+        self.assertEqual((lost.count, lost.first, lost.end, lost.samples_lost, lost.intact, lost.pictures), (0, None, None, 0, 10, 10))
+        self.assertEqual(lost.last_intact, 9)
+        self.assertFalse(any(lost.is_lost(i) for i in range(10)))
+        self.assertEqual(mp4_info.lost_pictures(self.ten(), 2000 - 1).count, 1, "one byte short: the last sample is lost")
+
+    def test_a_cut_in_the_middle_of_a_sample_loses_it_and_all_that_follow(self):
+        lost = mp4_info.lost_pictures(self.ten(), 1750)                               # sample 7 lies at 1700..1800
+        self.assertEqual((lost.count, lost.first, lost.end, lost.samples_lost, lost.last_intact), (3, 7, 1700, 3, 6))
+        self.assertEqual([i for i in range(10) if lost.is_lost(i)], [7, 8, 9])
+        self.assertFalse(lost.is_lost(-1) or lost.is_lost(10), "a number that is no picture is not lost")
+
+    def test_a_cut_exactly_between_two_samples_keeps_the_first_whole(self):
+        lost = mp4_info.lost_pictures(self.ten(), 1700)
+        self.assertEqual((lost.count, lost.first, lost.end), (3, 7, 1700))
+
+    def test_a_cut_before_the_first_picture_loses_every_picture(self):
+        lost = mp4_info.lost_pictures(self.ten(), 1050)
+        self.assertEqual((lost.count, lost.intact, lost.last_intact, lost.end), (10, 0, None, 1000))
+
+    def test_a_picture_that_needs_a_lost_sample_is_lost_although_its_own_bytes_are_there(self):
+        # the samples of the first group are laid out so that sample 2 is the LAST thing in the file; the file is cut before it. Samples 3 and 4 (the rest of the group) are
+        # complete but need it; the second group (key frame at sample 5) does not.
+        offsets = [1000, 1100, 1900, 1200, 1300, 1400, 1500, 1600, 1700, 1800]
+        lost = mp4_info.lost_pictures(cut_info([100] * 10, offsets, key=[1, 6]), 1950)                         # sample 2 at 1900..2000 is the only one that is not there
+        self.assertEqual([i for i in range(10) if lost.is_lost(i)], [2, 3, 4])
+        self.assertEqual((lost.end, lost.samples_lost), (1900, 1))
+
+    def test_with_an_open_gop_the_group_before_must_be_whole_too(self):
+        offsets = [1000, 1100, 1900, 1200, 1300, 1400, 1500, 1600, 1700, 1800]
+        info = cut_info([100] * 10, offsets, key=[1, 6])
+        info.leading_pictures = 2                                                      # (pictures that are shown before the key frame they follow: the video has an open GOP)
+        lost = mp4_info.lost_pictures(info, 1950)
+        self.assertEqual([i for i in range(10) if lost.is_lost(i)], list(range(2, 10)), "the leading pictures of the second group may need the first group: all of it is lost")
+        info.leading_pictures = 0
+        self.assertEqual([i for i in range(10) if mp4_info.lost_pictures(info, 1950).is_lost(i)], [2, 3, 4])
+
+    def test_pictures_are_numbered_in_the_order_they_are_shown_not_the_order_they_are_stored(self):
+        # stored: 0 1 2 3; shown: 0 2 3 1 (ctts); the file ends inside the stored sample 2: stored samples 2 and 3 are lost, which are the pictures numbered 1 and 2
+        info = cut_info([100] * 4, [1000, 1100, 1200, 1300], key=[1], durations=((4, 1000),), ctts=[(1, 2000), (1, 4000), (2, 1000)])
+        self.assertTrue(info.reordered)
+        self.assertEqual(list(info.shown_order), [0, 2, 3, 1])
+        lost = mp4_info.lost_pictures(info, 1250)
+        self.assertEqual([i for i in range(4) if lost.is_lost(i)], [1, 2])
+        self.assertEqual(lost.last_intact, 3)
+
+    def test_a_sample_of_the_sound_that_is_cut_moves_the_end_in_front_of_the_picture_after_it(self):
+        sound = video_trak(handler=b"soun", durations=((4, 1000),), sizes=[200] * 4, extra_stbl=one_chunk_each([1100, 1400, 1700, 2000]))
+        info = cut_info([100] * 4, [1000, 1300, 1600, 1900], key=[1, 3], tracks=(sound,))
+        lost = mp4_info.lost_pictures(info, 1750)                                       # the sound sample at 1700..1900 is cut; picture 2 (1600..1700) is whole; picture 3 (1900) is not there
+        self.assertEqual((lost.end, lost.samples_lost), (1700, 3))
+        self.assertEqual([i for i in range(4) if lost.is_lost(i)], [3])
+        without = mp4_info.lost_pictures(cut_info([100] * 4, [1000, 1300, 1600, 1900], key=[1, 3]), 1750)
+        self.assertEqual((without.end, without.samples_lost), (1900, 1), "without the sound the end would lie after the half sample of the sound")
+
+    def test_the_sound_may_be_cut_while_every_picture_is_whole(self):
+        sound = video_trak(handler=b"soun", durations=((2, 1000),), sizes=[400, 400], extra_stbl=one_chunk_each([1300, 1700]))
+        info = cut_info([100] * 3, [1000, 1100, 1200], key=[1], tracks=(sound,))
+        lost = mp4_info.lost_pictures(info, 1800)
+        self.assertEqual((lost.count, lost.first, lost.end, lost.samples_lost), (0, None, 1700, 1), "no picture is lost, but the reader must still stop before the half sample")
+
+    def test_the_result_does_not_depend_on_the_player(self):
+        self.assertIsNone(mp4_info.lost_pictures(None, 100))
+        self.assertEqual(mp4_info.CUT_SHORT, "the video file ends here: it was cut short")
+
+
+def packets_of(data: bytes):
+    """[(stream index, position, size, is key frame, pts)] of every packet of an mp4, from PyAV (an independent reader)."""
+    import av
+    with av.open(io.BytesIO(data)) as c:
+        return [(p.stream.index, p.pos, p.size, p.is_keyframe, p.pts, p.stream.type) for p in c.demux() if p.size > 0 and p.pos is not None and p.pos >= 0]
+
+
+def truth_lost(data: bytes, length: int, open_gop: bool):
+    """(lost flags by picture number, the end) worked out from PyAV's packets by the rule that `lost_pictures` documents. A second implementation on purpose."""
+    packets = packets_of(data)
+    video = [p for p in packets if p[5] == "video"]
+    n = len(video)
+    broken = [p[1] for p in packets if p[1] + p[2] > length]
+    end = min(broken) if broken else None
+    present = [end is None or p[1] + p[2] <= end for p in video]
+    keys = [i for i, p in enumerate(video) if p[3]]
+    if not keys or keys[0] != 0:
+        keys = [0] + keys
+    decodable = [False] * n
+    previous_whole = True
+    for k, stop in zip(keys, keys[1:] + [n]):
+        run = previous_whole if open_gop else True
+        for s in range(k, stop):
+            run = run and present[s]
+            decodable[s] = run
+        previous_whole = all(present[k:stop])
+    order = sorted(range(n), key=lambda s: video[s][4])
+    return [not decodable[s] for s in order], end
+
+
+@unittest.skipUnless(HAVE_AV, "PyAV is needed to cross-check against a decoder")
+class CutVideosAgainstPyAV(unittest.TestCase):
+    RECIPES = ("neon_like", "cloud_like", "cloud_like_b", "open_gop_like", "hevc_like")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix="gw_mp4cut_")
+        folder = Path(cls.tmp.name)
+        cls.clips = {}
+        for name in cls.RECIPES:
+            if name == "hevc_like" and not qt_clips.find_hevc_encoder():
+                continue
+            made = qt_clips.make_recipe(folder, name, n=60, width=160, height=120)
+            cls.clips[name] = Path(made["mp4"]).read_bytes()
+        cls.clips["moov_last"] = cls.moov_last(cls.clips["cloud_like_b"], folder)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    @staticmethod
+    def moov_last(data: bytes, folder: Path) -> bytes:
+        import av
+        src, dst = folder / "ml_src.mp4", folder / "ml_dst.mp4"
+        src.write_bytes(data)
+        with av.open(str(src)) as i, av.open(str(dst), "w", format="mp4") as o:
+            s = o.add_stream_from_template(i.streams.video[0])
+            for pkt in i.demux(i.streams.video[0]):
+                if pkt.dts is not None:
+                    pkt.stream = s
+                    o.mux(pkt)
+        return dst.read_bytes()
+
+    def test_where_the_pictures_lie_is_where_pyav_finds_the_packets(self):
+        for name, data in self.clips.items():
+            info = mp4_info.read_info(io.BytesIO(data))
+            video = [p for p in packets_of(data) if p[5] == "video"]
+            self.assertEqual(list(zip(info.sample_offsets, info.sample_sizes)), [(p[1], p[2]) for p in video], name)
+            self.assertEqual(info.notes if name != "hevc_like" else [n for n in info.notes if "H.265" not in n], [], name)
+
+    def test_a_whole_clip_loses_nothing_and_has_no_end(self):
+        for name, data in self.clips.items():
+            lost = mp4_info.lost_pictures(mp4_info.read_info(io.BytesIO(data)), len(data))
+            self.assertEqual((lost.count, lost.end, lost.samples_lost), (0, None, 0), name)
+
+    def test_cut_at_30_60_and_90_percent_the_lost_pictures_are_the_ones_the_packets_say(self):
+        for name, data in self.clips.items():
+            info = mp4_info.read_info(io.BytesIO(data))
+            for fraction in (0.3, 0.6, 0.9):
+                length = int(len(data) * fraction)
+                cut_info_ = mp4_info.read_info(io.BytesIO(data[:length])) if name != "moov_last" else None
+                lost = mp4_info.lost_pictures(info, length)               # (the index of the WHOLE clip with the length of the cut one: what the player knows when the index came first)
+                flags, end = truth_lost(data, length, open_gop=name == "open_gop_like")
+                self.assertEqual((list(lost.lost), lost.end), ([int(f) for f in flags], end), (name, fraction))
+                self.assertTrue(0 < lost.count < lost.pictures, (name, fraction, lost.count))
+                if cut_info_ is not None:
+                    self.assertEqual(cut_info_.picture_count, info.picture_count, "a cut file keeps its index when the index comes first")
+
+    def test_in_a_reordered_clip_a_cut_can_lose_a_picture_that_is_shown_before_one_that_survives(self):
+        data = self.clips["cloud_like_b"]
+        info = mp4_info.read_info(io.BytesIO(data))
+        self.assertTrue(info.reordered)
+        interleaved = [cut for cut in range(10, 96) if (lambda lost: lost.last_intact is not None and lost.first is not None and lost.last_intact > lost.first)(
+            mp4_info.lost_pictures(info, int(len(data) * cut / 100.0)))]
+        self.assertTrue(interleaved, "some cut must leave a lost picture in front of an intact one: that is what B-frames do")
+        for cut in interleaved[:3]:
+            length = int(len(data) * cut / 100.0)
+            self.assertEqual(list(mp4_info.lost_pictures(info, length).lost), [int(f) for f in truth_lost(data, length, False)[0]], cut)
+
+    def test_sound_that_is_interleaved_with_the_pictures_is_part_of_the_end(self):
+        try:
+            from gazewake_qt import qt_bench
+        except ImportError:
+            self.skipTest("the audio clip maker (gazewake_qt/qt_bench.py) needs more than PyAV")
+        folder = Path(self.tmp.name)
+        qt_bench.make_audio_clip(folder / "aac.mp4", [i * 1000.0 / 30 for i in range(90)], width=160, height=120, gop=30, b_frames=0, noise_rows=10, seconds=3.2)
+        data = (folder / "aac.mp4").read_bytes()
+        info = mp4_info.read_info(io.BytesIO(data))
+        self.assertEqual(len(info.other_tracks), 1, "the sound track is laid out")
+        self.assertEqual(mp4_info.lost_pictures(info, len(data)).end, None)
+        for fraction in (0.2, 0.4, 0.6, 0.8):
+            length = int(len(data) * fraction)
+            lost = mp4_info.lost_pictures(info, length)
+            flags, end = truth_lost(data, length, open_gop=False)
+            self.assertEqual((list(lost.lost), lost.end), ([int(f) for f in flags], end), fraction)
+
+@unittest.skipUnless(HAVE_AV, "PyAV is needed to cross-check against a decoder")
+class PublicSampleLayout(unittest.TestCase):
+    def test_the_layout_of_every_public_sample_is_where_the_decoders_packets_are_and_nothing_is_lost(self):
+        seen = 0
+        for key in qt_clips.SAMPLE_NAMES:
+            got = sample_bytes(key)
+            if got is None:
+                continue
+            seen += 1
+            data = got[0]
+            info = mp4_info.read_info(io.BytesIO(data))
+            video = [p for p in packets_of(data) if p[5] == "video"]
+            self.assertEqual(list(zip(info.sample_offsets, info.sample_sizes)), [(p[1], p[2]) for p in video], key)
+            lost = mp4_info.lost_pictures(info, len(data))
+            self.assertEqual((lost.count, lost.end, lost.samples_lost), (0, None, 0), key)
+            self.assertEqual(len(info.other_tracks), 1, f"{key}: the recording has one more track (the sound)")
+            for fraction in (0.3, 0.7):
+                length = int(len(data) * fraction)
+                cut = mp4_info.lost_pictures(info, length)
+                flags, end = truth_lost(data, length, False)
+                self.assertEqual((list(cut.lost), cut.end), ([int(f) for f in flags], end), (key, fraction))
+        if not seen:
+            self.skipTest("the public sample recordings are not here (set GAZEWAKE_SAMPLE_ZIP_DIR)")
+
+
+class CutChecksCanFail(unittest.TestCase):
+    """Mutation proofs: with a part of the reader broken in memory, the tests above must notice."""
+
+    def test_a_layout_that_ignores_how_many_samples_a_chunk_holds_is_noticed(self):
+        import unittest.mock as mock
+        sizes = [100, 200, 300, 400]
+        data = mp4(video_trak(durations=((4, 3000),), sizes=sizes, extra_stbl=layout_boxes([(1, 2)], [1000, 5000])))
+        self.assertEqual(list(read(data).sample_offsets), [1000, 1100, 5000, 5300])
+
+        def one_per_chunk(sizes_, stsc, chunks):
+            return array_of([chunks[min(i, len(chunks) - 1)] for i in range(len(sizes_))])
+        with mock.patch.object(mp4_info, "_layout", one_per_chunk):
+            self.assertNotEqual(list(read(data).sample_offsets), [1000, 1100, 5000, 5300])
+
+    def test_a_reader_that_forgets_the_sound_puts_the_end_after_the_half_sample_of_the_sound(self):
+        import unittest.mock as mock
+        sound = video_trak(handler=b"soun", durations=((4, 1000),), sizes=[200] * 4, extra_stbl=one_chunk_each([1100, 1400, 1700, 2000]))
+        data = mp4(video_trak(durations=((4, 3000),), sizes=[100] * 4, key=[1, 3], extra_stbl=one_chunk_each([1000, 1300, 1600, 1900])), sound)
+        self.assertEqual(mp4_info.lost_pictures(read(data), 1750).end, 1700)
+        with mock.patch.object(mp4_info, "_track_extent", lambda buf, a, b: None):
+            self.assertEqual(mp4_info.lost_pictures(read(data), 1750).end, 1900)
+
+
+def array_of(values):
+    from array import array
+    return array("Q", values)
 
 
 class ReaderChecksCanFail(unittest.TestCase):

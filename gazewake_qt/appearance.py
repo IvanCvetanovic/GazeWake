@@ -16,10 +16,16 @@ __all__ = ["prepare_offscreen", "make_app", "ThemeManager", "OFFSCREEN_FONT_DIRS
 OFFSCREEN_FONT_DIRS = ("{WINDIR}/Fonts", "/usr/share/fonts", "/Library/Fonts", "/System/Library/Fonts")
 
 
+OFFSCREEN_SCREEN = "2560x1440"          # the virtual screen of a headless run (see window.screen_infos): the platform's own screen is a fixed 800 x 800
+
+
 def prepare_offscreen() -> None:
     """Call BEFORE the QApplication exists. Selects the headless platform and, because that platform finds no fonts by itself (text would not draw), points it at
-    the system's font folder. Offscreen text is therefore drawn with whatever fonts that folder holds; it is not what a person sees on a real screen."""
+    the system's font folder. Offscreen text is therefore drawn with whatever fonts that folder holds; it is not what a person sees on a real screen. The windows are
+    fitted to a virtual 2560 x 1440 screen (environment variable GAZEWAKE_QT_SCREEN, kept when it is already set), not to the platform's 800 x 800 one: they open at
+    1480 x 940 as they do on a big screen."""
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    os.environ.setdefault("GAZEWAKE_QT_SCREEN", OFFSCREEN_SCREEN)
     if not os.environ.get("QT_QPA_FONTDIR"):
         for d in OFFSCREEN_FONT_DIRS:
             d = d.replace("{WINDIR}", os.environ.get("WINDIR", "C:/Windows")).replace("\\", "/")

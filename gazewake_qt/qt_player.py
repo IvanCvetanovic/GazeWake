@@ -19,8 +19,16 @@ What it does, and why (measured with gazewake_qt/qt_bench.py, see gazewake_qt/RE
   open GOP), refused. A picture is never shown wrongly without a message.
 * A video that Qt cannot open makes the player `failed` (`failure` says why in plain words, `errorOccurred` carries it once): Qt's own error or the status InvalidMedia
   before the first picture (junk, an empty member, no index, a codec its FFmpeg refuses), a source that cannot be read (the zip is gone: the constructor does not raise),
-  or no picture within OPEN_TIMEOUT_MS. Every request that is waiting and every later one is answered `unavailable` and then `settled`; a playing player gets
-  `playingChanged(False)`. A video that opens but lacks pictures (cut short) is not `failed`: each missing picture is `unavailable` after MAX_SEEKS_PER_GOAL seeks.
+  or the open timeout: nothing has been READ from the video for OPEN_TIMEOUT_MS (every read resets it, so a slow but steady disk is not refused), or no picture within
+  OPEN_CAP_MS whatever is read (the sentence says which of the two). Every request that is waiting and every later one is answered `unavailable` and then `settled`; a playing
+  player gets `playingChanged(False)`.
+* A video that is CUT SHORT (the index comes first, the pictures stop: a file that was cut, a zip that was cut after it was loaded) is not `failed`. From the index
+  (`mp4_info.lost_pictures`: where every sample lies, compared with the bytes that exist) the player knows which pictures cannot be shown: a request for one is answered at
+  once, `unavailable` after a plain error ("the video file ends here: it was cut short", also `unavailable_reason(index)`), without a seek and without a timeout; the pictures
+  before the cut keep working exactly. The device given to Qt ends where the part that is complete ends (the first sample of any track that is not completely there), so that
+  Qt sees the end of a video and not half a picture: its demuxer otherwise reports "Demuxing failed" (before the first picture, which would refuse the whole video, or
+  later) and keeps the last pictures of a video with B-frames in its decoder. The rule is conservative: a picture is lost when its own sample or any sample it needs (from
+  the key frame that starts its group of pictures; in a video with an open GOP also the group before) is not there. A cut that leaves no picture refuses the video at once.
 * Time and number come from the export's frame table (`player.FrameTable`, reused). A decoded picture (QVideoFrame) is given its number by its start time: the
   frame of the table that is nearest, if that is within a quarter of the smallest spacing (`match_start`). A picture that matches no frame is counted
   (`stats.unmatched`), reported through `errorOccurred` and is NEVER shown or kept. The first picture after open is frame 0: if the video track starts at another
@@ -72,7 +80,7 @@ from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideo
 
 from . import mp4_info
 from .player import SPEED_MAX, SPEED_MIN, FrameTable, open_source
-from .qt_device import ZipMemberDevice
+from .qt_device import ZipMemberDevice, available_length
 
 __all__ = ["QtMultimediaPlayer", "match_start", "configure_decoding", "process_decoding", "Stats", "ImageCache", "DEFAULT_CACHE_BYTES"]
 
@@ -90,7 +98,9 @@ LAND_WINDOW = 8                      # a picture that arrives after a seek count
 MAX_RETRIES = 6
 MAX_SEEKS_PER_GOAL = 4               # seeks (planned or repeated) for one request; then it is given up with an error
 WATCHDOG_MS = 8000                   # no picture within this time after a seek or a nudge: ask again (an operation on a long group may need seconds)
-OPEN_TIMEOUT_MS = 15000
+OPEN_TIMEOUT_MS = 15000              # the open is declared failed when NOTHING has been read from the video for this long and no picture has arrived (progress counts: every read resets it)
+OPEN_CAP_MS = 300000                 # ... and in any case when no picture has arrived after this long (5 minutes), however much is still being read: a decoder that reads for ever
+CLOCK = time.monotonic               # what the open timeout measures with (a test replaces it by a clock that it advances by hand)
 GATE_TIMEOUT_MS = 2000               # planning waits for the pictures on their way; if they do not come back within this time (a hung converter) it goes on without them
 MAX_IN_FLIGHT = 2                    # while playing, pictures that may wait for the GUI thread; more are dropped (counted) instead of piling up
 EPS_MS = 1e-6
@@ -119,6 +129,15 @@ def _env_mode() -> str:
 def process_decoding() -> str | None:
     """"software" or "hardware" once a player of this process has started (Qt's choice is then fixed for the process), else None."""
     return _PROCESS["mode"]
+
+
+def _span(ms: float) -> str:
+    """A time limit in plain words: '5 minutes', '15 seconds', '0.3 seconds'."""
+    seconds = ms / 1000.0
+    if seconds >= 60 and abs(seconds / 60.0 - round(seconds / 60.0)) < 1e-9:
+        minutes = round(seconds / 60.0)
+        return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    return f"{seconds:g} second{'s' if seconds != 1 else ''}"
 
 
 def match_start(times_ms, start_ms: float, tol_ms: float) -> int | None:
@@ -329,6 +348,10 @@ class QtMultimediaPlayer(QObject):
             self._messages.append(("error", self._failed))
         for text in self._advice.warnings:
             self._messages.append(("warning", text))
+        self._lost: mp4_info.Lost | None = None        # a video that is cut short: which of its pictures cannot be shown (None: the video is whole, or its index does not say)
+        self._device_end: int | None = None            # ... and where the part of it that is complete ends (the device given to Qt stops there: Qt sees a clean end of the video)
+        self._last_playable = self._n - 1              # the last picture that can be shown (a video that is cut short ends on it)
+        self._plan_for_a_cut_video(source)
         gaps = [b - a for a, b in zip(self._table.t, self._table.t[1:])]
         self._tol_ms = max(0.002, min(gaps) / 4.0) if gaps else 1.0
         self._off_ms = 0.0
@@ -359,6 +382,7 @@ class QtMultimediaPlayer(QObject):
         self._skip_positioning = False                 # playing on could not be positioned: go on from where Qt is
         self._speed = 1.0
         self._ready = False
+        self._open_t0 = 0.0                            # when the video was handed to Qt (CLOCK): the open timeout counts from here
         self._closed = False
         self._finish_pending = False
         self._settled = False
@@ -380,8 +404,8 @@ class QtMultimediaPlayer(QObject):
         name = os.path.basename(str(getattr(source, "name", None) or source)) if not callable(source) else "video.mp4"
         self._device: ZipMemberDevice | None = None
         try:
-            self._device = ZipMemberDevice(source)
-        except Exception as e:                                                     # noqa: BLE001 - the zip or file is gone, unreadable, or the source is not one: say so, never raise into the GUI
+            self._device = ZipMemberDevice(source, end=self._device_end, clock=CLOCK)
+        except Exception as e:                                                    # noqa: BLE001 - the zip or file is gone, unreadable, or the source is not one: say so, never raise into the GUI
             if self._failed is None:
                 self._failed = f"The video cannot be read: {str(e) or type(e).__name__}"
                 self._messages.append(("error", self._failed))
@@ -421,10 +445,46 @@ class QtMultimediaPlayer(QObject):
         if self._messages:
             QTimer.singleShot(0, self._flush_messages)                             # nobody is connected yet: the messages go out on the next turn of the event loop
         if self._failed is None:
+            self._open_t0 = CLOCK()
             self._watchdog.start(OPEN_TIMEOUT_MS)
             if _PROCESS["mode"] is None:
                 _PROCESS["mode"] = _env_mode()                                     # Qt reads the choice now, when the first player starts decoding: it is fixed from here
             self._mp.setSourceDevice(self._device, QUrl.fromLocalFile("/" + (name or "video.mp4")))
+
+    def _plan_for_a_cut_video(self, source) -> None:
+        """A video file that ends before its pictures do (it was cut short: the index comes first, the pictures stop): from the index, which pictures are lost, and where the
+        device that Qt reads from must end. Nothing is decoded and Qt is not asked. See `mp4_info.lost_pictures`."""
+        length = available_length(source)
+        if self.info is None or length is None:
+            return
+        lost = mp4_info.lost_pictures(self.info, length)
+        if lost is None or lost.end is None:
+            return
+        self._device_end = lost.end
+        if not lost.count or lost.first is None or lost.first >= self._n:
+            return                                                              # (only the end of the sound is missing, or only rows of the table that the video does not hold)
+        self._lost = lost
+        playable = [j for j in range(min(self._n, lost.pictures)) if not lost.lost[j]]
+        if not playable:
+            if self._failed is None:
+                self._failed = "The video file ends before its first picture: it was cut short."
+                self._messages.append(("error", self._failed))
+            return
+        self._last_playable = playable[-1]
+        seconds = self._table[lost.first] / 1000.0
+        self._messages.append(("warning", f"This video file is cut short: it holds {lost.intact} of its {lost.pictures} pictures, and the pictures from number {lost.first} on "
+                                          f"(about {seconds:.1f} s into the recording) cannot be shown."))
+
+    def _is_lost(self, index: int) -> bool:
+        return self._lost is not None and self._lost.is_lost(index)
+
+    def unavailable_reason(self, index: int) -> str | None:
+        """Why picture `index` can never be shown by this player, in plain words, or None when nothing is known against it (a number that is no picture has none)."""
+        if not 0 <= index < self._n:
+            return None
+        if self._failed is not None:
+            return self._failed
+        return mp4_info.CUT_SHORT if self._is_lost(index) else None
 
     @classmethod
     def from_recording(cls, rec, parent: QObject | None = None, **options) -> "QtMultimediaPlayer":
@@ -783,8 +843,25 @@ class QtMultimediaPlayer(QObject):
             return True
         return False
 
+    def _answer_lost_goals(self) -> None:
+        """A goal that is a request for a picture that the file does not hold (it is cut short) is answered at once: a plain error and `unavailable`, no seek, no waiting
+        for a timeout. It is done here, where a goal becomes the one in progress, and not when the request is made: a request that comes while another one is still being
+        served waits behind it (and is replaced by a newer one), as every request does, so the answers keep their order. Then the newest request that was waiting is served."""
+        while self._goal is not None and self._goal_emit and not self._goal_started and self._is_lost(self._goal):
+            g, self._goal = self._goal, None
+            self.stats.unavailable += 1
+            self._error(f"Picture {g} cannot be shown: {mp4_info.CUT_SHORT}.")
+            self.unavailable.emit(g)
+            self._promote_next()
+
     def _pump(self) -> None:
-        if self._closed or self._failed is not None or not self._ready or self._op == "seek":
+        if self._closed or self._failed is not None:
+            return
+        if self._lost is not None:
+            self._answer_lost_goals()
+            if self._goal is None and not self._ready and not self._intent_play:
+                self._idle()                                                      # (nothing has opened yet and the only request was answered: it is settled)
+        if not self._ready or self._op == "seek":
             return
         if self._jobs_pending > 0 and not self._steady and self._op != "nudge":
             if not self._gate_timer.isActive():
@@ -935,12 +1012,28 @@ class QtMultimediaPlayer(QObject):
         self._steady = False
         self._mp.pause()
 
+    def _check_open(self) -> None:
+        """No picture has arrived yet. The open is declared failed when nothing has been READ from the video for OPEN_TIMEOUT_MS (a video on a slow disk, a USB stick or a
+        mapped network drive that is slow but steady keeps being read and is not refused), or, whatever is read, when OPEN_CAP_MS have passed since the start (a decoder that
+        reads for ever and shows nothing). Else the check is made again when the earlier of the two limits can be reached. The sentence says which of the two happened."""
+        now = CLOCK()
+        read_at = self._device.last_read if self._device is not None else self._open_t0
+        idle_ms = (now - max(self._open_t0, read_at)) * 1000.0
+        elapsed_ms = (now - self._open_t0) * 1000.0
+        if idle_ms >= OPEN_TIMEOUT_MS:
+            self._fail(f"The video did not start: nothing was read from it for {_span(OPEN_TIMEOUT_MS)} and no picture arrived. It may be damaged, cut short, on a disk that "
+                       f"has stopped answering, or in a format that Qt Multimedia cannot play.")
+        elif elapsed_ms >= OPEN_CAP_MS:
+            self._fail(f"The video did not start: no picture arrived within {_span(OPEN_CAP_MS)}, although it was still being read. It may be damaged or in a format that "
+                       f"Qt Multimedia cannot play.")
+        else:
+            self._watchdog.start(max(1, int(min(OPEN_TIMEOUT_MS - idle_ms, OPEN_CAP_MS - elapsed_ms))))
+
     def _on_watchdog(self) -> None:
         if self._closed or self._failed is not None:
             return
         if not self._ready:
-            self._fail(f"The video did not start: no picture arrived within {OPEN_TIMEOUT_MS / 1000:g} seconds. It may be damaged, cut short, or in a format that "
-                       f"Qt Multimedia cannot play.")
+            self._check_open()
             return
         self.stats.timeouts += 1
         g = self._goal
@@ -981,7 +1074,7 @@ class QtMultimediaPlayer(QObject):
         if self._op == "nudge" and idx >= self._nudge_hi:                        # the run forward is over: stop Qt NOW (not when the converted picture is back)
             self._nudge_over(idx)
         lo, hi = self._want
-        convert = lo <= idx <= hi
+        convert = lo <= idx <= hi and not self._is_lost(idx)                       # (a picture of a cut video that lies beyond what exists is never shown or kept, whatever Qt makes of it)
         if convert and self._steady and self._passed_over(idx):
             convert = False                                                  # playing on: Qt delivers pictures that were shown before, they are passed over (not worth a conversion)
         if convert and self._steady and self._pending >= MAX_IN_FLIGHT:      # playing, and the converter or the GUI thread is behind: drop this one
@@ -1154,7 +1247,7 @@ class QtMultimediaPlayer(QObject):
         was_playing = self._intent_play
         self._steady = False
         self._at_end = True
-        last = self._n - 1
+        last = self._last_playable                                              # (the end of a video that is cut short is the last picture that exists)
         if was_playing:
             self._intent_play = False
             self.playingChanged.emit(False)

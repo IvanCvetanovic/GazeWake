@@ -9,29 +9,49 @@ about 140,000 times a second for ever, and `QMediaPlayer`'s destructor, hence `c
 """
 from __future__ import annotations
 
+import os
 import threading
+import time
 
 from PySide6.QtCore import QIODevice, QObject
 
 from .player import DEFAULT_READ_BUFFER, open_source
 
-__all__ = ["ZipMemberDevice"]
+__all__ = ["ZipMemberDevice", "available_length"]
+
+
+def available_length(source) -> int | None:
+    """How many bytes of the video exist right now: for a stored member of a zip its size, but never more than the zip file still holds after the member's start (a zip that
+    was cut after the recording was loaded); for a plain path the size of the file; None for anything else (a callable) or when the file cannot be asked."""
+    if callable(source):
+        return None
+    try:
+        if hasattr(source, "zip_path") and hasattr(source, "offset"):
+            return max(0, min(int(source.size), os.path.getsize(source.zip_path) - int(source.offset)))
+        return os.path.getsize(source)
+    except (OSError, TypeError, ValueError):
+        return None
 
 
 class ZipMemberDevice(QIODevice):
     """`ZipMemberDevice(member)` where `member` is a `zipmember.StoredMember` (or anything `player.open_source` takes: a plain video path too).
-    Random access (seekable), not sequential, opened read-only and unbuffered (the reader below it has the 256 KB buffer)."""
+    Random access (seekable), not sequential, opened read-only and unbuffered (the reader below it has the 256 KB buffer).
 
-    def __init__(self, member, parent: QObject | None = None, *, buffer_size: int = DEFAULT_READ_BUFFER):
+    `end`: the device ends there (a video that is cut short: the part that is complete; Qt then sees a clean end of the video instead of half a picture). `clock`: what
+    `last_read` is stamped with (time.monotonic; a test passes its own)."""
+
+    def __init__(self, member, parent: QObject | None = None, *, buffer_size: int = DEFAULT_READ_BUFFER, end: int | None = None, clock=None):
         super().__init__(parent)
         self._lock = threading.Lock()
+        self._clock = clock or time.monotonic
         self._file = open_source(member, buffer_size)
         self._file.seek(0, 2)
-        self._size = self._file.tell()
+        self._size = self._file.tell() if end is None else max(0, min(self._file.tell(), int(end)))
         self._file.seek(0)
         self._pos = 0
         self.bytes_read = 0
         self.reads = 0
+        self.last_read = self._clock()                             # when bytes were last handed to Qt (the open timeout of the player counts progress, not time): set by Qt's thread
         self.failed = False                                        # a read failed (the zip went away): the backend sees -1
         self.open(QIODevice.OpenModeFlag.ReadOnly | QIODevice.OpenModeFlag.Unbuffered)
 
@@ -73,6 +93,8 @@ class ZipMemberDevice(QIODevice):
             self._pos += len(data)
             self.bytes_read += len(data)
             self.reads += 1
+            if data:
+                self.last_read = self._clock()
             return data
 
     def writeData(self, data) -> int:                               # read-only: nothing can be written into the zip

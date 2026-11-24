@@ -39,14 +39,20 @@ class PanelBody(QWidget):
 class DockTitleBar(QWidget):
     """The title bar of a dock: the title, a button that floats or re-docks the panel (the undock icon) and a close button. A dock with this widget draws its
     own frame when it floats (so it matches the theme instead of the operating system's title bar). Dragging the bar still moves the dock (it passes the mouse
-    events on to the dock), and a double click floats or docks it."""
+    events on to the dock), and a double click floats or docks it. The compact layout of a small screen makes every bar slimmer (`set_compact`)."""
+
+    NORMAL_H, COMPACT_H = 32, 24
+
+    def set_compact(self, compact: bool) -> None:
+        """A slimmer bar (24 instead of 32 pixels) for the compact layout: three docked panels one above the other give back 24 pixels of height on a small screen."""
+        self.setFixedHeight(self.COMPACT_H if compact else self.NORMAL_H)
 
     def __init__(self, dock: QDockWidget):
         super().__init__(dock)
         self.dock = dock
         self.setObjectName("DockTitle")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedHeight(32)
+        self.setFixedHeight(self.NORMAL_H)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(theme.SPACING[2], 0, theme.SPACING[0] + 2, 0)
         lay.setSpacing(2)

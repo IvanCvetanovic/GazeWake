@@ -24,7 +24,7 @@ from array import array
 from collections import Counter
 from dataclasses import dataclass, field
 
-__all__ = ["Mp4Error", "Mp4Info", "Sps", "Advice", "read_info", "parse_sps", "decoding_advice", "MAX_MOOV"]
+__all__ = ["Mp4Error", "Mp4Info", "Sps", "Advice", "Lost", "read_info", "parse_sps", "decoding_advice", "lost_pictures", "CUT_SHORT", "MAX_MOOV"]
 
 MAX_MOOV = 256 * 1024 * 1024
 HIGH_PROFILES = frozenset((100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135))
@@ -240,6 +240,10 @@ class Mp4Info:
     fragmented: bool = False
     tracks: int = 0                                     # tracks of the file (all kinds)
     notes: list = field(default_factory=list)           # plain sentences about what could not be read
+    sample_offsets: "array | None" = field(default=None, repr=False)    # where each sample (picture, in stream order) starts in the file; None: the index has no readable sample layout
+    sample_sizes: "array | None" = field(default=None, repr=False)      # how many bytes each sample has
+    shown_order: "array | None" = field(default=None, repr=False)       # reordered video only: the stream position of the picture that is shown n-th (None: the same order)
+    other_tracks: list = field(default_factory=list, repr=False)        # (offsets, sizes) of the samples of every other track whose tables could be read (sound ...): see `lost_pictures`
 
     def key_frame_indices(self) -> list[int]:
         """0-based stream positions of the key frames."""
@@ -399,6 +403,9 @@ def _parse_stsd(buf: bytes, a: int, b: int, info: Mp4Info) -> None:
 def _parse_stbl(buf: bytes, a: int, b: int, info: Mp4Info) -> None:
     ctts: list = []
     has_stss = False
+    sizes: array | None = None
+    stsc: list | None = None
+    chunks: array | None = None
     for typ, ba, bb in _children(buf, a, b):
         if typ == "stsd":
             _parse_stsd(buf, ba, bb, info)
@@ -418,8 +425,21 @@ def _parse_stbl(buf: bytes, a: int, b: int, info: Mp4Info) -> None:
             info.picture_count = count
             if size == 0 and ba + 12 + 4 * count > bb:
                 raise Mp4Error("The video's sample sizes (stsz) are cut off.")
+            sizes = array("Q", struct.unpack_from(f">{count}I", buf, ba + 12)) if size == 0 else array("Q", [size]) * count
         elif typ == "stz2":
             info.picture_count = struct.unpack_from(">I", buf, ba + 8)[0]
+            sizes = _compact_sizes(buf, ba, bb, info.picture_count)
+        elif typ == "stsc":
+            n = struct.unpack_from(">I", buf, ba + 4)[0]
+            if ba + 8 + 12 * n > bb:
+                raise Mp4Error("The video's sample-to-chunk table (stsc) is cut off.")
+            stsc = [struct.unpack_from(">III", buf, ba + 8 + 12 * i) for i in range(n)]
+        elif typ in ("stco", "co64"):
+            n = struct.unpack_from(">I", buf, ba + 4)[0]
+            width = 4 if typ == "stco" else 8
+            if ba + 8 + width * n > bb:
+                raise Mp4Error(f"The video's chunk offsets ({typ}) are cut off.")
+            chunks = array("Q", struct.unpack_from(f">{n}{'I' if width == 4 else 'Q'}", buf, ba + 8))
         elif typ == "stss":
             n = struct.unpack_from(">I", buf, ba + 4)[0]
             if ba + 8 + 4 * n > bb:
@@ -428,6 +448,71 @@ def _parse_stbl(buf: bytes, a: int, b: int, info: Mp4Info) -> None:
             has_stss = True
     info.all_key = not has_stss and bool(info.picture_count)        # no stss box: every sample is a sync sample
     _order(info, ctts)
+    if sizes is not None and stsc is not None and chunks is not None:
+        offsets = _layout(sizes, stsc, chunks)
+        if isinstance(offsets, str):
+            info.notes.append(offsets)
+        else:
+            info.sample_offsets, info.sample_sizes = offsets, sizes
+
+
+def _compact_sizes(buf: bytes, a: int, b: int, count: int):
+    """The sizes of a compact sample size box (stz2: 4, 8 or 16 bits each), or None when the box is not readable."""
+    field_size = buf[a + 7]
+    if field_size not in (4, 8, 16) or a + 12 + (count * field_size + 7) // 8 > b:
+        return None
+    raw = buf[a + 12:b]
+    if field_size == 16:
+        return array("Q", struct.unpack_from(f">{count}H", raw, 0))
+    if field_size == 8:
+        return array("Q", list(raw[:count]))
+    return array("Q", [(raw[i >> 1] >> (4 if i % 2 == 0 else 0)) & 15 for i in range(count)])
+
+
+def _layout(sizes: array, stsc: list, chunks: array) -> "array | str":
+    """Where every sample lies in the file (an array of offsets, one per sample) from the sample-to-chunk table, the chunk offsets and the sample sizes. A table that
+    does not add up (the chunks do not hold all the samples, or a chunk is missing) gives a plain sentence instead; nothing is guessed."""
+    count = len(sizes)
+    offsets = array("Q")
+    for i, (first, per, _desc) in enumerate(stsc):
+        last = stsc[i + 1][0] - 1 if i + 1 < len(stsc) else len(chunks)             # the chunks first..last (1-based) hold `per` samples each
+        if first < 1 or last < first - 1 or last > len(chunks):
+            return "The video's sample-to-chunk table does not fit its chunk offsets, so where its pictures lie in the file is not known."
+        for c in range(first, last + 1):
+            pos = chunks[c - 1]
+            for _ in range(per):
+                if len(offsets) >= count:
+                    break
+                offsets.append(pos)
+                pos += sizes[len(offsets) - 1]
+    if len(offsets) != count:
+        return "The video's chunk table does not hold all of its pictures, so where they lie in the file is not known."
+    return offsets
+
+
+def _track_extent(buf: bytes, a: int, b: int):
+    """(offsets, sizes) of every sample of a track that is not the video (its stbl is at `a`..`b`), or None when its tables cannot be read: only used to know where
+    the first sample that is not completely in the file starts."""
+    sizes = stsc = chunks = None
+    try:
+        for typ, ba, bb in _children(buf, a, b):
+            if typ == "stsz":
+                size, count = struct.unpack_from(">II", buf, ba + 4)
+                sizes = array("Q", struct.unpack_from(f">{count}I", buf, ba + 12)) if size == 0 else array("Q", [size]) * count
+            elif typ == "stz2":
+                sizes = _compact_sizes(buf, ba, bb, struct.unpack_from(">I", buf, ba + 8)[0])
+            elif typ == "stsc":
+                n = struct.unpack_from(">I", buf, ba + 4)[0]
+                stsc = [struct.unpack_from(">III", buf, ba + 8 + 12 * i) for i in range(n)]
+            elif typ in ("stco", "co64"):
+                n = struct.unpack_from(">I", buf, ba + 4)[0]
+                chunks = array("Q", struct.unpack_from(f">{n}{'I' if typ == 'stco' else 'Q'}", buf, ba + 8))
+    except (struct.error, Mp4Error):
+        return None
+    if sizes is None or stsc is None or chunks is None:
+        return None
+    offsets = _layout(sizes, stsc, chunks)
+    return None if isinstance(offsets, str) else (offsets, sizes)
 
 
 def _order(info: Mp4Info, ctts: list) -> None:
@@ -456,6 +541,7 @@ def _order(info: Mp4Info, ctts: list) -> None:
     info.reordered = any(pts[i + 1] < pts[i] for i in range(n - 1))
     if not info.reordered:
         return
+    info.shown_order = array("q", sorted(range(n), key=pts.__getitem__))
     keys = info.key_frame_indices()
     bound = keys[1:] + [n]
     lead = 0
@@ -498,10 +584,20 @@ def read_info(f) -> Mp4Info:
             info.fragmented = True
         elif typ == "trak":
             info.tracks += 1
-            if done:
+            if done:                                            # (a track after the video: only where its samples lie is wanted, for `lost_pictures`)
+                try:
+                    stbl = _parse_track(moov, a, b)[3]
+                    extent = _track_extent(moov, *stbl) if stbl else None
+                except (Mp4Error, struct.error):
+                    extent = None
+                if extent:
+                    info.other_tracks.append(extent)
                 continue
             handler, tk, md, stbl = _parse_track(moov, a, b)
             if handler != "vide" or stbl is None:
+                extent = _track_extent(moov, *stbl) if stbl else None
+                if extent:
+                    info.other_tracks.append(extent)
                 continue
             done = True
             if md:
@@ -521,6 +617,88 @@ def read_info(f) -> Mp4Info:
     if info.sps is not None and info.sps.width:
         info.width, info.height = info.sps.width, info.sps.height   # the coded and cropped size of the pictures: what the decoder delivers
     return info
+
+
+# --------------------------------------------------------------------------------------------------------- a video that was cut short
+CUT_SHORT = "the video file ends here: it was cut short"
+
+
+@dataclass
+class Lost:
+    """Which pictures of a video that is cut short can never be shown, found from the index alone (no picture is decoded). `lost[n]` is 1 for picture n (its number in
+    the shown order, which is its row in the frame table) when it cannot be decoded from the bytes that exist."""
+    length: int                                         # the bytes of the video that exist
+    lost: bytearray                                     # one byte per picture: 1 = cannot be shown
+    count: int = 0                                      # how many pictures cannot be shown
+    first: int | None = None                            # the lowest number among them
+    samples_lost: int = 0                               # samples (of any track) whose bytes are not all in the file
+    end: int | None = None                              # where the part that is complete ends: the start of the first sample of any track that is not completely in the file
+                                                        # (None: the video is whole). A reader that stops here sees the end of a video, never half a sample.
+
+    def is_lost(self, picture: int) -> bool:
+        return 0 <= picture < len(self.lost) and self.lost[picture] == 1
+
+    @property
+    def pictures(self) -> int:
+        return len(self.lost)
+
+    @property
+    def intact(self) -> int:
+        return len(self.lost) - self.count
+
+    @property
+    def last_intact(self) -> int | None:
+        """The highest picture number that can be shown (None when none can)."""
+        for n in range(len(self.lost) - 1, -1, -1):
+            if self.lost[n] == 0:
+                return n
+        return None
+
+
+def lost_pictures(info: Mp4Info | None, length: int) -> Lost | None:
+    """The pictures that cannot be shown because their bytes (or the bytes of a picture that they need) lie beyond the first `length` bytes of the video; None when the
+    index does not say where the pictures lie (no sample layout, a fragmented file) so nothing can be said. A video that is whole gives a `Lost` with `count` 0 and
+    `end` None.
+
+    `end` is the start of the first sample of ANY track (pictures and sound) that is not completely inside the first `length` bytes. A picture counts as present when its
+    sample ends at or before `end`, so the pictures and the reader that stops at `end` cannot disagree. The result is CONSERVATIVE: a picture is lost when its own sample is
+    not present, or when any sample from the key frame that starts its group of pictures up to it, in stream order, is not present (the decoder needs them in that order,
+    so B-frames are covered: a B-frame stored after the picture it follows needs only what comes before it in the stream); in a video with an open GOP (pictures shown before
+    the key frame they follow) also every sample of the group before. A picture whose samples are all present is NOT promised to be shown by every decoder."""
+    if info is None or info.sample_offsets is None or info.sample_sizes is None:
+        return None
+    n = len(info.sample_offsets)
+    offsets, sizes = info.sample_offsets, info.sample_sizes
+    incomplete = [i for i in range(n) if offsets[i] + sizes[i] > length]
+    samples_lost = len(incomplete)
+    starts = [offsets[i] for i in incomplete]
+    for other_offsets, other_sizes in info.other_tracks:
+        bad = [other_offsets[i] for i in range(len(other_offsets)) if other_offsets[i] + other_sizes[i] > length]
+        samples_lost += len(bad)
+        starts.extend(bad)
+    if not starts:
+        return Lost(length=length, lost=bytearray(n))
+    end = min(starts)
+    present = bytearray(1 if offsets[i] + sizes[i] <= end else 0 for i in range(n))
+    keys = info.key_frame_indices()
+    if not keys or keys[0] != 0:
+        keys = [0] + keys                               # (a stream that does not start with a key sample: the first group starts at the first sample)
+    ends = keys[1:] + [n]
+    decodable = bytearray(n)
+    previous_whole = True
+    for k, stop in zip(keys, ends):
+        run = previous_whole if info.leading_pictures else True
+        for s in range(k, min(stop, n)):
+            run = run and bool(present[s])
+            decodable[s] = 1 if run else 0
+        previous_whole = bool(all(present[k:stop]))
+    if info.shown_order is not None:
+        lost = bytearray(1 - decodable[s] for s in info.shown_order)
+    else:
+        lost = bytearray(1 - d for d in decodable)
+    count = sum(lost)
+    first = lost.find(1) if count else -1
+    return Lost(length=length, lost=lost, count=count, first=first if first >= 0 else None, samples_lost=samples_lost, end=end)
 
 
 # --------------------------------------------------------------------------------------------------------- what to do about it

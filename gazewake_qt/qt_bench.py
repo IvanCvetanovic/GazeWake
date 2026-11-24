@@ -78,13 +78,13 @@ def log(*args) -> None:
 
 
 # --------------------------------------------------------------------------------------------------------- clips
-def make_audio_clip(path, pts_ms, *, width: int, height: int, gop: int, b_frames: int, noise_rows: int, seconds: float) -> None:
-    """Like makeclip.make_clip, plus a mono AAC track (a quiet sine) that is as long as the video."""
+def make_audio_clip(path, pts_ms, *, width: int, height: int, gop: int, b_frames: int, noise_rows: int, seconds: float, sample_rate: int = 48000) -> None:
+    """Like makeclip.make_clip, plus a mono AAC track (a quiet sine) that is as long as the video. `sample_rate`: 48000 by default; the recordings of the study have 44100."""
     background = makeclip._gradient(width, height)
     den = makeclip.TIME_BASE_DEN
     ticks = [round(t * den / 1000.0) for t in pts_ms]
     tb = Fraction(1, den)
-    rate = 48000
+    rate = int(sample_rate)
     with av.open(str(path), "w", options={"movflags": "faststart"}) as out:
         vs = out.add_stream("libx264", rate=30)
         vs.width, vs.height, vs.pix_fmt, vs.time_base = width, height, "yuv420p", tb
@@ -128,7 +128,7 @@ def make_clip_files(folder: Path, name: str, spec: dict | None = None) -> dict:
     t = time.perf_counter()
     mp4 = folder / f"{name}.mp4"
     if s.get("audio"):
-        make_audio_clip(mp4, pts, width=s["w"], height=s["h"], gop=s["gop"], b_frames=s["b"], noise_rows=s["noise"], seconds=pts[-1] / 1000.0 + 0.5)
+        make_audio_clip(mp4, pts, width=s["w"], height=s["h"], gop=s["gop"], b_frames=s["b"], noise_rows=s["noise"], seconds=pts[-1] / 1000.0 + 0.5, sample_rate=s.get("audio_rate", 48000))
     else:
         makeclip.make_clip(mp4, pts, width=s["w"], height=s["h"], gop=s["gop"], b_frames=s["b"], noise_rows=s["noise"])
     zp = folder / f"{name}.zip"

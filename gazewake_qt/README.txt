@@ -3,7 +3,14 @@
 A native desktop front end for GazeWake (PySide6). It is a prototype kept apart from the shipped program: nothing under `gazewake/` imports it and it is not part of the release zip.
 It reads an eye-tracker export (a zip) through the existing `gazewake` code (`data.py`), plays the scene video frame by frame and shows the gaze on it in one window with dockable panels.
 
-## Status 2026-11-23 (read this first)
+## Status 2026-11-24 (read this first)
+
+Round 4 (2026-11-24) added marks, the map, the window fitting and the decoder leftovers; every Qt test file passes on made-up recordings and the public samples (long 46, spike 144, marks 81, map 92,
+display 56, player failures 61 with 7 skipped, mp4 82 with 4 skipped, close on the real platform 14, decoder 88 with the public samples). The Qt Multimedia player was also run headless (no window, no
+frame saved) on four of the owner's own recordings (Pupil Cloud exports, H.264 Main 1600x1200, about 30 fps, sound track): 344 pictures per recording judged against PyAV pixels, none wrong; one run
+used the real Windows platform plugin and ended normally. A window with the Qt Multimedia player has not yet been shown on a real desktop with one of those recordings.
+
+### Status 2026-11-23
 
 The window (one main window with dockable panels, light / dark / system theme) plays the video with the Qt Multimedia player when it can, else with PyAV (`player_factory.auto_order()`;
 choose by hand with `--player pyav|qtmm` or the environment variable GAZEWAKE_PLAYER). Qt Multimedia is the player that could be shipped (LGPL, signed by The Qt Company Oy); PyAV carries
@@ -22,13 +29,24 @@ What the window does now (tested on made-up recordings and the public PyNeon sam
 - The second video dock is saved in the layout, the window place is restored, the overlay colours follow the theme, and "follow the system" theme works.
 
 Known problems (the independent re-check of the decoder on 2026-11-23 found the accuracy gate sound: 86 runs, 49,724 pictures, none wrong):
-- A video that opens but is cut short (a truncated zip member) plays as far as it goes; every picture beyond it is answered `unavailable`, but only after 4 seeks of 8 s each (about 32 s),
-  and Qt's "Demuxing failed" is not used to answer sooner. A video that Qt cannot open at all (junk, empty, no index) is answered at once (see "close() on the real Windows platform").
-- Qt's own error before the first picture and the 15 s open timeout both make the player failed for good: a video that needs more than 15 s to open (a huge zip on a slow share) is
-  refused, where PyAV would still open it. Tested on made-up clips and the public samples only.
+- Qt's own error before the first picture still makes the player failed for good, and the owner has not accepted that (see "Videos that are cut short, the open timeout, Qt's own verdict
+  and sound"). A video that Qt cannot open at all (junk, empty, no index, a codec it has no decoder for) is answered at once.
+- 10 bit H.264 opens in Qt but no picture could be shown: in the one test made (a request for picture 3) the player was not `failed` and the request was answered `unavailable`; the other pictures
+  were not tried and the cause (the pictures cannot be converted to a QImage) was not looked at. It was found while looking for videos that only Qt can refuse and is not handled.
+- A video that is cut short is only recognised from its index, so only when the index (moov) is whole; the index of a fragmented MP4 does not hold the pictures, and such a video behaves as
+  it did before. With the index first and whole the cut part is answered at once and the rest plays exactly (the player was tested on made-up clips; the layout and the rule of what is lost
+  were also checked on the index of the public samples; the owner's own recordings were never looked at).
 - Every H.265 video is decoded by software and shown with a note that its colour range is not read: `mp4_info.py` does not parse H.265 parameter sets (see "Choosing hardware or software decoding").
-- On a large display scaling the window can be bigger than the screen and the timeline cut off; the second monitor and Linux / macOS were never tried (one screen, no other machines).
-- There are no marks, no map and no analysis panels yet: the vertical slice is not done.
+- Window size: the window now fits the screen at the scalings and sizes that the tests try (tests/test_qt_display.py; a compact layout for small screens), but the independent check found a band
+  that the tests missed: at 1920x1080 with 125 % scaling (a 1536x816 area) and at 1600x900 the timeline rows are cut by about 55 px in the standard layout, and the playback bar's minimum width keeps
+  1280x720 and 1366x768 at 200 % from fitting. The second monitor, a screen that is unplugged while the program runs and a change of the Windows scale at run time are tested with fake
+  screen lists only; a 4K laptop at 200 %, Linux and macOS were never tried (one screen, no other machines).
+- Marks (hand notes on the timeline, kept in the same annotation file as the browser viewer) and a map (the GPS route without map tiles, from a GPX file) exist since 2026-11-24, see below. Known
+  problems of the independent checks: two windows saving within the same few milliseconds can still lose a mark silently (the stamp check only protects saves that follow each other; the fix is a
+  file lock in the shipped annotation store, not done yet); text typed into the Marks form and not confirmed is lost when the window is closed; the CSV clock columns are in UTC while the browser
+  viewer uses its default zone; with "follow" on the map cannot be panned; at 125 % and 150 % scaling the last pixel row and column of the map may be unpainted; the GPS speed signal does not appear
+  when a GPX is attached after the window is open; there is no shift field for a route whose phone clock is off. There are no analysis panels yet (areas of interest, stimulus, face, voice, survey,
+  comparison, live, statistics): the vertical slice is the video, the gaze, the timeline, the marks and the map.
 
 Fixed on 2026-11-23: the regression test of failure 1 of the Qt Multimedia player, in class FailuresOfTheIndependentCheck of tests/test_qt_decoder.py:
 
@@ -38,6 +56,10 @@ was racy: its injected late pause of Qt could fire after the player's newer play
 independent check, 2 of 3 again on 2026-11-23) and passed in the whole file. The injection now models what Qt does (see "Tests"); the fixed player passes it 20 of 20 alone in each decoding
 mode, and the old player of commit eba8b8b~1 fails it 10 of 10 in each, by the real fault (hundreds of seeks, no picture in 8 s). Also new: a real open-GOP clip (`open_gop_like`) and an
 H.265 clip (`hevc_like`) in the tests.
+
+Fixed in the decoder leftovers round (2026-11-23, see "Videos that are cut short, the open timeout, Qt's own verdict and sound"): a cut-short video answers its missing pictures at once and
+its intact part keeps working exactly; the open timeout counts progress (nothing read for 15 s) and has a cap of 5 minutes; the Qt-error path has tests that fail when Qt's verdict is ignored; what
+the player does with sound is written down and tested.
 
 ## close() on the real Windows platform, and videos that Qt cannot open (2026-11-23)
 
@@ -63,23 +85,103 @@ SECOND HANG, found on the way (offscreen too): a zip that is CUT after the recor
 for that thread: close() never returned. The device now shrinks its own size to what really exists, so Qt sees a proper end of file; the request is answered `unavailable` and close() returns.
 
 VIDEOS THAT QT CANNOT OPEN: before, `failed` stayed False and nothing was answered (Qt's errorOccurred and InvalidMedia were only passed on; a 15 s message said "did not start"). Now Qt's
-own verdict before the first picture (error or InvalidMedia), a source that cannot be read (the zip is gone: the constructor used to raise), or no picture within OPEN_TIMEOUT_MS makes the
-player `failed` with a plain reason (`failure`, one `errorOccurred`); every waiting and every later request is answered `unavailable` then `settled`; a playing player gets
+own verdict before the first picture (error or InvalidMedia), a source that cannot be read (the zip is gone: the constructor used to raise), or the open timeout (first version: no picture
+within 15 s; now see "THE OPEN TIMEOUT" below) makes the player `failed` with a plain reason (`failure`, one `errorOccurred`); every waiting and every later request is answered `unavailable` then `settled`; a playing player gets
 `playingChanged(False)`. Measured on this PC: junk bytes, an empty member, a file with a header but no index, a codec that Qt's FFmpeg refuses (uncompressed video in a QuickTime file) are
-reported by Qt itself (no timeout needed); a video that Qt never answers is covered by the open timeout (simulated). A video that opens but is cut short (30 % and 90 % of an MP4 whose
-index is first) is not refused as a whole: the pictures that exist play, each missing one is `unavailable` after the seek limit. An MP4 whose index (moov) is at the END plays fine and
+reported by Qt itself (no timeout needed); a video that Qt never answers is covered by the open timeout (simulated). A video that opens but is cut short is not refused as a whole (see
+"Videos that are cut short ..."). An MP4 whose index (moov) is at the END plays fine and
 is not refused. A deflated member, a missing video member and two videos are refused by the loader (data.load) with a plain sentence before any player exists. The PyAV player was not
-touched. Two behaviour changes the owner has not yet accepted: the 15 s open timeout is permanent, and any Qt error before the first picture is fatal.
+touched. Two behaviour changes the owner has not yet accepted: the open timeout (now counted by progress, with a cap, see below), and that any Qt error before the first picture is fatal.
 
 Tests: `tests/test_qt_close_real.py` runs `gazewake_qt/close_probe.py` as a child process with the real platform plugin (no window is shown: a QGuiApplication, and the main window made
 with WA_DontShowOnScreen), 25 s hard limit per child, killed by process id on overrun (a timeout FAILS), skipped with the reason printed when only the offscreen platform is available.
 `tests/test_qt_player_failures.py` holds the failure cases (offscreen, in-process, bounded waits; the cut-zip close runs in a child with a 40 s limit). Run the first one against the
 committed code of eba8b8b with GAZEWAKE_QT_PACKAGE_ROOT pointing at a copy of that package: it fails within its limits (22 child timeouts in 13 tests) and does not hang. On the fixed
 code it made 1,910 consecutive open-to-close cycles (independent check) and 14 of 14 tests passed on an idle PC (30.8 s, run by the owner of the session on 2026-11-23).
-Weak spots found by the independent check, not yet fixed: the Qt-error path is covered by few tests (ignoring Qt's verdict in memory still passes 15 of 16 of them, because they shrink the
-open timeout); the "closing the window stops the decoder thread" checks look at the converter QThread only since `selftest.player_threads` was added; the two `close()` branches without a
-QCoreApplication and the `weakref.finalize` path off the real platform are untested.
+Weak spots found by the independent check: the Qt-error path was covered by few tests (ignoring Qt's verdict in memory passed 15 of 16 of them, because they shrank the open timeout): fixed, see
+"Videos that are cut short ...". Not yet fixed: the "closing the window stops the decoder thread" checks look at the converter QThread only since `selftest.player_threads` was added; the two `close()`
+branches without a QCoreApplication and the `weakref.finalize` path off the real platform are untested.
 Still unproven: other GPUs and drivers, other Windows builds, Linux, macOS, a second monitor, a real (shown) window, idle-PC timings.
+
+## Videos that are cut short, the open timeout, Qt's own verdict and sound (decoder leftovers, 2026-11-23)
+
+CUT SHORT. A video file whose index (moov) is whole and in front but whose pictures stop (the mp4 was cut before it was zipped; or the zip was cut after the recording was loaded:
+`qt_device.available_length` takes what the zip file still holds into account) used to be answered picture by picture by Qt: every picture beyond the cut took 4 seeks of 8 s (about 32 s) to
+be given up, and Qt's demuxer, which reads the half sample at the end of the file, reports "Demuxing failed" / "Invalid data found when processing input". Measured on this PC with made-up
+320 x 240 clips and the committed player (default decoding, one run each, so read it as what was seen): `cloud_like` cut at 60 % was refused AS A WHOLE (`failed`, "Demuxing failed" came before
+the first picture); in the clips with B-frames (`cloud_like_b`, `open_gop_like`) the last two pictures in front of the cut (for example 69 and 71 of a cut at 60 %) were never delivered, which is
+most likely because the decoder holds the last pictures of a video with B-frames for re-ordering and Qt does not flush it after the error (an inference, not shown directly: the two missing
+pictures match the re-ordering depth of 2 that these clips declare, and ending the device on a sample boundary makes them arrive); `neon_like` (cut at 30 and 90 %) played as far as it went.
+What is done now:
+- `mp4_info.read_info` also reads where every sample lies (`sample_offsets`, `sample_sizes`: stsz or stz2, stsc and stco or co64; `other_tracks` holds the same for the sound and every other
+  track) and `mp4_info.lost_pictures(info, length)` turns that and the number of bytes that exist into a `Lost`: `end` is the start of the first sample of ANY track that is not completely
+  inside those bytes (None: the video is whole), and `lost[n]` is 1 for picture n (its number in the shown order, its row in the frame table). The rule is CONSERVATIVE: a picture is lost
+  when its own sample is not completely in front of `end`, or when any sample from the key frame that starts its group of pictures up to it (in stream order) is not; so a B-frame, which is
+  stored after the pictures it needs, is covered, and in a video with leading pictures (an open GOP) also every sample of the group before is needed. It is NOT a promise that every picture
+  that is not lost is delivered by every decoder. A layout that does not add up (the chunks do not hold all the samples) gives no layout and a note; nothing is guessed. A fragmented MP4 has
+  none (its pictures are not in the index): nothing is known about it, so it behaves as before.
+- The layout was compared with PyAV's packet positions and sizes on 15 whole files: the six recipes of `qt_clips` (neon_like, cloud_like, cloud_like_b, open_gop_like, hevc_like, full_range_like),
+  a clip with an AAC track, a clip at constant frame rate, a remux with the index last, and the five public samples; all equal, nothing lost in any (`tests/test_mp4_info.py` runs six of these, and the
+  samples when GAZEWAKE_SAMPLE_ZIP_DIR is set). On copies cut at 30, 60 and 90 % the lost pictures equal what a second implementation of the rule gets from PyAV's packets
+  (`CutVideosAgainstPyAV`).
+- `qt_player.py`: a request for a lost picture is answered at once, where a request becomes the goal in progress (`_answer_lost_goals`, called from `_pump`; so it keeps its place behind the
+  request that is still being served and is replaced by a newer one like any other): an error with the plain reason ("Picture N cannot be shown: the video file ends here: it was cut short."),
+  then `unavailable(N)`, then `settled`; no seek, no timeout (`stats.seeks` and `stats.timeouts` do not move; the tests assert that, and a bound of 3 s per request that only bounds a failure). The
+  reason is also `player.unavailable_reason(index)`; the signal `unavailable(int)` is unchanged. A player that is playing goes on playing; at the cut the end of the video is the last picture
+  that exists (`_last_playable`): it stays on the screen, `playingChanged(False)` and `finished` come. A lost picture is never converted or kept, whatever Qt delivers. A warning ("This video
+  file is cut short: it holds N of its M pictures, and the pictures from number K on (about S s into the recording) cannot be shown.") is sent once at open. A cut that leaves no picture refuses the
+  video at once ("The video file ends before its first picture: it was cut short.").
+- The device given to Qt (`ZipMemberDevice(source, end=...)`) ends at `Lost.end`: Qt then sees the end of a video, not half a picture, delivers everything that can be decoded (also the last pictures of
+  a video with B-frames) and reports no error (the tests assert that no text but the player's own reason reaches `errorOccurred` while a cut video is used). With the mutant in memory that does not end the
+  device there (`no_device_end`), 11 of the 20 tests of the class `CutShortVideos` fail: 9 because Qt then reports "Invalid data found when processing input", and 2 (B-frame clips)
+  because a picture that exists is not delivered (before the assertion on Qt's errors was added the mutant failed only the 3 B-frame tests); the mutant that does not answer lost requests by itself fails 12 of them.
+- The index cut away (an mp4 with the index last, cut) stays refused by Qt's own verdict (test `test_the_index_itself_cut_away_stays_refused`); an index cut in the middle is covered by the open
+  timeout as before.
+Tests (`tests/test_qt_player_failures.py`; the player-level ones use only the public surface of the player, no patched time limits, an oracle made from the WHOLE clip and the cut copy for the player):
+`CutShortVideos` - neon_like, cloud_like and cloud_like_b cut at 30, 60 and 90 %: every picture that exists is asked for in a shuffled order, with requests for lost pictures in between, and judged by
+its CONTENT (the number written in it, the nearest oracle picture, the pixel difference); every lost one must be answered within 3 s without a seek or a timeout; plus bursts of requests (the
+newest wins, the one in progress is finished, one `settled`), a lost request during play, playing to the cut, a request before anything has opened, the zip cut after it was loaded, the reason, a
+cut that leaves nothing, the index cut away, and a whole video that must not be touched. The open-GOP clip is refused by design in a process that already decodes on the graphics card, so
+`CutShortInSoftware` cuts it (and neon_like, cloud_like, cloud_like_b once more) in a CHILD process that decodes by software (`GAZEWAKE_QT_SOFTWARE=1` is read by `setUpModule`; the test
+`CutShortVideosBySoftware` starts it with a hard limit of 300 s and kills it by process id on overrun). Run against the committed package of f481b62 (a copy made with `git archive`, with the new
+test file and the new recipe laid over it): most of these fail (the final run: 15 of the 20 tests of `CutShortVideos`, 14 of them by behaviour and 1 by the missing `unavailable_reason`, and 6 of the 7 in the child);
+the five that pass there are the whole-video control, the index-cut-away test (kept behaviour), the two order-of-answers tests (burst, lost request last: the committed
+player does answer those, after its seeks) and the cut that leaves nothing.
+
+THE OPEN TIMEOUT. One policy replaces the fixed 15 s (OPEN_TIMEOUT_MS used to be a limit from the start): the open is declared failed when NOTHING has been read from the video for
+OPEN_TIMEOUT_MS (15,000: every read that hands bytes to Qt resets it, `ZipMemberDevice.last_read`, stamped by Qt's thread with `qt_player.CLOCK`), and in any case when no picture has arrived
+OPEN_CAP_MS after the start (300,000 = 5 minutes), however much is still being read (a decoder that reads for ever). The check runs in a GUI-thread timer (`_check_open`), which sleeps until
+the earlier of the two limits can be reached. The plain sentence says which happened: "The video did not start: nothing was read from it for 15 seconds and no picture arrived ..." or "... no
+picture arrived within 5 minutes, although it was still being read ...". If both are true it is the first. Network paths: the shipped loaders refuse them (`data.load` calls
+`localpath.require_local` for the zip; the web program's cli, library and annotations do the same for their folders), but `localpath` states that a DRIVE LETTER connected to a share is the user's own
+choice and is not refused, so a slow share is possible; a slow local disk or a USB stick is the same case, which is why the policy counts progress and not time. Tests: `OpenTimeoutDefaults` (the values
+the program runs with, the wording), `OpenTimeoutPolicy` (limits made small, 300 ms and 3 s, and a clock that the test advances by hand: not read for the idle time fails and not before, a slow but steady
+reader whose open takes 6 times the idle limit by the clock is not refused, a reader that stops fails after the idle time from its last read, a reader that never stops fails at the cap with its own
+sentence, both at once say the idle one, the device stamps reads and a read at the end of the video is no progress) and `OpenTimeoutPolicyWithARealSlowDisk` (a smoke test with the real clock, idle limit 0.5 s and cap 30 s: Qt really reading a source whose every read waits 100 ms for a permit is not
+refused; a source that stops answering is refused after the idle time and `close()` still returns). The mutant that keeps the old policy (one fixed limit from the start, reads do not count) fails 6
+of the 11 tests of these three classes and `VideoThatNeverAnswers` (all but the smoke test with the real disk, which a fixed limit also passes).
+
+QT'S OWN VERDICT. Ignoring Qt's error in memory (`_cannot_open` doing nothing) passed 15 of the 16 tests of this file on the committed code (and the mutant that ignores only `errorOccurred`: 15 of 16;
+the one that ignores only the status InvalidMedia: 16 of 16), because they shrank the open timeout to 2.5 s and the timeout answered anyway. Now `QtAnswersAlone` makes it 60 s, so only Qt can answer within
+the 12 s waits, and asserts the sentence ("The video cannot be opened by Qt Multimedia (...)", not "did not start"). What produces a Qt-only error (the index of the video reads fine and the frame table
+matches; measured with the clips PyAV can write): junk, an empty member and a header without an index (Qt sends `errorOccurred` FormatError and then InvalidMedia); a valid index over a payload of zeros or random
+bytes ("Invalid data found when processing input"; Qt sends the error and then EndOfMedia, NO InvalidMedia); a sample entry for which Qt has no decoder (a byte-patched 'zzzz': "Cannot create codec, No SW decoder
+found"); H.264 pictures under the names hvc1, mp4v or vp09 (the decoder is there, the data are not for it); uncompressed video in a QuickTime file. Every codec that PyAV can write into an MP4 or MOV here
+(H.264 in 4:2:0, 4:2:2, 4:4:4 and RGB, H.265, VP9, AV1, ProRes, MJPEG) is opened by Qt: none is refused; 10 bit H.264 opens, and the one request that was made (picture 3) was answered
+`unavailable` while the player was not `failed` (not handled, the cause was not looked at). `VideoThatOnlyQtCanRefuse` has the inputs that only Qt can refuse; `WhatQtSaysOnItsOwn` simulates the two routes alone (a Qt player that only
+sends the status InvalidMedia; one that only sends an error), because every real input makes Qt send the error first, so the InvalidMedia route could be removed without any real input noticing, and shows
+that an error AFTER the first picture is told but does not refuse the video. Mutants against the new file: ignoring Qt's verdict fails 13 of the 54 tests that run in the process (the file has 61, 7 run in the child), ignoring
+`errorOccurred` fails 7, ignoring InvalidMedia fails 1 (the simulated one).
+
+SOUND. Facts from the code and from offscreen runs; nothing can be HEARD offscreen and nothing here may be. The default is `audio="off"`: no QAudioOutput is made, `player_factory.make_player`, the controller
+and the window pass no `audio` option, so the program plays no sound at any speed (a video with a sound track still opens, `hasAudio()` is True and one audio track is listed, but the Qt player has no output (`audioOutput()` is None)
+to play it on). With `audio="muted"` the constructor makes an output and calls `setMuted(True)`; nothing in the player ever changes that, so it stays muted at every speed, through seeks, steps and play (tested at
+0.25 to 2x, 48 kHz and 44.1 kHz mono AAC). With `audio="on"` the output is unmuted at volume 1.0 and `setSpeed` only changes the playback rate: it is NOT muted at 0.25x or 2x (what Qt does to the pitch was not checked), and it is not
+muted during the runs forward (16x, 4x, 1x) that every seek and step makes, so each of them would be audible; the mode is unused. The output is made whenever audio is not "off", also for a video that has no
+sound track (the constructor cannot know yet). `close()` deletes the output and the Qt player (after `released` they are no longer valid objects). The offscreen platform still lists the PC's real audio output
+(Qt Multimedia's Windows backend does not depend on the platform plugin), so a test that unmutes an output sets its volume to 0 before the video starts. NOT known: whether the sound is audible at 1x on the real
+platform, whether it follows seeks without a pop, whether it drifts, what two monitors or a headset do. Tests: class `AudioOutputs` in `tests/test_qt_decoder.py` (6); mutants that never mute, that never delete
+the output on close and that make an output by default each fail some of them.
 
 ## Two ways to decode the video
 
@@ -100,7 +202,7 @@ variable; the default `--player auto` is the one the variable replaces. `availab
 The Qt Multimedia player has more, which a caller may use when it is there (`player_factory.optional_signal`, `player_warning`):
 - signals `settled(index)` (every request is answered and the player is idle: the tests wait on it instead of sleeping), `unavailable(index)` (a picture that was asked for cannot be shown;
   the picture before it stays on the screen), `warning(text)` and `released()` (close() is complete); properties `warnings` (the texts), `failed`, `failure`, `ready`, `decoding`, `isSettled`,
-  `isReleased`, `stats`. `player_warning(player)` returns "" for this player (its `warning` is a signal, the texts are in `warnings`); it is for a player whose `warning` is plain text.
+  `isReleased`, `stats`, and the method `unavailable_reason(index)` (why that picture can never be shown, in plain words, or None). `player_warning(player)` returns "" for this player (its `warning` is a signal, the texts are in `warnings`); it is for a player whose `warning` is plain text.
 - `close()` returns only when the converter thread has ended and Qt's player, sink and audio output are deleted (it runs a nested event loop for that, normally a few milliseconds; on the
   real Windows platform it used to hang, see "close() on the real Windows platform"); the player also closes itself when the application emits `aboutToQuit`. A player dropped without close()
   asks its thread to quit, and `atexit` waits for any that is left.
@@ -193,20 +295,23 @@ Benchmarks (only made-up recordings; every path is given on the command line, no
 Run from the repository folder with the venv's Python (they use made-up clips; the public sample recordings only when GAZEWAKE_SAMPLE_ZIP_DIR names their folder, read only, never copied
 into the repository; each file skips what it cannot run when PySide6, PyAV or the samples are missing, so the default Python and `tools/run_tests.py` stay green):
 
-    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_decoder.py      the Qt Multimedia player against PyAV as the oracle (82 tests)
-    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_mp4_info.py        the index reader (58 tests; stdlib only, runs on the default Python too, 11 skip there)
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_decoder.py      the Qt Multimedia player against PyAV as the oracle (88 tests with the public samples, 86 and 2 skipped without)
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_mp4_info.py        the index reader, where the pictures lie, what a cut file loses (82 tests; stdlib only, runs on the default Python too, 17 skip there)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_spike.py        data, both players, the window (144 tests)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_long.py         long recordings, loading, the timeline, the player factory (46 tests)
 
-    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_player_failures.py    videos Qt cannot open or read to the end: every request is answered, close() returns (16 tests, offscreen)
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_player_failures.py    videos Qt cannot open or read to the end, cut-short videos, the open timeout: every request is answered, close() returns (61 tests, offscreen; 7 of them are skipped here and run in a child process)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_close_real.py         close() and the exit of the process on the REAL platform plugin, in child processes (14 tests; needs
                                                                                 a desktop session, no window is shown; it skips when only the offscreen platform exists)
 
-`test_qt_decoder.py` takes about 6 to 7 minutes with the public samples (412 s and 390 s on 2026-11-23 while another job used the PC; the gate runs in child processes); `tools/run_tests.py` allows 600 seconds per file, so on a slower or busy PC pass
+`test_qt_decoder.py` takes about 6 to 7 minutes with the public samples (412 s and 390 s on 2026-11-23 while another job used the PC, 371 s in the decoder leftovers round while other jobs ran; 199 s
+without the samples; the gate runs in child processes); `tools/run_tests.py` allows 600 seconds per file, so on a slower or busy PC pass
 `--timeout 1500`. The tests of test_qt_decoder.py and test_mp4_info.py do not sleep and do not check a wall-clock time: they wait on signals and conditions with a timeout that only bounds a
-failure. test_qt_spike.py and test_qt_long.py still contain a few sleeps or fixed waits (about 4 places) that were not replaced.
+failure. test_qt_spike.py and test_qt_long.py still contain a few sleeps or fixed waits (about 4 places) that were not replaced. test_qt_player_failures.py does not sleep either: where a test
+must see that something does NOT happen it waits until the check that could have made it happen has run again (`count_checks`) or delivers what is queued (`drain`); the stand-in slow disk of
+`OpenTimeoutPolicyWithARealSlowDisk` makes Qt's thread wait for a permit that a timer of the GUI thread hands out every 100 ms.
 
-Three test devices worth knowing:
+Test devices and set-ups worth knowing:
 - Qt that pauses late (`laggy_qt`, test of failure 1): Qt delivers a few more pictures after the player's pause (measured at 1600 x 1200). The test injects that deterministically: every run
   forward ends with a pause that takes effect `late` (3) pictures later. Two parts: (1) the pictures delivered meanwhile are held back and reach the player together when the pause takes
   effect (the converter is slower than the decoder at 16x), so the player cannot see where Qt stopped before it has stopped and is not told it is idle before the pause has taken effect;
@@ -221,7 +326,11 @@ Three test devices worth knowing:
   1 seek here, a player that has lost the positioning window needs 4 and gives up.
 - Four tests that compare the labels of the first pictures after playing starts with consecutive numbers switch the by-design dropping of pictures off (`never_drop_pictures`), see "Still open".
 - Real clips for the decoding policy: `qt_clips.py` recipes `open_gop_like` (x264, High, B-frames, open GOP) and `hevc_like` (libx265, no B-frames); `DecodingPolicy` runs them, and clips
-  with patched indexes, through the player in child processes (Qt decides hardware or software once per process).
+  with patched indexes, through the player in child processes (Qt decides hardware or software once per process). The recipe `cloud_like_b` (the cloud export's stream with two B-frames) was added
+  for the cut-short tests, and `qt_bench.make_audio_clip` takes a `sample_rate` (the study's recordings have 44,100 Hz; the spec `t_aac44` of test_qt_decoder.py).
+- The cut-short tests of test_qt_player_failures.py run in two processes: this one (default decoding mode) and a child with `GAZEWAKE_QT_SOFTWARE=1` (software decoding, where the open-GOP clip is
+  allowed); the child is started by `CutShortVideosBySoftware` with a hard limit of 300 s. Mutants are run in memory only (nothing on disk is changed): a small runner that sets one attribute of
+  `QtMultimediaPlayer` and then runs the test file is enough (the logs of this round are in the builder's scratch folder, not in the repository).
 
 ## Status of the Qt Multimedia player (round 2, 2026-11-22): the gate on camera-like clips and public samples is passed in software and in default mode; NOT yet ready to ship
 

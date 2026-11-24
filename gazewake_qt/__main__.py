@@ -31,6 +31,8 @@ def main(argv=None, *, on_started=None) -> int:
     ap.add_argument("--theme", choices=("light", "dark", "system"), default=None, help="start with this theme (default: the saved choice, else 'system')")
     ap.add_argument("--player", choices=("auto", "pyav", "qtmm"), default="auto", help="the video player: qtmm (Qt Multimedia), pyav (PyAV) or auto (qtmm, else pyav)")
     ap.add_argument("--settings", metavar="FILE", default=None, help="the settings file for the saved layout and theme (default: one in the user's config folder)")
+    ap.add_argument("--gpx", default=None, metavar="FILE", help="the phone's GPS route of the walk (a .gpx file) to show on the map; without it the map offers the one file of a gps folder next to the recording")
+    ap.add_argument("--annotations-dir", default=None, metavar="FOLDER", help="the folder of the hand marks and saved time shifts (the browser viewer's annotations folder; default: %%LOCALAPPDATA%%\\GazeWake\\annotations)")
     ap.add_argument("--selftest", action="store_true", help="run headless (offscreen), check the behaviour, save screenshots, exit 0 (all ok) or 1")
     ap.add_argument("--out-dir", metavar="FOLDER", default=None, help="selftest: where the screenshots (in 'shots') and selftest.json go (default: a folder in the system temp folder)")
     args = ap.parse_args(argv)
@@ -41,6 +43,7 @@ def main(argv=None, *, on_started=None) -> int:
     if args.selftest:
         appearance.prepare_offscreen()
     from . import data, player_factory
+    data.set_annotations_dir(args.annotations_dir)                  # the saved time shifts are looked for there (the marks use the same folder: see window.MainWindow)
     try:
         player_factory.resolve_kind(args.player)                    # a player that cannot be made is said at once, before anything is read
     except (player_factory.PlayerUnavailable, ValueError) as e:
@@ -54,21 +57,21 @@ def main(argv=None, *, on_started=None) -> int:
             return 2
         from . import selftest
         out = args.out_dir or os.path.join(tempfile.gettempdir(), "gazewake_qt_selftest")
-        return selftest.run(args.zip, out, settings_path=args.settings, player_kind=args.player)
+        return selftest.run(args.zip, out, settings_path=args.settings, player_kind=args.player, gpx_path=args.gpx)
     from PySide6.QtCore import QStandardPaths
-    from .window import Launcher, LayoutSettings
+    from .window import Launcher, LayoutSettings, resolve_theme_choice
     app = appearance.make_app(sys.argv[:1])
     settings_path = args.settings
     if not settings_path:
         folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation)
         os.makedirs(folder, exist_ok=True)
         settings_path = os.path.join(folder, "gazewake-qt-spike.ini")
-    choice = args.theme or LayoutSettings(settings_path).theme_choice("system")
+    choice, _source = resolve_theme_choice(args.theme, LayoutSettings(settings_path))      # the command line, then the saved settings, then "system" (window.resolve_theme_choice)
     tm = appearance.ThemeManager(app, choice)
     zip_path = args.zip or ask_for_zip()
     if not zip_path:
         return 0                                                    # the person closed the file dialog: nothing to open
-    launcher = Launcher(tm, zip_path, settings_path=settings_path, player_kind=args.player)
+    launcher = Launcher(tm, zip_path, settings_path=settings_path, player_kind=args.player, marks_dir=args.annotations_dir)
     code = [0]
 
     def failed(message: str) -> None:
@@ -76,6 +79,8 @@ def main(argv=None, *, on_started=None) -> int:
         code[0] = 2                                                            # the window stays open with the message; closing it ends the program with this code
 
     launcher.failed.connect(failed)
+    if args.gpx:                                                    # read once the window is up (the loader's worker has no GPS file): on a worker thread of its own
+        launcher.ready.connect(lambda window: window.open_gpx(args.gpx))
     launcher.start()
     if on_started is not None:
         on_started(launcher)

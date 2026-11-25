@@ -43,7 +43,7 @@ Known problems (the independent re-check of the decoder on 2026-11-23 found the 
   that the tests missed: at 1920x1080 with 125 % scaling (a 1536x816 area) and at 1600x900 the timeline rows are cut by about 55 px in the standard layout, and the playback bar's minimum width keeps
   1280x720 and 1366x768 at 200 % from fitting. The second monitor, a screen that is unplugged while the program runs and a change of the Windows scale at run time are tested with fake
   screen lists only; a 4K laptop at 200 %, Linux and macOS were never tried (one screen, no other machines).
-- Marks (hand notes on the timeline, kept in the same annotation file as the browser viewer), the map (the GPS route without map tiles, from a GPX file), the wristband and air-sensor tracks
+- Marks (hand notes on the timeline, kept in the same annotation file as the browser viewer), the map (the GPS route from a GPX file; a street map behind it only when switched on, see below), the wristband and air-sensor tracks
   (heart rate, skin temperature ... from the Urban Heat database) exist since 2026-11-24. Round 5 (same day) fixed what the first independent checks found: two windows saving at the same
   moment no longer lose a mark (a file lock in the shipped annotation store, tests/test_annotations_lock.py), unconfirmed text in the Marks form is saved at close, the CSV clock columns use the
   browser viewer's zone (--tz), the map follow/pan, fractional scaling, the GPS speed signal, the route shift field (also with a decimal comma), the standard layout at 1920x1080 with 125 %,
@@ -55,6 +55,15 @@ Known problems (the independent re-check of the decoder on 2026-11-23 found the 
   videos is probably too generous at 1600x1200 (the owner's recordings alternate sound and pictures chunk by chunk, so they are not affected), a crafted key-frame table can freeze the
   window for a long time, and Qt's own refusal of a video before its first picture is still final. There are no analysis panels yet (areas of interest, stimulus, face, voice, survey,
   comparison, live, statistics): the vertical slice is the video, the gaze, the timeline, the marks, the map and the wristband tracks.
+- Street map (2026-11-25): the map panel has a "Street map" switch (beside "Follow", also in the "More" menu) that draws OpenStreetMap tiles behind the route. It is OFF until the person
+  switches it on (the choice is remembered in the settings file) and nothing in the program touches the network before: `map_tiles.py` (the only module that uses QtNetwork, imported only
+  when the switch is first turned on) asks tile.openstreetmap.org for the 256x256 pixel pictures of the view, at most 4 at a time, with a User-Agent that names the program, a disk
+  cache of at most 150 MB in the program's cache folder and the newest 192 pictures in memory; a failed tile is asked again after 30 s and the failure is said once in the map's status line.
+  The server learns which area is looked at and the IP address of the PC (the status line says so); the credit "(c) OpenStreetMap contributors" is drawn in the corner. The tile maths
+  (`tile_math.py`) is plain Python and tested everywhere (tests/test_tile_math.py); the loader and the panel are tested with a stand-in for the network (tests/test_qt_map.py, StreetMap*
+  classes). The tiles are placed through the same projection as the route (an equirectangular local plane, which differs from Web Mercator by far less than a pixel over a walk). One real tile
+  (the whole world, zoom 0) was fetched through the real path once; the panel was not looked at on a real screen with real tiles by anyone but the owner. Not done: a link on the credit,
+  other tile servers, offline tiles, a limit on the disk cache other than its size.
 - The Urban Heat database (`--db FILE`, else the first `database/build/urban_heat.sqlite` found in the folder of the zip and up to 8 folders above it, as the browser viewer finds it) gives the
   wristband, air sensor and weather columns as tracks (per-minute values). Without it the signals list shows only the eye tracker and the movement sensor. Heart rate and wrist skin
   temperature are ticked by default when they exist. The raw wristband CSV files of a participant's empatica folder cannot be read directly (no time column), by the browser viewer either.

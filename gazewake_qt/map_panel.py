@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (QButtonGroup, QDoubleSpinBox, QFileDialog, QFrame
 
 from . import data, icons, theme
 from . import route_geometry as rg
+from . import tile_math
 from .panels import PanelBody
 from .scale import format_time
 
@@ -170,6 +171,7 @@ class MapView(QWidget):
         self._bins: dict = {}
         self._ranges: dict = {}
         self._version = 0
+        self.tiles = None                             # the street map's TileLoader while the person has it switched on (map_tiles.py), else None: nothing is asked from the network
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumSize(160, 120)
@@ -180,6 +182,24 @@ class MapView(QWidget):
                                       "Page up and Page down go to the previous or next GPS fix.")
         if thememgr is not None:
             thememgr.changed.connect(self.update)
+
+    def set_tiles(self, loader) -> None:
+        """Draw the street map behind the route (`loader`: a map_tiles.TileLoader) or, with None, the plain route again."""
+        if loader is self.tiles:
+            return
+        if self.tiles is not None:
+            try:
+                self.tiles.tileReady.disconnect(self._on_tile)
+            except (RuntimeError, TypeError):
+                pass
+        self.tiles = loader
+        if loader is not None:
+            loader.tileReady.connect(self._on_tile)
+        self._on_tile()
+
+    def _on_tile(self) -> None:
+        self._version += 1                              # a tile arrived (or the map was switched): the picture of the layer is drawn again
+        self.update()
 
     def sizeHint(self) -> QSize:
         return QSize(360, 300)
@@ -516,7 +536,7 @@ class MapView(QWidget):
 
     def _layer_key_now(self, dpr: float) -> tuple:
         """Everything the picture of the route depends on: when it changes the layer is drawn again (the pixel ratio counts: the same size on another screen is another picture)."""
-        return (self.width(), self.height(), dpr, self.view.cx, self.view.cy, self.view.scale, self.mode, self._dark(), self.show_grid, self._version)
+        return (self.width(), self.height(), dpr, self.view.cx, self.view.cy, self.view.scale, self.mode, self._dark(), self.show_grid, self._version, self.tiles is not None)
 
     @staticmethod
     def layer_pixel_size(width: int, height: int, dpr: float) -> tuple[int, int]:
@@ -543,7 +563,9 @@ class MapView(QWidget):
         P = rg.PALETTE["dark" if t.dark else "light"]
         w, h, v, c = self.width(), self.height(), self.view, self.clean
         p.fillRect(0, 0, w, h, QColor(t.panel))
-        if self.show_grid:
+        if self.tiles is not None and self.proj is not None:
+            self._paint_tiles(p, v)
+        if self.show_grid and self.tiles is None:                                       # (the grid helps on a plain background; on a street map it only gets in the way)
             self._paint_grid(p, t, v)
         pxs = [0.0] * c.n
         pys = [0.0] * c.n
@@ -575,6 +597,53 @@ class MapView(QWidget):
         self._paint_north(p, t)
         self._paint_scale_bar(p, t)
         self._paint_legend(p, t, P, has_gap, has_outside, pxs, pys)
+        if self.tiles is not None:
+            self._paint_attribution(p)
+
+    def tile_rect(self, z: int, x: int, y: int, v: rg.View | None = None) -> QRectF:
+        """Where tile (x, y) of zoom z lies in the panel: the pixel positions of its north-west and south-east corners through the panel's own projection (the same rule as the route)."""
+        v = v or self.view
+        (la0, lo0), (la1, lo1) = tile_math.tile_nw(x, y, z), tile_math.tile_nw(x + 1, y + 1, z)
+        px0, py0 = v.to_px(*self.proj.project(la0, lo0))
+        px1, py1 = v.to_px(*self.proj.project(la1, lo1))
+        return QRectF(px0, py0, px1 - px0, py1 - py0)
+
+    def _paint_tiles(self, p: QPainter, v: rg.View) -> None:
+        x0, y0, x1, y1 = v.world_rect()
+        lat_s, lon_w = self.proj.unproject(x0, y0)
+        lat_n, lon_e = self.proj.unproject(x1, y1)
+        z = tile_math.zoom_for(v.scale, self.proj.lat0)
+        keys = tile_math.visible_tiles(lat_s, lat_n, lon_w, lon_e, z)
+        if not keys:
+            return
+        self.tiles.want(keys)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        for zz, x, y in keys:
+            rect = self.tile_rect(zz, x, y, v).adjusted(-0.5, -0.5, 0.5, 0.5)             # (a half pixel more on every side: no hairline between two tiles)
+            img = self.tiles.image(zz, x, y)
+            if img is not None:
+                p.drawImage(rect, img)
+                continue
+            for up in (1, 2):                                                           # not here yet: the picture of the tile above it (blurry) until it comes
+                if zz - up < tile_math.MIN_ZOOM:
+                    break
+                parent = self.tiles.image(zz - up, x >> up, y >> up)
+                if parent is not None:
+                    sub = tile_math.TILE_PX / (1 << up)
+                    p.drawImage(rect, parent, QRectF((x - ((x >> up) << up)) * sub, (y - ((y >> up) << up)) * sub, sub, sub))
+                    break
+
+    def _paint_attribution(self, p: QPainter) -> None:
+        """The credit that the tile server asks for, in the bottom right corner (light, because the tiles are light in both themes)."""
+        f = self._font(10)
+        p.setFont(f)
+        text = tile_math.ATTRIBUTION
+        fm = QFontMetrics(f)
+        w, h = fm.horizontalAdvance(text) + 10, fm.height() + 4
+        rect = QRectF(self.width() - w - 4, self.height() - h - 4, w, h)
+        p.fillRect(rect, QColor(255, 255, 255, 215))
+        p.setPen(QColor("#333333"))
+        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
     @staticmethod
     def _polyline(p: QPainter, pxs, pys, first: int, last: int) -> None:
@@ -926,10 +995,13 @@ class MapPanel(PanelBody):
     routeChanged = Signal()                           # a route was shown or cleared
     finished = Signal()                               # the GPS file that was being read has been dealt with (route shown or sentence given)
 
-    def __init__(self, controller, thememgr=None, parent: QWidget | None = None):
+    def __init__(self, controller, thememgr=None, parent: QWidget | None = None, settings=None):
         super().__init__(parent)
         self.ctl = controller
         self.rec = controller.rec
+        self.settings = settings                                                        # (optional) remembers whether the street map is on: map_tiles_on() / set_map_tiles_on(bool)
+        self._tile_loader = None                                                        # made when the street map is first switched on: nothing touches the network before
+        self._tile_problem = ""
         self.suggestion: str | None = None
         self._busy = False
         self._token = 0
@@ -976,6 +1048,15 @@ class MapPanel(PanelBody):
         self.follow_btn.setProperty("chip", True)
         self.follow_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.follow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.act_tiles = QAction("Street map", self)                                      # OpenStreetMap behind the route: OFF until the person switches it on (map_tiles.py)
+        self.act_tiles.setCheckable(True)
+        self.act_tiles.setToolTip("Show a street map (OpenStreetMap) behind the route, to see where the walk was. It loads the map pictures from openstreetmap.org: it needs the internet "
+                                  "and tells OpenStreetMap which area you look at (not your recording). Credit: " + tile_math.ATTRIBUTION + ", " + tile_math.COPYRIGHT_URL)
+        self.tiles_btn = _Tool()
+        self.tiles_btn.setDefaultAction(self.act_tiles)
+        self.tiles_btn.setProperty("chip", True)
+        self.tiles_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.tiles_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.fit_btn = _Tool()
         self.fit_btn.setText("Fit")
         self.fit_btn.setProperty("flat", True)
@@ -991,6 +1072,7 @@ class MapPanel(PanelBody):
         self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.more_btn.setToolTip("More choices for the map")
         self.menu = QMenu(self.more_btn)
+        self.menu.addAction(self.act_tiles)
         self.menu.addAction(self.act_follow)
         self.act_recentre = self.menu.addAction("Recentre on the position")
         self.act_recentre.setToolTip("Show the position of the walk in the middle and keep following it")
@@ -1012,18 +1094,24 @@ class MapPanel(PanelBody):
         self.stack.addWidget(self.empty)
         outer.addWidget(self.stack, 1)
 
-        foot = PanelBody()                                                               # the status line, and the menu of more choices at its right end
-        fl = QHBoxLayout(foot)
-        fl.setContentsMargins(0, 0, s[1], 0)
-        fl.setSpacing(s[1])
+        foot = PanelBody()                                                               # the status line, and under it the chips (street map, follow) and the menu of more choices
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(0, 0, 0, s[1])
+        fl.setSpacing(0)
         self.status = QLabel("")
         self.status.setProperty("role", "caption")
         self.status.setWordWrap(True)
         self.status.setContentsMargins(s[1], s[0], s[1], s[0])
         self.status.setAccessibleName("Map status")
-        fl.addWidget(self.status, 1)
-        fl.addWidget(self.follow_btn, 0, Qt.AlignmentFlag.AlignTop)                       # (the chip "Follow" sits by the menu: the bar above has no room left for it in a narrow dock)
-        fl.addWidget(self.more_btn, 0, Qt.AlignmentFlag.AlignTop)
+        fl.addWidget(self.status)
+        chips = QHBoxLayout()
+        chips.setContentsMargins(s[1], 0, s[1], 0)
+        chips.setSpacing(s[1])
+        chips.addStretch(1)
+        chips.addWidget(self.tiles_btn)
+        chips.addWidget(self.follow_btn)
+        chips.addWidget(self.more_btn)
+        fl.addLayout(chips)
         outer.addWidget(foot)
         self.foot = foot
 
@@ -1070,6 +1158,7 @@ class MapPanel(PanelBody):
             app.applicationStateChanged.connect(self._on_app_state)
         self.fit_btn.clicked.connect(self.view.fit)
         self.act_follow.toggled.connect(lambda on: self.view.set_option(follow=on))
+        self.act_tiles.toggled.connect(self.set_tiles)
         self.act_circle.toggled.connect(lambda on: self.view.set_option(circle=on))
         self.act_grid.toggled.connect(lambda on: self.view.set_option(grid=on))
         self.act_open.triggered.connect(lambda _c=False: self.choose_and_load())
@@ -1081,6 +1170,8 @@ class MapPanel(PanelBody):
         self.setMinimumSize(160, 120)
         self.show_route(self.rec.route, self.rec.route_note)
         self.view.set_time(controller.playhead_ms)
+        if settings is not None and settings.map_tiles_on():                                # the person switched the street map on before: it stays on
+            self.act_tiles.setChecked(True)
 
     # ---- the route
     def show_route(self, route: rg.RouteData | None, note: str = "", keep_view: bool = False) -> bool:
@@ -1129,6 +1220,38 @@ class MapPanel(PanelBody):
         self.routeChanged.emit()
         return route is not None
 
+    def set_tiles(self, on: bool) -> None:
+        """Switch the street map on or off (and remember it). Switched off, the program asks nothing from the network and the plain route is drawn."""
+        on = bool(on)
+        if self.act_tiles.isChecked() != on:
+            self.act_tiles.setChecked(on)                                               # (the toggled signal comes back here)
+            return
+        if on:
+            from . import map_tiles                                                      # (only now: the part of the program that uses the network)
+            if self._tile_loader is None:
+                self._tile_loader = map_tiles.TileLoader(self)
+                self._tile_loader.problem.connect(self._on_tile_problem)
+            self._tile_problem = ""
+            self.view.set_tiles(self._tile_loader)
+        else:
+            self.view.set_tiles(None)
+            if self._tile_loader is not None:
+                self._tile_loader.close()
+                self._tile_loader.deleteLater()
+                self._tile_loader = None
+            self._tile_problem = ""
+        if self.settings is not None:
+            self.settings.set_map_tiles_on(on)
+        self._refresh_status()
+
+    def _on_tile_problem(self, text: str) -> None:
+        self._tile_problem = text
+        self._refresh_status()
+
+    def _refresh_status(self) -> None:
+        if self.view.clean is not None and not self._busy:
+            self.status.setText(self._status_text())
+
     def _status_text(self, extra: str = "") -> str:
         """The one line under the map: what the route is, why it is only for reference (when it is), and `extra` (what the last file or the last shift said)."""
         clean = self.view.clean
@@ -1140,6 +1263,10 @@ class MapPanel(PanelBody):
                 text += f". {clean.dropped} fix{'es' if clean.dropped != 1 else ''} without a usable position left out"
         if extra:
             text = text.rstrip(".") + ". " + extra
+        if self._tile_problem:
+            text = text.rstrip(".") + ". " + self._tile_problem
+        elif self.view.tiles is not None:
+            text = text.rstrip(".") + ". " + tile_math.PRIVACY_TEXT
         return text
 
     def _route_notes(self) -> list:

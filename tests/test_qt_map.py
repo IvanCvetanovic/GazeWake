@@ -2583,5 +2583,276 @@ class ShiftFieldDecimalSignTests(unittest.TestCase):
         self.assertEqual(self.typed(sp, "12.5.3"), 4.0)
         self.assertEqual(self.typed(sp, "abc"), 4.0)
 
+def png_of(colour) -> bytes:
+    """A made-up map picture: one colour, 256 x 256, as the PNG bytes that a tile server would send."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+    img = QImage(256, 256, QImage.Format.Format_RGB32)
+    img.fill(QColor(*colour))
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    buf.close()
+    return bytes(ba)
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 is needed")
+class StreetMapLoaderTests(unittest.TestCase):
+    """The tile loader on its own, with a stand-in for the network (nothing here connects to anything)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = qt_app()
+
+    def loader(self, **kw):
+        from gazewake_qt import map_tiles
+        self.asked = []
+        clock = kw.pop("clock", FakeClock())
+        self.clock = clock
+        return map_tiles.TileLoader(fetch=lambda key, url: self.asked.append((key, url)), clock=clock, **kw)
+
+    def test_only_what_is_missing_is_asked_for_and_at_most_four_at_a_time(self):
+        from gazewake_qt import map_tiles
+        L = self.loader()
+        keys = [(16, 100 + i, 200) for i in range(10)]
+        self.assertEqual(L.want(keys), map_tiles.MAX_IN_FLIGHT)
+        self.assertEqual([k for k, _u in self.asked], keys[:4])
+        self.assertEqual(L.want(keys), 0)                                           # all four slots are busy: nothing more
+        self.assertTrue(all(u == f"https://tile.openstreetmap.org/{k[0]}/{k[1]}/{k[2]}.png" for k, u in self.asked))
+        L.deliver(keys[0], png_of((1, 2, 3)))
+        self.assertEqual(L.want(keys), 1)                                           # one slot is free: the next missing tile, not the one that is here
+        self.assertEqual(self.asked[-1][0], keys[4])
+        self.assertEqual(L.requests, 5)
+
+    def test_a_tile_that_has_come_is_kept_and_announced_once(self):
+        L = self.loader()
+        seen = []
+        L.tileReady.connect(lambda: seen.append(1))
+        L.want([(5, 1, 1)])
+        L.deliver((5, 1, 1), png_of((9, 9, 9)))
+        self.assertEqual(seen, [1])
+        img = L.image(5, 1, 1)
+        self.assertEqual((img.width(), img.height()), (256, 256))
+        self.assertIsNone(L.image(5, 1, 2))
+        self.assertEqual(L.want([(5, 1, 1)]), 0)                                    # kept: never asked for again
+
+    def test_the_memory_keeps_only_the_newest_tiles(self):
+        from gazewake_qt import map_tiles
+        L = self.loader()
+        with mock.patch.object(map_tiles, "MEMORY_TILES", 5):
+            for i in range(8):
+                L.want([(7, i, 0)])
+                L.deliver((7, i, 0), png_of((i, i, i)))
+        self.assertIsNone(L.image(7, 0, 0))
+        self.assertIsNotNone(L.image(7, 7, 0))
+        self.assertEqual(sum(1 for i in range(8) if L.image(7, i, 0) is not None), 5)
+
+    def test_a_failure_is_reported_once_asked_again_only_after_a_while_and_forgiven_when_tiles_come_again(self):
+        from gazewake_qt import map_tiles
+        L = self.loader()
+        said = []
+        L.problem.connect(said.append)
+        L.want([(8, 1, 1), (8, 2, 2)])
+        L.deliver((8, 1, 1), None)
+        L.deliver((8, 2, 2), b"this is not a picture")
+        self.assertEqual(said, [map_tiles.PROBLEM_TEXT])                            # two failures, one sentence
+        before = L.requests
+        self.assertEqual(L.want([(8, 1, 1)]), 0)                                    # not at once
+        self.clock.now += map_tiles.RETRY_AFTER_S + 1
+        self.assertEqual(L.want([(8, 1, 1)]), 1)
+        L.deliver((8, 1, 1), png_of((5, 5, 5)))
+        self.assertEqual(said, [map_tiles.PROBLEM_TEXT, ""])                        # the sentence goes away
+        self.assertEqual(L.requests, before + 1)
+
+    def test_closed_it_asks_for_nothing_and_ignores_late_answers(self):
+        L = self.loader()
+        seen = []
+        L.tileReady.connect(lambda: seen.append(1))
+        L.want([(3, 1, 1)])
+        L.close()
+        L.deliver((3, 1, 1), png_of((1, 1, 1)))
+        self.assertEqual(seen, [])
+        self.assertEqual(L.want([(3, 2, 2)]), 0)
+        self.assertEqual(L.in_flight(), 0)
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 is needed")
+class StreetMapPanelTests(unittest.TestCase):
+    """The panel with the street map: OFF until the person switches it on; a stand-in for the network delivers made-up pictures."""
+
+    TILE = (200, 40, 40)
+
+    @classmethod
+    def setUpClass(cls):
+        from gazewake_qt import appearance, map_panel
+        cls.app = qt_app()
+        cls.tm = appearance.ThemeManager(cls.app, "light")
+        cls.mp = map_panel
+        cls.keep = []
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.app.setStyleSheet("")
+        theme.set_current(theme.LIGHT)
+
+    panel = MapPanelTests.panel
+
+    def setUp(self):
+        self.tm.set_choice("light")
+        from gazewake_qt import map_tiles
+        self.asked = []
+        self._patch = mock.patch.object(map_tiles.TileLoader, "_start", lambda loader, key: self.asked.append(key))   # no network, ever: the request goes nowhere
+        self._patch.start()
+
+    def tearDown(self):
+        self._patch.stop()
+
+    def pump(self, condition=None, timeout=5.0):
+        return pump(self.app, condition, timeout)
+
+    def tile_pixels(self, p) -> int:
+        img = p.grab().toImage()
+        n = 0
+        for x in range(4, img.width() - 4, 7):
+            for y in range(4, img.height() - 4, 7):
+                c = img.pixelColor(x, y)
+                if (c.red(), c.green(), c.blue()) == self.TILE:
+                    n += 1
+        return n
+
+    def answer_everything(self, p, rounds=30) -> None:
+        """Deliver a made-up picture for every tile that was asked for, until the panel asks for nothing more."""
+        for _ in range(rounds):
+            if not self.asked:
+                break
+            for key in list(self.asked):
+                self.asked.remove(key)
+                p._tile_loader.deliver(key, png_of(self.TILE))
+            self.pump(timeout=0.2)
+
+    def test_it_is_off_and_nothing_is_made_or_asked_until_it_is_switched_on(self):
+        p = self.panel()
+        self.assertFalse(p.act_tiles.isChecked())
+        self.assertIsNone(p.view.tiles)
+        self.assertIsNone(p._tile_loader)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.tile_pixels(p), 0)
+        self.assertNotIn("openstreetmap", p.status.text().lower())
+        self.assertTrue(p.tiles_btn.isVisibleTo(p) and p.tiles_btn.text() == "Street map")
+
+    def test_switched_on_it_asks_for_the_tiles_of_the_view_and_draws_them_behind_the_route(self):
+        from gazewake_qt import map_tiles, tile_math
+        p = self.panel()
+        p.act_tiles.setChecked(True)
+        self.pump(timeout=0.3)
+        self.assertIsNotNone(p._tile_loader)
+        self.assertIs(p.view.tiles, p._tile_loader)
+        z = tile_math.zoom_for(p.view.view.scale, p.view.proj.lat0)
+        self.assertTrue(self.asked)
+        self.assertLessEqual(len(self.asked), map_tiles.MAX_IN_FLIGHT)
+        self.assertTrue(all(k[0] == z for k in self.asked))
+        self.assertIn(tile_math.PRIVACY_TEXT, p.status.text())
+        self.answer_everything(p)
+        covered = self.tile_pixels(p)
+        self.assertGreater(covered, 150, "the pictures are painted behind the route")
+        img = p.grab().toImage()
+        self.assertNotEqual(img.pixelColor(img.width() - 12, img.height() - 8).getRgb()[:3], self.TILE)          # the credit is painted over the pictures
+        p.act_tiles.setChecked(False)
+        self.pump(timeout=0.3)
+        self.assertIsNone(p.view.tiles)
+        self.assertIsNone(p._tile_loader)
+        self.assertEqual(self.tile_pixels(p), 0, "switched off: the plain route again")
+        self.assertNotIn(tile_math.PRIVACY_TEXT, p.status.text())
+
+    def test_the_tiles_and_the_route_are_placed_by_the_same_rule(self):
+        from gazewake_qt import tile_math
+        p = self.panel()
+        p.act_tiles.setChecked(True)
+        self.pump(timeout=0.3)
+        v = p.view
+        z = tile_math.zoom_for(v.view.scale, v.proj.lat0)
+        for i in (0, v.clean.n // 3, v.clean.n // 2, v.clean.n - 1):
+            lat, lon = v.clean.lat[i], v.clean.lon[i]
+            fx, fy = tile_math.tile_at(lat, lon, z)
+            rect = v.tile_rect(z, int(fx), int(fy))
+            pt = v.px_of_fix(i)
+            self.assertAlmostEqual(pt.x(), rect.left() + (fx - int(fx)) * rect.width(), delta=1.5)       # the fix lies at its own place inside its own tile
+            self.assertAlmostEqual(pt.y(), rect.top() + (fy - int(fy)) * rect.height(), delta=1.5)
+
+    def test_a_failure_is_said_once_in_the_status_and_the_route_stays_drawn(self):
+        from gazewake_qt import tile_math
+        p = self.panel()
+        p.act_tiles.setChecked(True)
+        self.pump(timeout=0.3)
+        for key in list(self.asked):
+            p._tile_loader.deliver(key, None)
+        self.pump(timeout=0.3)
+        self.assertEqual(p.status.text().count(tile_math.PROBLEM_TEXT), 1)
+        self.assertIsNotNone(p.view.clean)
+        self.assertEqual(self.tile_pixels(p), 0)
+
+    def test_the_choice_is_remembered_and_comes_back_only_by_the_persons_own_switch(self):
+        class Memory:
+            def __init__(self, on):
+                self.on, self.saved = on, []
+
+            def map_tiles_on(self):
+                return self.on
+
+            def set_map_tiles_on(self, on):
+                self.on = on
+                self.saved.append(on)
+
+        from gazewake_qt.controller import Controller  # noqa: F401
+        rig = QtRig(self.tm)
+        mem = Memory(False)
+        p = self.mp.MapPanel(rig.ctl, self.tm, settings=mem)
+        self.keep.append(p)
+        self.assertFalse(p.act_tiles.isChecked())
+        p.act_tiles.setChecked(True)
+        p.act_tiles.setChecked(False)
+        self.assertEqual(mem.saved, [True, False])
+        again = self.mp.MapPanel(rig.ctl, self.tm, settings=Memory(True))             # it was on when the program was closed: it is on again
+        self.keep.append(again)
+        self.assertTrue(again.act_tiles.isChecked())
+        self.assertIsNotNone(again.view.tiles)
+
+    def test_the_settings_file_keeps_the_switch_and_a_damaged_value_means_off(self):
+        import tempfile
+        from gazewake_qt.window import LayoutSettings
+        with tempfile.TemporaryDirectory(prefix="gw_tiles_") as d:
+            path = str(Path(d) / "s.ini")
+            s = LayoutSettings(path)
+            self.assertFalse(s.map_tiles_on())
+            s.set_map_tiles_on(True)
+            self.assertTrue(LayoutSettings(path).map_tiles_on())
+            s.q.setValue("map/street_map", "banana")
+            self.assertFalse(s.map_tiles_on())
+            del s
+
+    def test_only_the_tile_module_may_use_the_network_and_the_panel_imports_it_only_when_asked(self):
+        for f in sorted((ROOT / "gazewake_qt").glob("*.py")):
+            text = f.read_text(encoding="utf-8")
+            if "QtNetwork" in text:
+                self.assertEqual(f.name, "map_tiles.py", f"{f.name} must not use the network")
+        tree = ast.parse((ROOT / "gazewake_qt" / "map_panel.py").read_text(encoding="utf-8"))
+        for node in tree.body:                                                         # at the top of the module: no import of the tile module
+            if isinstance(node, ast.ImportFrom):
+                self.assertNotIn("map_tiles", [a.name for a in node.names] + [node.module or ""])
+        tree = ast.parse((ROOT / "gazewake_qt" / "map_tiles.py").read_text(encoding="utf-8"))
+        for node in tree.body:                                                         # in map_tiles.py QtNetwork is imported inside functions only
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                self.assertNotIn("QtNetwork", ast.dump(node))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

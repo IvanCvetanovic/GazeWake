@@ -448,7 +448,7 @@ class PackageRulesForTheNewFiles(unittest.TestCase):
             for module, _level, _names in self.imports(path):
                 if module.startswith("PySide6."):
                     used.add(module.split(".")[1])
-        self.assertTrue(used <= {"QtCore", "QtGui", "QtWidgets", "QtSvg", "QtTest", "QtMultimedia"}, used)
+        self.assertTrue(used <= {"QtCore", "QtGui", "QtWidgets", "QtSvg", "QtTest", "QtMultimedia", "QtNetwork"}, used)             # (QtNetwork: the street map, map_tiles.py only; it is part of PySide6-Essentials)
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ the player factory

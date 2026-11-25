@@ -2,7 +2,7 @@
 #   py -3.14 -m venv <folder>  then  <folder>/Scripts/python.exe -m pip install -r gazewake_qt/requirements-qt.txt
 #
 # The meta package "PySide6" is NOT listed on purpose: it pulls PySide6_Pdf and PySide6_WebEngine too (QtWebEngine alone is about 349 MB installed), and
-# nothing here imports them. The window needs QtCore, QtGui, QtWidgets, QtSvg and QtTest, which are in PySide6_Essentials (about 221 MB installed), and
+# nothing here imports them. The window needs QtCore, QtGui, QtWidgets, QtSvg, QtTest and QtNetwork (the street map, only when switched on), which are in PySide6_Essentials (about 221 MB installed), and
 # QtMultimedia with its FFmpeg plugin, which is in PySide6_Addons (about 105 MB installed). shiboken6 (3 MB) is the binding layer both need.
 # (Which wheel holds which module was read from the RECORD files of the installed wheels.)
 # av (PyAV) is only needed for the PyAV player, the benchmarks and the tests (the oracle and the clip maker); a program that plays with Qt Multimedia does not need it.

@@ -152,6 +152,14 @@ class LayoutSettings:
         self.q.setValue("layout/choice", choice if choice in LAYOUT_CHOICES else "auto")
         self.q.sync()
 
+    def map_tiles_on(self) -> bool:
+        """Whether the person switched the street map (OpenStreetMap behind the route) on; off unless they did."""
+        return str(self.q.value("map/street_map", "false")).lower() in ("true", "1")
+
+    def set_map_tiles_on(self, on: bool) -> None:
+        self.q.setValue("map/street_map", bool(on))
+        self.q.sync()
+
     def save_window(self, geometry: QByteArray, place: dict | None = None) -> None:
         """The place, size, maximised state and screen of the window (saved when it closes, apart from the layout)."""
         self.q.setValue("window/geometry", geometry)
@@ -358,7 +366,7 @@ class MainWindow(QMainWindow):
         self.video2_view = VideoView(self.ctl, thememgr, title="View 2")
         self.timeline = TimelineView(self.ctl, thememgr)
         self.signals_panel = SignalsPanel(self.ctl, thememgr)
-        self.map_panel = MapPanel(self.ctl, thememgr)
+        self.map_panel = MapPanel(self.ctl, thememgr, settings=self.settings)
         self.playback = PlaybackBar(self.ctl, thememgr)
         for key, widget in (("video", self.video_view), ("video2", self.video2_view), ("timeline", self.timeline), ("signals", self.signals_panel),
                             ("map", self.map_panel), ("playback", self.playback)):

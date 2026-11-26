@@ -1,7 +1,7 @@
 """The study window: a study folder opened in the desktop app. A list of every participant with one status mark per data source, and for the selected participant the
-data-check timeline (study_timeline.py), the problems in plain words and the buttons that open the participant in the viewer, fix the clock of a device and export
-the table of all participants. The data files of a study are never changed: the only things written into the study folder are GazeWake's own notes in its folder
-_gazewake (the saved time changes and the prepared data of all participants); an exported table goes where the person chooses.
+data-check timeline (study_timeline.py), the problems in plain words and the buttons that open the participant in the viewer, fix the clock of a device, compare
+the values of all participants and export their table. The data files of a study are never changed: the only things written into the study folder are GazeWake's
+own notes in its folder _gazewake (the saved time changes and the prepared data of all participants); an exported table goes where the person chooses.
 
     window = StudyWindow(thememgr, settings_path="settings.ini", folder="D:/walk-study")     # a separate top-level window; the folder is read on a worker thread
     window.show()
@@ -10,13 +10,21 @@ Keys: Ctrl+O opens a study folder, Escape stops what runs, the arrow keys choose
 timeline (its keys: study_timeline.py) and the list of problems.
 
 THE READING happens on a worker thread (`StudyScanner`, the pattern of loader.py): `cancel()` returns at once and after it nothing is reported any more. Opening a
-participant and exporting need the prepared data of all participants first (study_jobs.py), which are made on a worker thread too (`StudyJob`). One of these runs at
-a time; while it runs, "Open participant", "Fix time..." and "Export table..." are disabled and "Cancel" stops it. Closing the window stops it and waits for it.
+participant, comparing values and exporting need the prepared data of all participants first (study_jobs.py), which are made on a worker thread too (`StudyJob`).
+One of these runs at a time; while it runs, "Open participant", "Fix time...", "Compare values..." and "Export table..." are disabled and "Cancel" stops it.
+Closing the window stops it and waits for it.
 
-FIX TIME opens study_fix.FixTimeDialog. After a change was saved or taken back there, the study shown is out of date: nothing can be opened, fixed or exported until
-the folder has been read again (the window reads it when the dialog closes; when that reading fails or is cancelled, until a later reading succeeds). A viewer that
-still loads is stopped, and a participant who is open in the viewer has to be opened again to show the change. A change saved outside this window (a second
-GazeWake window) is noticed when "Open participant", "Fix time..." or "Export table..." is used: nothing is opened or saved then, and the folder is read again.
+FIX TIME opens study_fix.FixTimeDialog. After a change was saved or taken back there, the study shown is out of date: nothing can be opened, fixed, compared or
+exported until the folder has been read again (the window reads it when the dialog closes; when that reading fails or is cancelled, until a later reading
+succeeds). A viewer that still loads is stopped, and a participant who is open in the viewer has to be opened again to show the change. A change saved outside
+this window (a second GazeWake window) is noticed when one of these buttons or "Show this moment in the video" is used: nothing is opened, shown or saved then,
+and the folder is read again.
+
+COMPARE VALUES opens the "Compare values" window (study_compare.py), one for each study window, with the table of all participants as it has just been prepared;
+pressing the button again brings it up to date. It is marked "Out of date" at once when a time change is saved or taken back (here or elsewhere) or the data of
+the study turn out to be other ones, and it is closed when another study folder has been read or the study window is closed. "Show this moment in the video" there
+goes the way of "Open participant" (a viewer that is open for this participant with the same data is used as it is) and then moves the video to the start of
+that minute; what the video shows, or why nothing was opened, is said in both windows.
 
 KEYS AND THE VIEWER. The viewer's keys (Space, the arrows, Home, A, 1 to 9, Delete ...) act from every window of the program. The study window keeps every key that
 is pressed in it for itself (`StudyWindow.event`), so that typing here never moves a video or makes a mark.
@@ -40,16 +48,18 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSettings, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QProgressBar, QPushButton, QSizePolicy, QSplitter, QStackedWidget,
-                               QMessageBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QProgressBar, QPushButton, QSizePolicy, QSplitter,
+                               QStackedWidget, QMessageBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from . import data, icons, screens, study_jobs, theme
-from .study_model import SEVERITIES, SOURCE_NAMES, SOURCES, StudyError
-from .study_timeline import StudyTimeline, day_text
+from .scale import format_time
+from .study_model import SEVERITIES, SOURCE_NAMES, SOURCES, StudyError, StudyTable
+from .study_timeline import LocalClock, StudyTimeline, day_text
 
 __all__ = ["StudyWindow", "StudyScanner", "StudyJob", "ParticipantList", "STATUS_SYMBOLS", "STATUS_WORDS", "SEVERITY_SYMBOLS", "SEVERITY_WORDS", "SETTINGS_KEY",
-           "findings_html", "ADJUSTED_ROLE", "ADJUSTED_WORD", "OPEN_AGAIN", "STOPPED_OPENING", "STALE_TEXT", "TOO_LATE", "EXPORT_CANCELLED"]
+           "findings_html", "ADJUSTED_ROLE", "ADJUSTED_WORD", "OPEN_AGAIN", "STOPPED_OPENING", "STALE_TEXT", "TOO_LATE", "EXPORT_CANCELLED", "COMPARE_CANCELLED",
+           "NOT_SHOWN", "NOT_COMPARED", "OUTDATED_OUTSIDE", "OUTDATED_DATA"]
 
 SETTINGS_KEY = "study/folder"                          # the folder that was read last, in the settings file of the program
 DEFAULT_SIZE = (1280, 720)
@@ -73,10 +83,17 @@ READING_TEXT = "Reading the study folder.\n\nA large study takes a while. Nothin
 CLOSE_WAIT_S = 30.0                                    # closing the window waits at most this long for the work that runs to stop
 OPEN_AGAIN = "Open the participant again to see the change."
 STOPPED_OPENING = "The participant that was being opened was stopped, because it would have shown the earlier times. Open it again to see the change."
-STALE_TEXT = ("A time change was saved or taken back, and the study folder has not been read again since. Until it has, nothing can be opened, fixed or "
-              "exported: choose \"Open study folder...\" and pick the study folder again.")
+STALE_TEXT = ("A time change was saved or taken back, and the study folder has not been read again since. Until it has, nothing can be opened, fixed, "
+              "compared or exported: choose \"Open study folder...\" and pick the study folder again.")
 TOO_LATE = "The files are being saved at this moment, so this can no longer be stopped. It takes only a moment."
 EXPORT_CANCELLED = "Exporting the table was cancelled. No table was saved."
+COMPARE_CANCELLED = "Comparing the values was cancelled."
+NOT_COMPARED = "The values were not compared."
+NOT_SHOWN = "The moment was not shown."
+OUTDATED_OUTSIDE = ("[!] Out of date: after these numbers were worked out, the saved time changes of this study were changed elsewhere (for example in a "
+                    "second GazeWake window), or their file can no longer be read. Press \"Compare values...\" in the study window to work them out again.")
+OUTDATED_DATA = ("[!] Out of date: the data of the study are no longer the ones that these numbers were worked out from. Press \"Compare values...\" in the study "
+                 "window to work them out again.")
 _RUNNING: set = set()                                  # scanners and jobs whose worker has not ended yet (kept alive on purpose)
 
 
@@ -473,6 +490,14 @@ def _shifts_shown(window, annotations_dir) -> dict:
         return {}
 
 
+def _bring_up(window) -> None:
+    """A window of the program in front of the others (a minimised one comes back as it was)."""
+    window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+    window.show()
+    window.raise_()
+    window.activateWindow()
+
+
 def _recording_of(window) -> str:
     """The recording number of the recording that a viewer window holds ("" when it has none), as the viewer itself looks it up in a database."""
     try:
@@ -490,6 +515,27 @@ class _Opening:
     zone: str
     zone_note: str
     changes: tuple                                       # the saved time changes in force for this participant
+    moment: int | None = None                            # "Show this moment in the video": the start (UTC s) of the minute that the video is moved to
+
+
+@dataclass(frozen=True)
+class _Shown:
+    """The participant that the open viewer was given, and the data it was given."""
+    launcher: object
+    participant: tuple                                   # _who(participant)
+    stamp: str | None                                    # study_jobs.data_stamp of the prepared data
+
+
+def _who(participant) -> tuple:
+    return (participant.pid, participant.day, participant.folder)
+
+
+def _stamped(prepare, info, participant, progress=None, cancelled=None):
+    """The preparation of "Open participant" with the stamp of the data that it was made from (taken before they are read)."""
+    stamp = study_jobs.data_stamp(info)
+    found = prepare(info, participant, progress=progress, cancelled=cancelled)
+    found.stamp = stamp
+    return found
 
 
 class StudyWindow(QWidget):
@@ -497,8 +543,9 @@ class StudyWindow(QWidget):
 
     `studyLoaded(StudyInfo)` after a folder was read, `studyFailed(sentence)` when it cannot be used. For tests: `scan(folder, progress=, cancelled=)` replaces
     study_scan.scan_study (the "Fix time" dialog does not use it), `launcher_factory` replaces window.Launcher (the same arguments),
-    `choose_folder(parent, start) -> path or ""` replaces the folder dialog, `prepare(info, participant, progress=, cancelled=) -> study_jobs.Prepared` and
-    `export(info, path, style, progress=, cancelled=, gate=) -> (table file, notes file)` replace the two jobs of study_jobs,
+    `choose_folder(parent, start) -> path or ""` replaces the folder dialog, `prepare(info, participant, progress=, cancelled=) -> study_jobs.Prepared`,
+    `export(info, path, style, progress=, cancelled=, gate=) -> (table file, notes file)` and `compare(info, progress=, cancelled=) -> study_jobs.Comparison`
+    replace the three jobs of study_jobs,
     `fix_dialog(info, participant, parent)` makes the "Fix time" dialog, and `choose_style(parent, excel) -> "excel", "standard" or None` and
     `choose_save(parent, start) -> path or ""` replace the two questions of the export.
     `notice(viewer window, sentence)` replaces the box on the viewer that repeats a sentence marked "[?]" or "[!]" after opening.
@@ -508,7 +555,8 @@ class StudyWindow(QWidget):
     studyFailed = Signal(str)
 
     def __init__(self, thememgr, settings_path=None, player_kind: str = "auto", folder=None, parent: QWidget | None = None, *, scan=None, launcher_factory=None,
-                 choose_folder=None, annotations_dir=None, prepare=None, export=None, fix_dialog=None, choose_style=None, choose_save=None, notice=None):
+                 choose_folder=None, annotations_dir=None, prepare=None, export=None, fix_dialog=None, choose_style=None, choose_save=None, notice=None,
+                 compare=None):
         super().__init__(parent, Qt.WindowType.Window)
         self.thememgr, self.settings_path, self.player_kind = thememgr, settings_path, player_kind
         self.annotations_dir = annotations_dir
@@ -524,7 +572,7 @@ class StudyWindow(QWidget):
         self._serial = 0                                    # counts the viewers: a late report of an earlier one is recognised
         self._opening = False                               # an opening is under way (a viewer that asks before it closes runs the program's events meanwhile)
         self._loading = None                                # the serial of the viewer that still loads
-        self._prepare, self._export = prepare, export
+        self._prepare, self._export, self._compare = prepare, export, compare
         self._fix_factory = fix_dialog if fix_dialog is not None else _default_fix_dialog
         self._choose_style = choose_style if choose_style is not None else _ask_export_style
         self._choose_save = choose_save if choose_save is not None else _ask_export_file
@@ -532,6 +580,11 @@ class StudyWindow(QWidget):
         self._jobs: list = []                               # every job whose worker may still run
         self._gate = None                                   # of an export: whether it can still be stopped
         self._job_words = self._job_stopped_words = ""
+        self._job_moment = None                             # of the job that runs: the minute asked for with "Show this moment in the video", if that is what for
+        self.comparison = None                              # the "Compare values" window (study_compare.CompareWindow), once it has been asked for
+        self._compare_stamp = self._compare_root = None     # of its numbers: study_jobs.data_stamp of their data, and the study folder
+        self._shown: _Shown | None = None                   # what the viewer that is open was given
+        self._loading_moment = None                         # the moment that the viewer that still loads is to show
         self.fix_dialog = None                              # the "Fix time" dialog that is open
         self._fix_changed_something = self._stopped_viewer = False
         self.stale = False                                  # a time change was saved or taken back and the folder has not been read since
@@ -569,6 +622,9 @@ class StudyWindow(QWidget):
         self.folder_label.setTextFormat(Qt.TextFormat.PlainText)
         self.folder_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)      # a long path never widens the window
         top.addWidget(self.folder_label, 1)
+        self.compare_btn = _Button("Compare values...")             # about everyone, so it stands with the study folder (and the row below has no room left)
+        self.compare_btn.clicked.connect(self.compare_values)
+        top.addWidget(self.compare_btn)
         outer.addLayout(top)
 
         self.scan_row = QWidget()
@@ -680,8 +736,8 @@ class StudyWindow(QWidget):
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
 
-        order = (self.open_btn, self.cancel_btn, self.list, self.participant_btn, self.walk_btn, self.day_btn, self.fix_btn, self.export_btn, self.timeline,
-                 self.findings)
+        order = (self.open_btn, self.compare_btn, self.cancel_btn, self.list, self.participant_btn, self.walk_btn, self.day_btn, self.fix_btn, self.export_btn,
+                 self.timeline, self.findings)
         for a, b in zip(order, order[1:]):
             QWidget.setTabOrder(a, b)
         self.open_shortcut = QShortcut(QKeySequence("Ctrl+O"), self)
@@ -857,6 +913,7 @@ class StudyWindow(QWidget):
         note, self._pending_note = self._pending_note, None
         if note is not None:
             self.say(note)
+        self._check_comparison(info)
         self.studyLoaded.emit(info)
 
     def _scan_failed(self, message: str) -> None:
@@ -917,7 +974,7 @@ class StudyWindow(QWidget):
 
     # ------------------------------------------------------------------------------------------------------------------------------ what can be pressed
     def _blocked(self) -> str:
-        """Why nothing can be opened, fixed or exported now; "" when it can."""
+        """Why nothing can be opened, fixed, compared or exported now; "" when it can."""
         if self._closing:                                    # (a question that was on the screen may end after the window was closed)
             return "The window is closed."
         if self.info is None:
@@ -948,11 +1005,14 @@ class StudyWindow(QWidget):
         self.export_btn.setEnabled(not why and anyone)
         self.export_btn.setToolTip(_tip([why or ("Save one table of all participants, one row for each minute, as a CSV file. The study's files are never "
                                                   "changed." if anyone else "There are no participants to put into a table.")]))
+        self.compare_btn.setEnabled(not why and anyone)
+        self.compare_btn.setToolTip(_tip([why or ("See which values of all participants went together in the walks, in a window of its own. The study's files "
+                                                   "are never changed." if anyone else "There are no participants whose values could be compared.")]))
 
     # ------------------------------------------------------------------------------------------------------------------------------ the jobs
-    def _start_job(self, work, done, failed, words: str, stopped: str, gate=None) -> None:
+    def _start_job(self, work, done, failed, words: str, stopped: str, gate=None, moment: int | None = None) -> None:
         """Run `work(progress=, cancelled=)` on a worker thread, then `done(result)` or `failed(sentence)`. `words` are shown while it runs, `stopped` is said
-        when it is cancelled."""
+        when it is cancelled (in the "Compare values" window too when the job is an opening for a `moment` asked for there)."""
         self._jobs = [j for j in self._jobs if j.is_running]
         job = StudyJob(work, after=self._jobs, parent=self)
         self._jobs.append(job)
@@ -960,7 +1020,7 @@ class StudyWindow(QWidget):
         job.finished.connect(functools.partial(self._job_ended, job, done))
         job.failed.connect(functools.partial(self._job_ended, job, failed))
         self.job, self._gate = job, gate
-        self._job_words, self._job_stopped_words = words, stopped
+        self._job_words, self._job_stopped_words, self._job_moment = words, stopped, moment
         self.progress.setValue(0)
         self.progress_label.setText(words)
         self._update_busy()
@@ -989,7 +1049,7 @@ class StudyWindow(QWidget):
         job.cancel()
         self.job = self._gate = None
         self._update_busy()
-        self.say(self._job_stopped_words)
+        self._news(self._job_stopped_words, self._job_moment)
         return True
 
     def end_jobs(self, timeout: float = CLOSE_WAIT_S) -> bool:
@@ -1010,42 +1070,48 @@ class StudyWindow(QWidget):
     def open_participant(self) -> bool:
         """Open the selected participant in the viewer: the data of all participants are prepared first, then the viewer is started. False when nothing was
         started: no export, the study is not ready, or the viewer opened earlier did not close."""
+        return self._open(None)
+
+    def _open(self, moment) -> bool:
+        """`open_participant`; with a `moment` (the start of a minute, UTC s) the video is moved to that minute when the viewer is there."""
         if self._opening:
             return False
         self._opening = True
         try:
-            return self._open_selected()
+            return self._open_selected(moment)
         finally:
             self._opening = False
 
-    def _open_selected(self) -> bool:
+    def _open_selected(self, moment) -> bool:
         p = self.current_participant()
         if p is None:
             return False
         label = f"{p.pid} - {day_text(p.day)}"
         if not p.zip_path:
-            self.say(f"[!] {label} cannot be opened: there is no single eye-tracker export (.zip file) for this participant.")
+            self._news(f"[!] {label} cannot be opened: there is no single eye-tracker export (.zip file) for this participant.", moment)
             return False
         if self._blocked():
             if self.stale and self.scanner is None:
-                self.say(STALE_TEXT)
+                self._news(STALE_TEXT, moment)
             return False
         info = self.info
         try:
             zone, zone_note = data.resolve_time_zone(info.settings.local_tz)
         except data.TimeZoneProblem as e:
-            self.say(f"[!] {label} cannot be opened. {e}")
+            self._news(f"[!] {label} cannot be opened. {e}", moment)
             return False
         if not self.close_viewer():
-            self.say(f"The viewer window that is open did not close, so {label} was not opened.")
+            self._news(f"The viewer window that is open did not close, so {label} was not opened.", moment)
             return False
         if self.info is not info or self._blocked():          # a question of the closing viewer ran the program's events
+            if moment is not None:
+                self._tell_comparison(f"{NOT_SHOWN} {self._blocked()}".rstrip())
             return False
-        context = _Opening(info, p, label, zone, zone_note, tuple(study_jobs.changes_in_force(info, p)))
+        context = _Opening(info, p, label, zone, zone_note, tuple(study_jobs.changes_in_force(info, p)), moment)
         prepare = self._prepare if self._prepare is not None else study_jobs.prepare_participant
-        self.say(f"Opening {label}...")
-        self._start_job(functools.partial(prepare, info, p), functools.partial(self._prepared, context), functools.partial(self._prepare_failed, context),
-                        study_jobs.PREPARING, f"Opening {label} was cancelled.")
+        self._news(f"Opening {label}...", moment)
+        self._start_job(functools.partial(_stamped, prepare, info, p), functools.partial(self._prepared, context),
+                        functools.partial(self._prepare_failed, context), study_jobs.PREPARING, f"Opening {label} was cancelled.", moment=moment)
         return True
 
     def _prepare_failed(self, context: _Opening, message: str) -> None:
@@ -1054,13 +1120,20 @@ class StudyWindow(QWidget):
     def _prepared(self, context: _Opening, prepared) -> None:
         """The data are prepared (or could not be): start the viewer, or say why not."""
         if self.info is not context.info or self.stale:
+            if context.moment is not None:
+                self._tell_comparison(f"{NOT_SHOWN} The study changed meanwhile.")
             return
         if prepared.outdated:
-            self._read_after_outside_change(f"{context.label} was not opened.")
+            what = f"{context.label} was not opened."
+            self._read_after_outside_change(what)
+            if context.moment is not None:
+                self._tell_comparison(f"[?] {what} {study_jobs.CHANGED_ELSEWHERE}")
             return
         if prepared.failure and context.changes:
-            self.say(study_jobs.refused_sentence(context.label, prepared.failure))
+            self._news(study_jobs.refused_sentence(context.label, prepared.failure), context.moment)
             return
+        if not prepared.failure:
+            self._compare_against(prepared.stamp)             # files that changed meanwhile: the numbers compared are then old ones
         self._opening = True
         try:
             self._launch(context, prepared)
@@ -1078,7 +1151,7 @@ class StudyWindow(QWidget):
         if self.annotations_dir is not None:
             options["annotations_dir"] = self.annotations_dir
         if not self.close_viewer():
-            self.say(f"The viewer window that is open did not close, so {label} was not opened.")
+            self._news(f"The viewer window that is open did not close, so {label} was not opened.", context.moment)
             return False
         self._serial += 1
         serial = self._serial
@@ -1086,15 +1159,15 @@ class StudyWindow(QWidget):
             launcher = self._launcher_factory(self.thememgr, p.zip_path, settings_path=self.settings_path, player_kind=self.player_kind,
                                               marks_dir=self.annotations_dir, **options)
             launcher.ready.connect(functools.partial(self._viewer_ready, serial, context, prepared, database))
-            launcher.failed.connect(functools.partial(self._viewer_failed, serial, label))
-            launcher.abandoned.connect(functools.partial(self._viewer_abandoned, serial, label))
+            launcher.failed.connect(functools.partial(self._viewer_failed, serial, context))
+            launcher.abandoned.connect(functools.partial(self._viewer_abandoned, serial, context))
             self.launcher = launcher
-            self._loading = serial
-            self.say(f"Opening {label} in the viewer...")
+            self._loading, self._loading_moment = serial, context.moment
+            self._news(f"Opening {label} in the viewer...", context.moment)
             launcher.start()
         except Exception as e:                               # noqa: BLE001 - a viewer that cannot be made must be said, not end as nothing
             self._loading = None
-            self.say(f"[!] {label} could not be opened. {e}")
+            self._news(f"[!] {label} could not be opened. {e}", context.moment)
             return False
         return True
 
@@ -1123,7 +1196,7 @@ class StudyWindow(QWidget):
             QTimer.singleShot(0, gc.collect)                 # ... and what is left of it is freed on this (the GUI) thread
         else:
             self._retired.append(launcher)                   # its worker may still report once
-        self.launcher = self._loading = None
+        self.launcher = self._loading = self._shown = None
         return True
 
     @staticmethod
@@ -1153,14 +1226,15 @@ class StudyWindow(QWidget):
             if gpx_path:
                 window.open_gpx(gpx_path)
             text = study_jobs.opened_without(label, prepared.failure, database is not None, gpx_path)
-            self._tell_opened(window, study_jobs.with_viewer_shifts(text, shifts, bool(context.changes)))
-            return
+            self._opened(window, context, study_jobs.with_viewer_shifts(text, shifts, bool(context.changes)))
+            return                                            # (without the prepared data: a moment asked for later opens the participant again)
         link = study_jobs.link_of(prepared.database, _recording_of(window), context.participant)      # the viewer's own lookup, with its recording
         if database is None and link.linked:                 # (only when the export changed meanwhile) the viewer was not given the data
             link = study_jobs.Link(why="the viewer was opened without the prepared data")
         if database is not None and link.withhold:           # (the same) the viewer holds data that are not this participant's
             self.close_viewer()
-            self.say(f"[!] {label} was closed again, because the viewer would not have shown this participant's own data: {link.why}. Please open it again.")
+            self._news(f"[!] {label} was closed again, because the viewer would not have shown this participant's own data: {link.why}. Please open it again.",
+                       context.moment)
             return
         use_gpx, text = study_jobs.after_opening(label, link, context.changes, gpx_path, shifts)
         if use_gpx:
@@ -1168,26 +1242,167 @@ class StudyWindow(QWidget):
         elif link.linked and link.route and getattr(getattr(window, "rec", None), "route", None) is None:
             text = (f"[!] {label} is open in the viewer window, but without a route: the viewer could not take it from the prepared data. The notes of the "
                     "viewer say why.")
-        self._tell_opened(window, text)
+        self._shown = _Shown(self.launcher, _who(context.participant), prepared.stamp)
+        self._opened(window, context, text)
 
-    def _tell_opened(self, window, text: str) -> None:
+    def _opened(self, window, context: _Opening, text: str) -> None:
+        """The viewer of an opening is there: move its video to the minute that was asked for, if one was, and say what it shows."""
+        if context.moment is not None:
+            text = self._show_minute(window, context.moment, text, context.info.settings.local_tz)
+        self._tell_opened(window, text, context.moment)
+
+    def _tell_opened(self, window, text: str, moment=None) -> None:
         """Say what the viewer that was just opened shows; a sentence marked "[?]" or "[!]" also on the viewer itself."""
-        self.say(text)
+        self._news(text, moment)
         if text.startswith("["):
             try:
                 self._notice(window, text)
             except Exception:                                # noqa: BLE001 - the sentence stands in the study window all the same
                 traceback.print_exc()
 
-    def _viewer_failed(self, serial: int, label: str, message: str) -> None:
+    def _viewer_failed(self, serial: int, context: _Opening, message: str) -> None:
         if serial == self._serial:
             self._loading = None
-            self.say(f"[!] {label} could not be opened. {message}")
+            self._news(f"[!] {context.label} could not be opened. {message}", context.moment)
 
-    def _viewer_abandoned(self, serial: int, label: str) -> None:
+    def _viewer_abandoned(self, serial: int, context: _Opening) -> None:
         if serial == self._serial:
             self._loading = None
-            self.say(f"Opening {label} was cancelled.")
+            self._news(f"Opening {context.label} was cancelled.", context.moment)
+
+    # ------------------------------------------------------------------------------------------------------------------------------ compare values
+    def compare_values(self) -> bool:
+        """The button "Compare values...": the data of all participants are prepared on a worker thread, then the "Compare values" window shows them. False
+        when nothing was started."""
+        if self._blocked() or not self.info.participants:
+            return False
+        info = self.info
+        work = self._compare if self._compare is not None else study_jobs.prepare_comparison
+        self.say("")
+        self._start_job(functools.partial(work, info), functools.partial(self._compared, info), self._compare_failed, study_jobs.COMPARING, COMPARE_CANCELLED)
+        return True
+
+    def _compared(self, info, found) -> None:
+        """The table is there: show it, in the window that is open already if there is one (what was chosen in it stays)."""
+        if info is not self.info or self.stale:
+            return
+        if not study_jobs.changes_are_current(info):         # saved after the last look of the worker
+            self._read_after_outside_change(NOT_COMPARED)
+            return
+        try:
+            if self.comparison is None:
+                from .study_compare import CompareWindow     # the pictures are loaded when they are first asked for
+                # made empty and filled afterwards: a Qt window whose making fails half-way can end the whole program when it quits
+                self.comparison = CompareWindow(StudyTable(), self.thememgr)
+                self.comparison.moment_requested.connect(self.show_moment)
+            self.comparison.set_table(found.table, names=found.names, info=info)
+        except Exception as e:                               # noqa: BLE001 - said, not lost
+            traceback.print_exc()
+            self.close_comparison()                          # a window that shows half of the new numbers must not stay
+            self.say(f"[!] The \"Compare values\" window could not be shown ({type(e).__name__}).")
+            return
+        self._compare_stamp, self._compare_root = found.stamp, info.root
+        _bring_up(self.comparison)
+
+    def _compare_failed(self, message: str) -> None:
+        if message == study_jobs.CHANGED_ELSEWHERE:
+            self._read_after_outside_change(NOT_COMPARED)
+            return
+        self.say(f"[!] The values could not be compared. {message}")
+
+    def _tell_comparison(self, text: str) -> None:
+        if self.comparison is not None:
+            self.comparison.show_message(text)
+
+    def _news(self, text: str, moment=None) -> None:
+        """`say`; what concerns a `moment` that was asked for in the "Compare values" window is said there too."""
+        self.say(text)
+        if moment is not None:
+            self._tell_comparison(text)
+
+    def _compare_against(self, stamp) -> None:
+        """Mark the numbers that are compared as old when `stamp` is not that of the data they were worked out from (or is not known)."""
+        view = self.comparison
+        if view is not None and not view.is_out_of_date and (stamp is None or stamp != self._compare_stamp):
+            view.mark_out_of_date(OUTDATED_DATA)
+
+    def _check_comparison(self, info) -> None:
+        """After a reading of the folder: the numbers of another study are closed away; numbers of data that are not those read now are marked as old."""
+        if self.comparison is None:
+            return
+        if os.path.normcase(os.path.normpath(info.root)) != os.path.normcase(os.path.normpath(self._compare_root)):
+            self.close_comparison()
+        elif not self.comparison.is_out_of_date:
+            self._compare_against(study_jobs.data_stamp(info))
+
+    def close_comparison(self) -> None:
+        """Close the "Compare values" window and let it go. Nothing can be saved from it any more, also not by a save dialog of it that is still open."""
+        view, self.comparison = self.comparison, None
+        self._compare_stamp = self._compare_root = None
+        if view is not None:
+            view.mark_out_of_date()
+            view.close()
+            if not view.findChildren(QDialog):               # a window with a dialog of its own that still runs is not deleted under its feet
+                view.deleteLater()
+
+    # ------------------------------------------------------------------------------------------------------------------------------ one moment in the video
+    def show_moment(self, pid: str, minute_s) -> bool:
+        """"Show this moment in the video" of the "Compare values" window: show the minute that begins at `minute_s` (UTC s) in the video of participant `pid`.
+        A viewer that is open for this participant with the same data is used; else the participant is opened as with "Open participant", and the video is moved
+        when the viewer is there. False when nothing was shown or started; the "Compare values" window says why."""
+        view = self.comparison
+        if view is None or view.is_out_of_date:
+            return False
+        why = "A participant is being opened at this moment." if self._opening else self._blocked()
+        if why:
+            view.show_message(f"{NOT_SHOWN} {why}")
+            return False
+        if not study_jobs.changes_are_current(self.info):
+            self._read_after_outside_change(NOT_SHOWN)
+            view.show_message(f"[?] {NOT_SHOWN} {study_jobs.CHANGED_ELSEWHERE}")
+            return False
+        day = next((t.day for t in view.table.participants if t.pid == pid), None)           # a number used twice: the table holds one of the two
+        index = next((i for i, p in enumerate(self.info.participants) if (p.pid, p.day) == (pid, day)), None)
+        if index is None:
+            view.show_message(f"{NOT_SHOWN} {pid} is not among the participants of the study as it was read last.")
+            return False
+        self.list.setCurrentItem(self.list.topLevelItem(index))
+        p = self.info.participants[index]
+        minute_s = int(minute_s)
+        shown = self._shown
+        if (shown is None or shown.launcher is not self.launcher or shown.participant != _who(p) or shown.stamp is None
+                or shown.stamp != self._compare_stamp or not self.viewer_is_open()):
+            return self._open(minute_s)
+        stamp = study_jobs.data_stamp(self.info)
+        if stamp != shown.stamp:                             # files changed since the viewer was opened: it shows earlier data
+            self._compare_against(stamp)                     # ... and so do the numbers compared
+            return self._open(minute_s)
+        window = self.launcher.window
+        text = self._show_minute(window, minute_s, f"{p.pid} - {day_text(p.day)} is open in the viewer window.", self.info.settings.local_tz)
+        self._tell_opened(window, text, minute_s)
+        return True
+
+    def _show_minute(self, window, minute_s: int, opened: str, local_tz: str) -> str:
+        """Move the video of this viewer window to the start of the minute (with the viewer's own seek) and bring the window to the front. Gives back `opened`
+        with the sentence about what the video shows; its clock times are those of the time zone local_tz (of the study that the moment was asked from)."""
+        clock = LocalClock(local_tz)
+
+        def to_the_second(t: float) -> str:
+            at = clock.local(t)
+            return f"{at.hour:02d}:{at.minute:02d}:{at.second:02d}"
+        minute = clock.hhmm(minute_s)
+        try:
+            rec = window.rec                                  # the viewer's own start of the recording: it can be its first picture, not what info.json says
+            ms, where = study_jobs.place_in_video(minute_s, rec.start_ns, rec.duration_ms)
+            window.ctl.pause()                                # the moment stays on the screen until the person plays on
+            window.ctl.seek_time(ms)
+            _bring_up(window)
+            begins = rec.start_ns / 1e9
+            sentence = study_jobs.moment_sentence(where, minute, to_the_second(begins), to_the_second(begins + rec.duration_ms / 1e3), format_time(ms, 0))
+        except Exception as e:                               # noqa: BLE001 - the viewer is open all the same: say that it was not moved
+            traceback.print_exc()
+            return study_jobs.with_moment(opened, study_jobs.not_moved_sentence(minute, type(e).__name__), "[!]")
+        return study_jobs.with_moment(opened, sentence, "[?]" if where in study_jobs.OUTSIDE else "")
 
     # ------------------------------------------------------------------------------------------------------------------------------ fix time
     def fix_time(self) -> bool:
@@ -1215,6 +1430,8 @@ class StudyWindow(QWidget):
         """A change was saved or taken back: what was read before is out of date from this moment."""
         self.stale = True
         self._fix_changed_something = True
+        if self.comparison is not None:
+            self.comparison.mark_out_of_date()
         if self.scanner is not None:                         # a reading under way may not know the change
             self.scanner.cancel()
             self._scan_done()
@@ -1222,12 +1439,16 @@ class StudyWindow(QWidget):
             self._serial += 1                                # whatever it reports from now on is not meant any more
             if self.close_viewer():
                 self._stopped_viewer = True
+                if self._loading_moment is not None:
+                    self._tell_comparison(STOPPED_OPENING)
         self._update_buttons()
 
     def _read_after_outside_change(self, what: str) -> None:
-        """The saved changes are not those of the study shown (study_jobs.CHANGED_ELSEWHERE): nothing is opened, fixed or exported until the folder has been
-        read again, which starts now. `what` says what was therefore not done."""
+        """The saved changes are not those of the study shown (study_jobs.CHANGED_ELSEWHERE): nothing is opened, fixed, compared or exported until the folder has
+        been read again, which starts now. `what` says what was therefore not done."""
         self.stale = True
+        if self.comparison is not None:
+            self.comparison.mark_out_of_date(OUTDATED_OUTSIDE)
         again = f" {OPEN_AGAIN}" if self.viewer_is_open() else ""
         news = f"[?] {what} {study_jobs.CHANGED_ELSEWHERE}"
         self.open_folder(self.info.root)
@@ -1293,11 +1514,12 @@ class StudyWindow(QWidget):
         super().showEvent(ev)
 
     def closeEvent(self, ev) -> None:
-        """Closes the "Fix time" dialog, stops a job and a reading, and waits for the job. An open viewer is left as it is: the program ends when its last
-        window is closed."""
+        """Closes the "Fix time" dialog and the "Compare values" window, stops a job and a reading, and waits for the job. An open viewer is left as it is: the
+        program ends when its last window is closed."""
         self._closing = True
         if self.fix_dialog is not None:
             self.fix_dialog.reject()
         self.end_jobs()
         self.cancel_scan()
+        self.close_comparison()
         super().closeEvent(ev)

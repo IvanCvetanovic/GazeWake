@@ -9,6 +9,7 @@ gazewake only.
     write_database(path, table, descriptions, fingerprint)          a whole new file in place of the old one                       StudyError
     load_table(path)                                             -> StudyTable                                                     StudyError
     existing_descriptions(database_path)                         -> {column: (unit, description)} of an older database of the study, {} when there is none
+    track_names(path)                                            -> {column: (name, unit)}: the names the viewer gives its lines, {} when it cannot be read
     participant_day(path, pid)                                   -> "YYYY-MM-DD" of a participant number in the database, None      StudyError
 
 THE TABLES    analysis_minute (the columns of study_table, one row for each participant and minute), data_dictionary (what each column means), participant,
@@ -23,19 +24,21 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import tempfile
 import time
 from pathlib import Path
 
-from gazewake import __version__, localpath, timeutil
+from gazewake import __version__, localpath, timeutil, urbanheat
 
 from . import study_corrections, study_table
 from .study_model import StudyError, StudyInfo, StudyTable, TableParticipant
 from .study_scan import StudyCancelled
 
-__all__ = ["DATABASE_NAME", "database_path", "ensure_database", "fingerprint", "write_database", "load_table", "existing_descriptions", "participant_day"]
+__all__ = ["DATABASE_NAME", "database_path", "ensure_database", "fingerprint", "write_database", "load_table", "existing_descriptions", "track_names",
+           "participant_day"]
 
 DATABASE_NAME = "study.sqlite"
 BUILD_VERSION = 1                      # raised when the same files would give another database: every database made before is then built again
@@ -120,6 +123,47 @@ def existing_descriptions(database_path) -> dict:
         if isinstance(name, str) and len(name) <= _NAME_LENGTH and isinstance(text, str) and text.strip():
             found.setdefault(name, (unit if isinstance(unit, str) else "", text))
     return found
+
+
+def _track_columns(con) -> list:
+    """The columns of the per-minute table that the viewer can show as lines, chosen as urbanheat.UrbanHeatDb.minute_tracks chooses them, here over the
+    rows of everyone: no identifier, time or position; no row with a text (an empty one counts as no value) and at least one finite number."""
+    columns = [row[1] for row in con.execute(f"PRAGMA table_info({_quote('analysis_minute')})") if row[1].lower() not in urbanheat.EXCLUDED_COLUMNS]
+    if not columns:
+        return []
+    cursor = con.execute(f"SELECT {', '.join(map(_quote, columns))} FROM analysis_minute LIMIT ?", (MAX_ROWS + 1,))
+    numbers, others, count = set(), set(), 0
+    while batch := cursor.fetchmany(1000):
+        count += len(batch)
+        for column, values in zip(columns, zip(*batch)):
+            for value in values:
+                if isinstance(value, (int, float)):
+                    if math.isfinite(value):
+                        numbers.add(column)
+                elif value is not None and not (isinstance(value, str) and not value.strip()):
+                    others.add(column)
+    if count > MAX_ROWS:
+        raise ValueError("more rows than a study can have")
+    return [column for column in columns if column in numbers and column not in others]
+
+
+def track_names(path) -> dict:
+    """{column: (name, unit)} for the measurements of a study database, named as the viewer names its lines (urbanheat.make_labels) from the descriptions
+    that this database holds, which may be those of an older database of the study. {} when it cannot be read, whatever the reason."""
+    try:
+        with contextlib.closing(_open_readonly(path)) as con:
+            _require_table(con, "analysis_minute", ())
+            _require_table(con, "data_dictionary", ("table_name", "column_name", "unit", "description"))
+            columns = _track_columns(con)
+            rows = con.execute("SELECT column_name, substr(unit, 1, ?), substr(description, 1, ?) FROM data_dictionary "
+                               "WHERE table_name = 'analysis_minute' LIMIT ?", (_UNIT_LENGTH, _TEXT_LENGTH, MAX_DICTIONARY_ROWS)).fetchall()
+        about = {name: [value if isinstance(value, str) else "" for value in (unit, text)] for name, unit, text in rows}  # of two rows the last, as there
+        labels = urbanheat.make_labels(columns, {column: about[column][1] for column in columns if column in about})
+        return {column: (labels[column], about[column][0] if column in about else "") for column in columns}
+    except MemoryError:
+        raise
+    except Exception:                                                        # noqa: BLE001 - without names the screens use their own
+        return {}
 
 
 def participant_day(path, pid: str) -> str | None:

@@ -1,6 +1,7 @@
-"""The work behind two buttons of the study window, without Qt. "Open participant": the prepared data of all participants (the study database, study_db.py) are
+"""The work behind the buttons of the study window, without Qt. "Open participant": the prepared data of all participants (the study database, study_db.py) are
 brought up to date, so that the viewer shows the times with the saved changes, and it is decided what the viewer shows and what the person is told. "Export
-table...": the same preparation, then the combined table as a CSV file. Standard library and gazewake only.
+table...": the same preparation, then the combined table as a CSV file. "Compare values...": the same preparation, then the table and the names of its values for
+the "Compare values" window; and what its "Show this moment in the video" shows of a recording. Standard library and gazewake only.
 
     changes_in_force(info, participant)                  -> the saved time changes that move a device of this participant on this day
     changes_are_current(info)                            -> are the saved time changes still the ones that `info` was read with?
@@ -12,6 +13,12 @@ table...": the same preparation, then the combined table as a CSV file. Standard
     opened_without(label, failure, older_database, gpx)  -> what the person is told after opening without the prepared data
     export_table(info, path, style, ...)                 -> (table file, notes file)                  StudyError, study_scan.StudyCancelled
     default_export_name(root)                            -> "<study folder name> per minute.csv"
+    data_stamp(info)                                     -> a short text that changes with the data of the study; None when it cannot be told
+    prepare_comparison(info, ...)                        -> Comparison: the table of all participants     StudyError, study_scan.StudyCancelled
+    place_in_video(minute_s, start_ns, duration_ms)      -> (time in the video in ms, where the minute lies in or beside the recording)
+    moment_sentence(where, minute, ...)                  -> what the person is told the video shows
+    not_moved_sentence(minute, kind)                     -> the same when the video could not be moved
+    with_moment(text, sentence, look)                    -> the sentences about the viewer with the one about the moment
 
 THE VIEWER AND THE DATABASE   The viewer finds out itself whose recording it holds (urbanheat.UrbanHeatDb.participant_for_recording) and then shows that
 participant's wristband, air sensor and weather lines and route. A database that would give it the data of somebody else (the same recording number listed for
@@ -20,8 +27,12 @@ when the database brings no route for this recording and no time change of the G
 never shown as if it were corrected.
 
 CHANGES SAVED ELSEWHERE   A second GazeWake window (or anything else) can save or take back a time change after the study was read. The prepared data would
-then be made from what was read before. So both jobs compare the saved changes with those of `info`, before and after the data are prepared: when they differ,
-nothing is opened (Prepared.outdated) or exported (StudyError with CHANGED_ELSEWHERE), and the study has to be read again.
+then be made from what was read before. So all three jobs compare the saved changes with those of `info`, before and after the data are prepared: when they
+differ, nothing is opened (Prepared.outdated), exported or compared (StudyError with CHANGED_ELSEWHERE), and the study has to be read again.
+
+THE STAMP OF THE DATA   `data_stamp(info)` is another text whenever something that the prepared data are made of is another one: the settings, the saved time
+changes, the participants, or the size or time of change of a file. The study window keeps the stamp of the numbers that are compared and of the viewer that is
+open, to know whether the two show the same data.
 
 The study modules that read files (study_db, study_export) are imported when they are needed, on the worker thread, never when this module is imported.
 """
@@ -34,12 +45,15 @@ from dataclasses import dataclass
 from . import study_corrections
 from .study_model import CORRECTABLE, StudyError
 
-__all__ = ["Prepared", "Link", "Gate", "changes_in_force", "changes_are_current", "change_lines", "prepare_participant", "link_of", "after_opening",
-           "viewer_shift_sentence", "with_viewer_shifts", "refused_sentence", "opened_without", "export_table", "default_export_name", "PREPARING",
-           "EXPORTING", "CHANGED_ELSEWHERE"]
+__all__ = ["Prepared", "Link", "Gate", "Comparison", "changes_in_force", "changes_are_current", "change_lines", "prepare_participant", "link_of",
+           "after_opening", "viewer_shift_sentence", "with_viewer_shifts", "refused_sentence", "opened_without", "export_table", "default_export_name",
+           "data_stamp", "prepare_comparison", "place_in_video", "moment_sentence", "not_moved_sentence", "with_moment", "PREPARING", "EXPORTING", "COMPARING",
+           "CHANGED_ELSEWHERE", "OUTSIDE"]
 
 PREPARING = "Preparing the data of all participants..."
 EXPORTING = "Exporting the table..."
+COMPARING = "Preparing the values of all participants..."
+OUTSIDE = ("before", "after")                                 # of place_in_video: nothing of the minute was recorded
 NO_MEMORY = "There is not enough free memory on this PC. Close other programs and try again."
 CHANGED_ELSEWHERE = ("The saved time changes of this study are not the ones that were read: they were changed outside this window (for example in a second "
                      "GazeWake window), or their file can no longer be read.")
@@ -47,7 +61,8 @@ _NAMES = {"gps": "Phone GPS", "wrist": "Wristband", "air": "Air sensor (everyone
 _DEVICE = {"wrist": "wristband", "air": "air sensor"}
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _NOT_IN_A_FILE_NAME = '<>:"/\\|?*'
-_PREPARE_SHARE = 0.9                                          # of the progress of an export: preparing; the rest is reading and saving the table
+_PREPARE_SHARE = 0.9                                          # of the progress of an export or a comparison: preparing; the rest is reading (and saving) the table
+_MINUTE_MS = 60_000
 
 
 @dataclass
@@ -57,6 +72,15 @@ class Prepared:
     failure: str = ""                                         # why it could not be prepared (a plain sentence)
     viewer_database: str | None = None                        # what the viewer is given: `database`, or None when it must not read it (see link_of)
     outdated: bool = False                                    # the saved time changes are other ones than those that were read: nothing may be opened
+    stamp: str | None = None                                  # data_stamp of what it was prepared from (the study window fills it in)
+
+
+@dataclass
+class Comparison:
+    """What preparing the data for "Compare values..." gave."""
+    table: object                                             # the study_model.StudyTable read back from the study database
+    names: dict                                               # {column: (name, unit)}: the names the viewer gives its lines (study_db.track_names)
+    stamp: str | None = None                                  # data_stamp of what the table was made from
 
 
 @dataclass(frozen=True)
@@ -312,3 +336,82 @@ def default_export_name(root) -> str:
     name = os.path.basename(os.path.normpath(str(root)))
     name = "".join("_" if c in _NOT_IN_A_FILE_NAME or ord(c) < 32 else c for c in name).strip(" .")
     return f"{name or 'study'} per minute.csv"
+
+
+# ------------------------------------------------------------------------------------------------------------------ comparing
+def data_stamp(info) -> str | None:
+    """The stamp of the data that `info` would be prepared from now (study_db.fingerprint: it looks at the size and time of change of every file that is read);
+    None when it cannot be told."""
+    try:
+        from . import study_db
+        return study_db.fingerprint(info)
+    except Exception:                                                        # noqa: BLE001 - not known counts as changed wherever it is asked
+        return None
+
+
+def prepare_comparison(info, progress=None, cancelled=None, ensure=None) -> Comparison:
+    """Bring the study database up to date (study_db.ensure_database) and read back what "Compare values..." shows: the table and the names of its values.
+    StudyError(CHANGED_ELSEWHERE) when the saved time changes are not those of `info`, before or after, whether the preparation worked or not; any other error
+    of the preparation is passed on. study_scan.StudyCancelled when `cancelled()` answers True."""
+    from . import study_db
+    from .study_scan import StudyCancelled
+
+    def require_current() -> None:
+        if not changes_are_current(info):
+            raise StudyError(CHANGED_ELSEWHERE)
+    require_current()
+    stamp = data_stamp(info)                                                 # before the files are read: a change during the reading shows next time
+    ensure = ensure if ensure is not None else study_db.ensure_database
+    report = None if progress is None else (lambda fraction, sentence: progress(_PREPARE_SHARE * fraction, sentence))
+    try:
+        database = ensure(info, progress=report, cancelled=cancelled)[0]
+        _check(cancelled)
+        if progress is not None:
+            progress(_PREPARE_SHARE, "Reading the prepared table")
+        table = study_db.load_table(database)
+        _check(cancelled)
+        names = study_db.track_names(database)
+    except StudyCancelled:
+        raise
+    except Exception:
+        require_current()                                                    # a change saved meanwhile is what the person has to hear first
+        raise
+    _check(cancelled)
+    require_current()
+    return Comparison(table, names, stamp)
+
+
+# ------------------------------------------------------------------------------------------------------------------ one moment in the video
+def place_in_video(minute_s, start_ns, duration_ms) -> tuple:
+    """(the time of the video to show, in ms from its beginning; where the minute that begins at `minute_s`, seconds since 1970 UTC, lies) for a recording that
+    began at `start_ns` and lasts `duration_ms`: "inside" (the minute begins during the recording: its start is shown), "begins" (the recording begins during
+    the minute: the first picture), "before" or "after" (nothing of the minute was recorded: the first or the last picture)."""
+    ms = (int(minute_s) * 1_000_000_000 - int(start_ns)) / 1e6
+    if ms >= duration_ms:
+        return float(duration_ms), "after"
+    if ms >= 0:
+        return ms, "inside"
+    return 0.0, "begins" if ms + _MINUTE_MS > 0 else "before"
+
+
+def moment_sentence(where: str, minute: str, begins: str, ends: str, position: str) -> str:
+    """What the video shows after "Show this moment": `where` as place_in_video gives it, the clock time `minute` ("10:03") that was asked for, the clock times
+    at which the recording `begins` and `ends`, and the `position` in the video ("2:30")."""
+    if where == "before":
+        return f"The minute {minute} is not in the video: the recording began only at {begins}. The video shows its first picture."
+    if where == "after":
+        return f"The minute {minute} is not in the video: the recording had ended at {ends}. The video shows its last picture."
+    if where == "begins":
+        return f"The recording began at {begins}, during the minute {minute}, so the video shows its first picture."
+    return f"The video is at {position}, where the minute {minute} begins."
+
+
+def not_moved_sentence(minute: str, kind: str) -> str:
+    return f"The video could not be moved to the minute {minute} ({kind})."
+
+
+def with_moment(text: str, sentence: str, look: str = "") -> str:
+    """The sentences about the viewer with the one about the moment after them. `look`: "[?]" or "[!]" when the person has to notice that one (the whole is then
+    marked, unless it is already, and so also stands in a box on the viewer)."""
+    mark = "" if not look or text.startswith("[") else f"{look} "
+    return f"{mark}{text} {sentence}"

@@ -6,7 +6,8 @@ table...": the same preparation, then the combined table as a CSV file. Standard
     changes_are_current(info)                            -> are the saved time changes still the ones that `info` was read with?
     prepare_participant(info, participant, ...)          -> Prepared                                  study_scan.StudyCancelled
     link_of(database, recording_id, participant)         -> Link: does this database give the viewer this participant's data for this recording?
-    after_opening(label, link, changes, gpx_path)        -> (open the GPS file in the viewer?, what the person is told)
+    after_opening(label, link, changes, gpx_path, ...)   -> (open the GPS file in the viewer?, what the person is told)
+    viewer_shift_sentence(shifts)                        -> about the time shifts that the viewer saved itself and adds on top
     refused_sentence(label, failure)                     -> why a participant with time changes is not opened when nothing could be prepared
     opened_without(label, failure, older_database, gpx)  -> what the person is told after opening without the prepared data
     export_table(info, path, style, ...)                 -> (table file, notes file)                  StudyError, study_scan.StudyCancelled
@@ -34,7 +35,8 @@ from . import study_corrections
 from .study_model import CORRECTABLE, StudyError
 
 __all__ = ["Prepared", "Link", "Gate", "changes_in_force", "changes_are_current", "change_lines", "prepare_participant", "link_of", "after_opening",
-           "refused_sentence", "opened_without", "export_table", "default_export_name", "PREPARING", "EXPORTING", "CHANGED_ELSEWHERE"]
+           "viewer_shift_sentence", "with_viewer_shifts", "refused_sentence", "opened_without", "export_table", "default_export_name", "PREPARING",
+           "EXPORTING", "CHANGED_ELSEWHERE"]
 
 PREPARING = "Preparing the data of all participants..."
 EXPORTING = "Exporting the table..."
@@ -199,8 +201,42 @@ def prepare_participant(info, participant, progress=None, cancelled=None, ensure
     return Prepared(database=database, viewer_database=None if link.withhold else database)
 
 
-def after_opening(label: str, link: Link, changes, gpx_path) -> tuple:
-    """(whether the GPS file is to be opened in the viewer, the sentences for the person) once the viewer is open and the prepared data are up to date."""
+def viewer_shift_sentence(shifts) -> str:
+    """For the time shifts that the viewer saved for this recording itself ({source: seconds}, "route" for the line on the map): it adds them on top of what
+    the study gives it. "" for none."""
+    if not shifts:
+        return ""
+    listed = ", ".join(f"{name} " + f"{round(x, 3) + 0.0:+.3f}".rstrip("0").rstrip(".") + " s" for name, x in sorted(shifts.items()))
+    several = len(shifts) > 1
+    others = any(name != "route" for name in shifts)
+    remove = "remove the other shifts" if "route" in shifts else "remove " + ("them" if several else "it")
+    ways = ["set the route shift in the viewer to 0"] if "route" in shifts else []
+    if others:
+        ways.append(f"{remove} in the browser viewer (tab \"Alignment\")")
+    return (f"The viewer has {'time shifts' if several else 'a time shift'} of its own saved for this recording ({listed}). "
+            f"{'They are' if several else 'It is'} added on top of the study's times. If that is not meant, {', and '.join(ways)}.")
+
+
+def with_viewer_shifts(text: str, shifts, changed: bool) -> str:
+    """The sentences for the person with the one about the viewer's own shifts added, marked as one to look at ("[!]" when time changes are saved too)."""
+    extra = viewer_shift_sentence(shifts)
+    if not extra:
+        return text
+    mark = "" if text.startswith("[") else "[!] " if changed else "[?] "
+    return f"{mark}{text} {extra}"
+
+
+def after_opening(label: str, link: Link, changes, gpx_path, viewer_shifts=None) -> tuple:
+    """(whether the GPS file is to be opened in the viewer, the sentences for the person) once the viewer is open and the prepared data are up to date.
+    `viewer_shifts`: the time shifts that the viewer saved for this recording itself, for the values it shows ({source: seconds})."""
+    use_gpx, text = _after_opening(label, link, changes, gpx_path)
+    shifts = {name: x for name, x in (viewer_shifts or {}).items() if name != "route" or use_gpx or (link.linked and link.route)}
+    if shifts and link.linked and link.route:                                # the times are then not simply those with the saved changes
+        text = f"{label} is open in the viewer window."
+    return use_gpx, with_viewer_shifts(text, shifts, bool(changes))
+
+
+def _after_opening(label: str, link: Link, changes, gpx_path) -> tuple:
     moved = {c.source for c in changes}
     opened = f"{label} is open in the viewer window."
     if link.linked and link.route:

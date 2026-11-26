@@ -37,7 +37,7 @@ from .scale import TrackData, gaze_speed
 __all__ = ["Recording", "LoadedRecording", "load", "load_all", "find_database", "find_recordings", "apply_saved_shifts", "set_annotations_dir", "LoadError", "LoadCancelled", "TZ", "IMU_MAX_ROWS"]
 __all__ += ["GpxResult", "attach_gpx", "adopt_gpx", "RouteData"]                   # the GPS route (see attach_gpx)
 __all__ += ["resolve_time_zone", "TimeZoneProblem", "NO_ZONE_RULES_SENTENCE"]      # the zone of the clock times (--tz)
-__all__ += ["RouteState", "route_state", "adopt_route_state", "route_shift_s", "set_route_shift", "follow_saved_shift", "route_speed_track", "MAX_ROUTE_SHIFT_S"]     # its time shift (see set_route_shift)
+__all__ += ["RouteState", "route_state", "adopt_route_state", "route_shift_s", "set_route_shift", "follow_saved_shift", "saved_shifts", "route_speed_track", "MAX_ROUTE_SHIFT_S"]     # its time shift (see set_route_shift)
 
 TZ = "UTC"
 IMU_MAX_ROWS = 2_000_000                # an IMU table with more rows (about 5 hours at 110 Hz) is not read: its tracks would need most of a GB
@@ -669,6 +669,21 @@ def follow_saved_shift(rec: Recording, annotations_dir=None) -> bool:
     except _ShiftProblem:
         return False
     return bool(alignment.follow_file(session, folder, key))
+
+
+def saved_shifts(rec: Recording, annotations_dir=None) -> dict:
+    """The time shifts that the viewer's own file holds for this recording now, source name -> seconds ("route" is the line on the map), also those for signals
+    that are not attached yet. {} when there are none or they cannot be read. Never raises."""
+    from gazewake import alignment
+    session = getattr(rec, "session", None)
+    if session is None:
+        return {}
+    try:
+        folder, key = _shift_place(session, rec.annotations_dir if annotations_dir is None else annotations_dir)
+        document = alignment.shared_store(folder, key).document()
+    except (_ShiftProblem, alignment.StoreError, ValueError, OSError):
+        return {}
+    return {name: float(x) for name, x in document["offsets_s"].items() if x}
 
 
 def signed_seconds(x: float) -> str:

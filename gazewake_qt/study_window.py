@@ -41,7 +41,8 @@ from dataclasses import dataclass
 from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSettings, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QProgressBar, QPushButton, QSizePolicy, QSplitter, QStackedWidget,
-                               QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QMessageBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from . import data, icons, screens, study_jobs, theme
 from .study_model import SEVERITIES, SOURCE_NAMES, SOURCES, StudyError
@@ -444,6 +445,34 @@ def _ask_export_file(parent: QWidget, start: str) -> str:
     return choose_save(parent, start)
 
 
+def _show_notice(window, text: str) -> None:
+    """What the person has to know about the participant just opened, in a box on the viewer window, because the study window may lie behind it. The box is
+    not waited for."""
+    if not isinstance(window, QWidget):
+        return
+    box = QMessageBox(window)
+    box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    box.setWindowTitle("GazeWake")
+    box.setIcon(QMessageBox.Icon.Warning if text.startswith("[!]") else QMessageBox.Icon.Information)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(text.split("] ", 1)[-1])
+    box.setStandardButtons(QMessageBox.StandardButton.Ok)
+    box.open()
+
+
+def _shifts_shown(window, annotations_dir) -> dict:
+    """The time shifts saved by the viewer itself that act on what this viewer window shows now or may show: the route (the GPS file may still be on its way)
+    and the lines it has."""
+    rec = getattr(window, "rec", None)
+    if rec is None:
+        return {}
+    try:
+        shown = {t.source for t in rec.tracks} | {"route"}
+        return {name: x for name, x in data.saved_shifts(rec, annotations_dir).items() if name in shown}
+    except Exception:                                        # noqa: BLE001 - a sentence that cannot be worked out must not stop the opening
+        return {}
+
+
 def _recording_of(window) -> str:
     """The recording number of the recording that a viewer window holds ("" when it has none), as the viewer itself looks it up in a database."""
     try:
@@ -472,18 +501,20 @@ class StudyWindow(QWidget):
     `export(info, path, style, progress=, cancelled=, gate=) -> (table file, notes file)` replace the two jobs of study_jobs,
     `fix_dialog(info, participant, parent)` makes the "Fix time" dialog, and `choose_style(parent, excel) -> "excel", "standard" or None` and
     `choose_save(parent, start) -> path or ""` replace the two questions of the export.
+    `notice(viewer window, sentence)` replaces the box on the viewer that repeats a sentence marked "[?]" or "[!]" after opening.
     `annotations_dir` is the program's `--annotations-dir` (the folder of the marks and saved time shifts) for the viewers that this window opens."""
 
     studyLoaded = Signal(object)
     studyFailed = Signal(str)
 
     def __init__(self, thememgr, settings_path=None, player_kind: str = "auto", folder=None, parent: QWidget | None = None, *, scan=None, launcher_factory=None,
-                 choose_folder=None, annotations_dir=None, prepare=None, export=None, fix_dialog=None, choose_style=None, choose_save=None):
+                 choose_folder=None, annotations_dir=None, prepare=None, export=None, fix_dialog=None, choose_style=None, choose_save=None, notice=None):
         super().__init__(parent, Qt.WindowType.Window)
         self.thememgr, self.settings_path, self.player_kind = thememgr, settings_path, player_kind
         self.annotations_dir = annotations_dir
         self._scan = scan
         self._launcher_factory = launcher_factory if launcher_factory is not None else _default_launcher
+        self._notice = notice if notice is not None else _show_notice
         self._choose_folder = choose_folder if choose_folder is not None else _ask_for_folder
         self.settings = QSettings(str(settings_path), QSettings.Format.IniFormat) if settings_path else None
         self.info = None                                    # the StudyInfo that is shown
@@ -1117,10 +1148,12 @@ class StudyWindow(QWidget):
             return
         self._loading = None
         label, gpx_path = context.label, context.participant.gpx_path
+        shifts = _shifts_shown(window, self.annotations_dir)
         if prepared.failure:
             if gpx_path:
                 window.open_gpx(gpx_path)
-            self.say(study_jobs.opened_without(label, prepared.failure, database is not None, gpx_path))
+            text = study_jobs.opened_without(label, prepared.failure, database is not None, gpx_path)
+            self._tell_opened(window, study_jobs.with_viewer_shifts(text, shifts, bool(context.changes)))
             return
         link = study_jobs.link_of(prepared.database, _recording_of(window), context.participant)      # the viewer's own lookup, with its recording
         if database is None and link.linked:                 # (only when the export changed meanwhile) the viewer was not given the data
@@ -1129,13 +1162,22 @@ class StudyWindow(QWidget):
             self.close_viewer()
             self.say(f"[!] {label} was closed again, because the viewer would not have shown this participant's own data: {link.why}. Please open it again.")
             return
-        use_gpx, text = study_jobs.after_opening(label, link, context.changes, gpx_path)
+        use_gpx, text = study_jobs.after_opening(label, link, context.changes, gpx_path, shifts)
         if use_gpx:
             window.open_gpx(gpx_path)
         elif link.linked and link.route and getattr(getattr(window, "rec", None), "route", None) is None:
             text = (f"[!] {label} is open in the viewer window, but without a route: the viewer could not take it from the prepared data. The notes of the "
                     "viewer say why.")
+        self._tell_opened(window, text)
+
+    def _tell_opened(self, window, text: str) -> None:
+        """Say what the viewer that was just opened shows; a sentence marked "[?]" or "[!]" also on the viewer itself."""
         self.say(text)
+        if text.startswith("["):
+            try:
+                self._notice(window, text)
+            except Exception:                                # noqa: BLE001 - the sentence stands in the study window all the same
+                traceback.print_exc()
 
     def _viewer_failed(self, serial: int, label: str, message: str) -> None:
         if serial == self._serial:

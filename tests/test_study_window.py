@@ -650,6 +650,7 @@ if HAVE_QT:
             if folder == "x":
                 folder = info.root
             self.factory = factory if factory is not None else Factory()
+            kw.setdefault("notice", lambda viewer, sentence: None)   # no box on the viewer (tests/test_study_handoff.py has the boxes)
             if "prepare" not in kw:                      # no data are prepared, and the prepared data are said to know nothing of the recording
                 kw["prepare"] = prepared_at_once
                 unknown = mock.patch.object(study_jobs, "link_of", return_value=study_jobs.Link(why="the test says so"))
@@ -1848,7 +1849,7 @@ if HAVE_QT:
             from gazewake_qt import window as viewer
             ini = fresh("real.ini")
             w = sw.StudyWindow(self.themes, settings_path=str(ini), player_kind="pyav", folder=info.root, scan=returns(info),
-                               annotations_dir=str(fresh("real marks")))
+                               annotations_dir=str(fresh("real marks")), notice=lambda viewer, sentence: None)   # a box would take the keys
             self.addCleanup(data.set_annotations_dir, None)
             self.keep.append(w)
             w.show()

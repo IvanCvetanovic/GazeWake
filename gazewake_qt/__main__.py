@@ -4,6 +4,7 @@
     python -m gazewake_qt --zip RECORDING.zip                         open the window (a small window with a progress bar while the tables are read)
     python -m gazewake_qt --zip RECORDING.zip --selftest --out-dir D   headless self test: screenshots in D/shots, report in D/selftest.json, exit 0 or 1
     python -m gazewake_qt --zip RECORDING.zip --player pyav            use the PyAV player (default: auto = Qt Multimedia, else PyAV)
+    python -m gazewake_qt --study FOLDER                               open a study folder in the study window: its participants, their data sources and timelines
 
 Run it with the virtual environment's Python from the repository folder (the folder that holds `gazewake` and `gazewake_qt`); use `python -B` to keep
 `__pycache__` folders out of the repository. The environment variable GAZEWAKE_PLAYER (pyav, qtmm or auto) replaces "auto" (see player_factory.py).
@@ -25,9 +26,12 @@ def ask_for_zip() -> str:
 
 def main(argv=None, *, on_started=None) -> int:
     """Returns the exit code: 0 after a normal run, 2 when the file cannot be used (the window that says why stays open until the person closes it) or no player can be made.
-    `on_started(launcher)` (optional, for tests) is called once the loading has been started."""
+    With --study: 2 when the folder cannot be used and no other study folder was read before the program ended.
+    `on_started(launcher)` (optional, for tests) is called once the loading has been started (with --study it is given the study window)."""
     ap = argparse.ArgumentParser(prog="python -m gazewake_qt", description="GazeWake Qt prototype (native window, docking, themes).")
     ap.add_argument("--zip", default=None, metavar="FILE", help="an eye-tracker export (.zip); without it a file dialog asks for one")
+    ap.add_argument("--study", default=None, metavar="FOLDER", help="a study folder (day folders with one folder per participant) to open in the study window; it is only read. "
+                    "Not together with --zip, --gpx, --db or --selftest; the clock times are those of the study's own settings (--tz is for --zip)")
     ap.add_argument("--theme", choices=("light", "dark", "system"), default=None, help="start with this theme (default: the saved choice, else 'system')")
     ap.add_argument("--player", choices=("auto", "pyav", "qtmm"), default="auto", help="the video player: qtmm (Qt Multimedia), pyav (PyAV) or auto (qtmm, else pyav)")
     ap.add_argument("--settings", metavar="FILE", default=None, help="the settings file for the saved layout and theme (default: one in the user's config folder)")
@@ -42,6 +46,12 @@ def main(argv=None, *, on_started=None) -> int:
     ap.add_argument("--screen", metavar="SIZE", default=None, help="selftest: the virtual screen the windows are fitted to, for example 2560x1440 or 1366x768@1.5 (physical size, then the scale; "
                     "default: GAZEWAKE_QT_SCREEN, else 2560x1440)")
     args = ap.parse_args(argv)
+    if args.study is not None:
+        if not args.study.strip():
+            ap.error("--study needs a folder")
+        others = [name for name, given in (("--zip", args.zip is not None), ("--gpx", args.gpx is not None), ("--db", args.db is not None), ("--selftest", args.selftest)) if given]
+        if others:
+            ap.error(f"--study cannot be used together with {', '.join(others)}")
     if args.selftest and not args.zip:
         ap.error("--selftest needs --zip FILE")
     if args.screen is not None:
@@ -84,6 +94,8 @@ def main(argv=None, *, on_started=None) -> int:
         settings_path = os.path.join(folder, "gazewake-qt-spike.ini")
     choice, _source = resolve_theme_choice(args.theme, LayoutSettings(settings_path))      # the command line, then the saved settings, then "system" (window.resolve_theme_choice)
     tm = appearance.ThemeManager(app, choice)
+    if args.study is not None:
+        return open_study(app, tm, args, settings_path, on_started)
     zip_path = args.zip or ask_for_zip()
     if not zip_path:
         return 0                                                    # the person closed the file dialog: nothing to open
@@ -108,6 +120,27 @@ def main(argv=None, *, on_started=None) -> int:
         on_started(launcher)
     result = app.exec()
     return code[0] or result
+
+
+def open_study(app, thememgr, args, settings_path, on_started=None) -> int:
+    """`--study FOLDER`: the study window with that folder, until the program's last window is closed. The exit code (see `main`)."""
+    from .study_window import StudyWindow
+    window = StudyWindow(thememgr, settings_path=settings_path, player_kind=args.player, folder=os.path.abspath(args.study), annotations_dir=args.annotations_dir)
+    seen = {"loaded": False, "failed": False}
+
+    def failed(message: str) -> None:
+        print(f"This study folder cannot be used: {message}", file=sys.stderr)          # (the window says it too, for a program started without a console)
+        seen["failed"] = True
+
+    window.studyFailed.connect(failed)
+    window.studyLoaded.connect(lambda _info: seen.update(loaded=True))
+    window.show()
+    if on_started is not None:
+        on_started(window)
+    result = app.exec()
+    if seen["failed"] and not seen["loaded"]:
+        return 2
+    return result
 
 
 if __name__ == "__main__":

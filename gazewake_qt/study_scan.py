@@ -1,12 +1,14 @@
 """A study folder: where its files are (the layout rules), how they are to be read (the settings) and the scan that reads every participant and says what it
 found. Everything is only read; nothing is ever written. No Qt, standard library only.
 
-    info = scan_study(folder, progress=None, cancelled=None)      -> study_model.StudyInfo       StudyError: the folder cannot be used
+    info = scan_study(folder, progress=None, cancelled=None, preview=())  -> study_model.StudyInfo   StudyError: the folder cannot be used
     settings = load_settings(chosen, data_folder)                 -> study_model.StudySettings
 
 TIME CORRECTIONS (study_corrections) in force are added to the GPS, wristband and air-sensor times while the files are read, never to the eye tracker's, so
 that everything the scan says is about the corrected data. Every participant concerned gets a note for each correction, and a correction that concerns nobody
 is named for the study.
+A PREVIEW (`preview`: Correction records that nobody saved) reads the study as if they were saved too, so that a person can look before saving. They are
+never written, their sentences say "(preview, not saved)", and StudyInfo.corrections holds the saved ones only: a study is never prepared from a preview.
 
 THE LAYOUT
     <chosen folder>/ ... /<data folder>/<day>/<participant>/<source folders>     and     <day>/<air sensor folder>/*.csv
@@ -346,6 +348,10 @@ class _Scan:
         self.links: list = []                                # names of links that were left out
         self.unreadable: list = []                           # names of folders that could not be read
         self.findings: list = []
+        self.preview: tuple = ()                             # the corrections that are only looked at, not saved
+
+    def is_preview(self, correction) -> bool:
+        return any(correction is p for p in self.preview)    # the record itself: one that merely looks like a saved one stays a preview
 
     def check(self) -> None:
         if self.cancelled is not None and self.cancelled():
@@ -646,14 +652,18 @@ def _concerns(correction, pid: str, day: str) -> bool:
     return correction.day == day and (correction.source == "air" or correction.pid == pid)
 
 
-def _corrected_finding(c) -> Finding:
+_PREVIEW = " (preview, not saved)"
+
+
+def _corrected_finding(c, preview: bool = False) -> Finding:
     what = f"air sensor file of {checks.date_text(c.day)}" if c.source == "air" else study_corrections.DEVICE_WORDS[c.source]
-    return Finding("note", "CORRECTED", f"The times of the {what} are corrected: moved {study_corrections.shift_text(c.shift_s)} (reason given: {c.reason}). "
-                   "The files are not changed.", c.source)
+    mark = _PREVIEW if preview else ""
+    return Finding("note", "CORRECTED", f"The times of the {what} are corrected: moved {study_corrections.shift_text(c.shift_s)} (reason given: {c.reason})"
+                   f"{mark}. The files are not changed.", c.source)
 
 
-def _unused_finding(c) -> Finding:
-    moved = f"(moved {study_corrections.shift_text(c.shift_s)})"
+def _unused_finding(c, preview: bool = False) -> Finding:
+    moved = f"(moved {study_corrections.shift_text(c.shift_s)}){_PREVIEW if preview else ''}"
     if c.source == "air":
         text = (f"A time correction of the air sensor file of {checks.date_text(c.day)} {moved} concerns no day of this study that has participants, so it "
                 "changes nothing. Check the day, or take the correction back.")
@@ -787,7 +797,7 @@ def _read_participant(scan: _Scan, person: _Person, air: tuple, weather: _Weathe
         except Exception as e:                                               # noqa: BLE001 - values that no check foresaw never stop the reading
             info.findings.append(Finding("problem", "CHECK_FAILED", "The times of this participant's data could not be compared because of an unexpected "
                                          f"error ({type(e).__name__})."))
-    info.findings.extend(_corrected_finding(c) for c in corrections if _concerns(c, info.pid, day))
+    info.findings.extend(_corrected_finding(c, scan.is_preview(c)) for c in corrections if _concerns(c, info.pid, day))
 
     info.sources = {source: states[source].info for source in SOURCES}
     person.states, person.fixes = states, fixes
@@ -826,14 +836,19 @@ def _database(root: str, candidates: list, participants: list) -> str | None:
     return None
 
 
-def scan_study(folder, progress=None, cancelled=None) -> StudyInfo:
+def scan_study(folder, progress=None, cancelled=None, preview=()) -> StudyInfo:
     """Read a study folder. `progress(fraction 0..1, sentence)` is told how far the reading is; `cancelled()` is asked between files and, when it answers True,
     StudyCancelled is raised. StudyError for a folder (or settings, or a file of time corrections) that cannot be used. A data file that cannot be read never
-    raises: the participant gets a finding with the reason and the source the status "problem". Nothing is written anywhere."""
+    raises: the participant gets a finding with the reason and the source the status "problem". Nothing is written anywhere.
+
+    `preview`: Correction records applied on top of the saved ones, as if they were saved (those with removed_utc are left aside). Everything the result says is
+    about the data with them, their findings say "(preview, not saved)", and the result's `corrections` still holds the saved ones only."""
     scan = _Scan(progress, cancelled)
     scan.check()
     root = _checked_root(folder)
-    corrections = study_corrections.active(study_corrections.load(root))
+    scan.preview = tuple(study_corrections.active(preview or ()))
+    saved = study_corrections.active(study_corrections.load(root))
+    corrections = saved + list(scan.preview)
     scan.report(0.0, "Looking at the folders")
     data_folder = find_data_folder(root, scan.check)
     scan.check()
@@ -876,8 +891,8 @@ def scan_study(folder, progress=None, cancelled=None) -> StudyInfo:
     if scan.links:
         scan.findings.append(Finding("note", "LINK_LEFT_OUT", "Links to other places are not followed, so these were left out: "
                                      f"{_names(sorted(set(scan.links)))}."))
-    scan.findings.extend(_unused_finding(c) for c in corrections if not any(_concerns(c, p.pid, p.day) for p in participants))
-    info = StudyInfo(root, data_folder, settings, participants, scan.findings, _database(root, candidates, participants), corrections)
+    scan.findings.extend(_unused_finding(c, scan.is_preview(c)) for c in corrections if not any(_concerns(c, p.pid, p.day) for p in participants))
+    info = StudyInfo(root, data_folder, settings, participants, scan.findings, _database(root, candidates, participants), saved)
     scan.check()
     scan.report(1.0, "The study folder has been read.")
     return info

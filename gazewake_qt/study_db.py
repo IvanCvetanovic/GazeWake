@@ -9,6 +9,7 @@ gazewake only.
     write_database(path, table, descriptions, fingerprint)          a whole new file in place of the old one                       StudyError
     load_table(path)                                             -> StudyTable                                                     StudyError
     existing_descriptions(database_path)                         -> {column: (unit, description)} of an older database of the study, {} when there is none
+    participant_day(path, pid)                                   -> "YYYY-MM-DD" of a participant number in the database, None      StudyError
 
 THE TABLES    analysis_minute (the columns of study_table, one row for each participant and minute), data_dictionary (what each column means), participant,
               walk, gps_fix (the positions, one a second), neon_recording (which eye recording belongs to whom) and db_info (what the database was built from,
@@ -34,7 +35,7 @@ from . import study_corrections, study_table
 from .study_model import StudyError, StudyInfo, StudyTable, TableParticipant
 from .study_scan import StudyCancelled
 
-__all__ = ["DATABASE_NAME", "database_path", "ensure_database", "fingerprint", "write_database", "load_table", "existing_descriptions"]
+__all__ = ["DATABASE_NAME", "database_path", "ensure_database", "fingerprint", "write_database", "load_table", "existing_descriptions", "participant_day"]
 
 DATABASE_NAME = "study.sqlite"
 BUILD_VERSION = 1                      # raised when the same files would give another database: every database made before is then built again
@@ -119,6 +120,18 @@ def existing_descriptions(database_path) -> dict:
         if isinstance(name, str) and len(name) <= _NAME_LENGTH and isinstance(text, str) and text.strip():
             found.setdefault(name, (unit if isinstance(unit, str) else "", text))
     return found
+
+
+def participant_day(path, pid: str) -> str | None:
+    """The day ("YYYY-MM-DD") of the participant `pid` in a study database; None when it does not hold this number. StudyError for a file that cannot be
+    read as a study database."""
+    try:
+        with contextlib.closing(_open_readonly(path)) as con:
+            _require_table(con, "participant", ("participant_id", "study_day"))
+            row = con.execute("SELECT study_day FROM participant WHERE participant_id = ?", (pid,)).fetchone()
+        return None if row is None else _value("text", row[0])
+    except (OSError, sqlite3.Error, ValueError, localpath.NetworkPathError):
+        raise StudyError("The study database cannot be read.") from None
 
 
 def _value(kind: str, value):

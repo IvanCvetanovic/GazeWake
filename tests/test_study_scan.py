@@ -22,7 +22,7 @@ for _folder in (str(ROOT), str(ROOT / "tests")):
 import study_synthetic as ss  # noqa: E402
 from gazewake_qt import study_checks as checks  # noqa: E402
 from gazewake_qt import study_corrections, study_scan  # noqa: E402
-from gazewake_qt.study_model import SOURCES, AirData, GpsData, Span, StudyError, StudySettings, WristData  # noqa: E402
+from gazewake_qt.study_model import SOURCES, AirData, Correction, GpsData, Span, StudyError, StudySettings, WristData  # noqa: E402
 
 D1, D2 = "2031-03-04", "2031-03-05"
 LAT0, LON0 = ss.synthetic.LAT0, ss.synthetic.LON0
@@ -1195,6 +1195,122 @@ class Corrections(StudyCase):
             self.assertTrue(text.isascii() and text.endswith("."), text)
             for jargon in ("UTC", "offset", "JSON", "timestamp", "None", "Error", "\\"):
                 self.assertNotIn(jargon, text)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- a preview
+class Preview(StudyCase):
+    """scan_study(..., preview=...): the study as it would be with changes that nobody saved. `self.scan` proves each time that nothing was written."""
+    MARK = " (preview, not saved)"
+
+    def change(self, source: str, pid: str | None, shift_s: int, day: str = D1, reason: str = "Looking first", removed: str | None = None) -> Correction:
+        self._made = getattr(self, "_made", 0) + 1
+        return Correction(f"{self._made:016x}", source, day, pid, shift_s, reason, "2031-03-06T11:00:00Z", removed)
+
+    def save(self, source: str, pid: str | None, shift_s: int, day: str = D1, reason: str = "Saved") -> Correction:
+        return study_corrections.add(self.root, source, day, pid, shift_s, reason, now=at("12:00", "2031-03-06"))
+
+    def test_a_preview_reads_the_study_as_if_it_were_saved_and_writes_nothing(self):
+        truth = self.build(two(gps_shift_s=7200)).person("P01")
+        plain = self.scan()
+        info = self.scan(preview=[self.change("gps", "P01", -7200)])
+        p = one(info, "P01")
+        self.assertEqual(p.walk, Span(truth.start_s, truth.end_s, "walk"))
+        self.assertEqual(p.sources["gps"].spans, [Span(truth.start_s, truth.end_s)])
+        self.assertEqual(findings(info), {("P01", "CORRECTED", "gps", None)})
+        self.assertEqual((info.findings, not_ok(info)), ([], {}))
+        self.assertEqual(finding(p, "CORRECTED").text, "The times of the phone GPS are corrected: moved 2 hours earlier (reason given: Looking first) "
+                         "(preview, not saved). The files are not changed.")
+        self.assertEqual(info.corrections, [], "only what is saved is ever listed: a study is never prepared from a preview")
+        self.assertFalse((self.root / "_gazewake" / "corrections.json").exists())
+        self.assertEqual(findings(self.scan()), findings(plain))
+
+    def test_but_for_the_words_it_is_what_the_study_is_after_saving(self):
+        self.build(two(gps_shift_s=7200, wrist_shift_s=3600))
+        looked = self.scan(preview=(self.change("gps", "P01", -7200, reason="Saved"), self.change("wrist", "P01", -3600, reason="Saved")))
+        self.save("gps", "P01", -7200)
+        self.save("wrist", "P01", -3600)
+        saved = self.scan()
+        self.assertEqual(len(saved.corrections), 2)
+        for a, b in zip(looked.participants, saved.participants):
+            self.assertEqual((a.walk, a.sources), (b.walk, b.sources))
+            self.assertEqual([(f.severity, f.code, f.source, f.text.replace(self.MARK, ""), f.suggestion_s) for f in a.findings],
+                             [(f.severity, f.code, f.source, f.text, f.suggestion_s) for f in b.findings])
+        self.assertEqual(sum(self.MARK in f.text for p in looked.participants for f in p.findings), 2)
+        self.assertEqual(looked.findings, saved.findings)
+
+    def test_a_preview_comes_on_top_of_the_saved_changes(self):
+        truth = self.build(two(gps_shift_s=5400)).person("P01")
+        saved = self.save("gps", "P01", -3600)
+        info = self.scan(preview=[self.change("gps", "P01", -1800)])
+        p = one(info, "P01")
+        self.assertEqual(p.walk.start_s, truth.start_s)
+        first, second = [f.text for f in p.findings if f.code == "CORRECTED"]
+        self.assertIn("moved 1 hour earlier (reason given: Saved).", first)
+        self.assertNotIn("preview", first)
+        self.assertIn("moved 30 minutes earlier (reason given: Looking first) (preview, not saved).", second)
+        self.assertEqual(info.corrections, [saved])
+        self.assertEqual(one(self.scan(), "P01").walk.start_s, truth.start_s + 1800)
+
+    def test_a_preview_of_the_air_sensor_concerns_everyone_of_its_day_only(self):
+        self.build([ss.Day(ss.DAY1, [ss.Person("P01", "10:00"), ss.Person("P02", "13:30")], air_clock_error_s=7200), ss.Day(ss.DAY2, [ss.Person("P03", "09:00")])])
+        info = self.scan(preview=[self.change("air", None, -7200)])
+        self.assertEqual(findings(info), {("P01", "CORRECTED", "air", None), ("P02", "CORRECTED", "air", None)})
+        for pid in ("P01", "P02"):
+            self.assertEqual(one(info, pid).sources["air"].spans, [Span(at("06:00"), at("18:00"))])
+            self.assertIn(self.MARK, finding(one(info, pid), "CORRECTED").text)
+        self.assertEqual(one(info, "P03").sources["air"].spans, [Span(at("06:00", D2), at("18:00", D2))])
+
+    def test_the_readers_get_the_saved_and_the_previewed_shifts_together(self):
+        self.build()
+        self.save("gps", "P01", 11)
+        self.save("air", None, 33, day=D2)
+        asked: dict = {}
+        for name in READERS:
+            original = getattr(study_scan.study_readers, name)
+
+            def reader(*args, _name=name, _original=original):
+                asked.setdefault(_name, []).append(args[1:])
+                return _original(*args)
+
+            patch = mock.patch.object(study_scan.study_readers, name, reader)
+            patch.start()
+            self.addCleanup(patch.stop)
+        preview = (c for c in [self.change("gps", "P01", 100), self.change("wrist", "P02", 22), self.change("air", None, 1000, day=D2)])
+        self.scan(preview=preview)                                              # any iterable, also one that can be gone through once only
+        self.assertEqual(asked["read_gps"], [(111,), (0,), (0,)])
+        self.assertEqual(asked["read_wrist"], [(-60, 0), (-60, 22), (-60, 0)])
+        self.assertEqual(asked["read_air"], [("Europe/Vienna", 90, 0), ("Europe/Vienna", 90, 1033)])
+        self.assertEqual(asked["read_eye_info"], [(), (), ()])
+
+    def test_no_preview_and_a_record_that_was_taken_back_change_nothing(self):
+        self.build(two())
+        plain = self.scan()
+        for preview in ((), [], None, [self.change("gps", "P01", -7200, removed="2031-03-07T10:00:00Z")]):
+            with self.subTest(preview=preview):
+                info = self.scan(preview=preview)
+                self.assertEqual((info.participants, info.findings, info.corrections), (plain.participants, plain.findings, []))
+
+    def test_a_record_that_looks_like_a_saved_one_is_still_a_preview(self):
+        self.build(two())
+        saved = self.save("gps", "P01", 60)
+        info = self.scan(preview=[Correction(**vars(saved))])
+        self.assertEqual(one(info, "P01").walk.start_s, at("10:02"))
+        self.assertEqual([self.MARK in f.text for f in one(info, "P01").findings if f.code == "CORRECTED"], [False, True])
+
+    def test_a_preview_that_concerns_nobody_says_that_it_is_one(self):
+        self.build(two())
+        self.save("gps", "P09", 60)
+        info = self.scan(preview=[self.change("wrist", "P08", 60)])
+        self.assertEqual([(f.code, self.MARK in f.text) for f in info.findings], [("CORRECTION_UNUSED", False), ("CORRECTION_UNUSED", True)])
+        self.assertTrue(all(f.text.endswith(".") and f.text.isascii() for f in info.findings))
+
+    def test_a_broken_file_of_changes_stops_a_preview_too_and_cancel_works(self):
+        self.build(day_of())
+        with self.assertRaises(study_scan.StudyCancelled):
+            self.scan(cancelled=lambda: True, preview=[self.change("gps", "P01", 60)])
+        self.write("_gazewake/corrections.json", "{")
+        with self.assertRaises(StudyError):
+            self.scan(preview=[self.change("gps", "P01", 60)])
 
 
 class GpsWithoutAZone(StudyCase):

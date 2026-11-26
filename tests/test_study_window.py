@@ -1,11 +1,14 @@
 """Tests of the study window and its timeline (gazewake_qt/study_window.py, study_timeline.py) and of the --study option of gazewake_qt/__main__.py.
 
-Everything is made up: the study is a hand-made study_model.StudyInfo (days in 2031, participants P01 to P03, no places, no real identifiers), the reading of a folder is a
-stand-in function given to the window, the viewer is a stand-in launcher (one test uses the real viewer with a made-up export from tests/synthetic.py). The expected
-numbers are worked out by hand from the offsets of the zone (Vienna: UTC+2 in summer, UTC+1 in winter), not taken from the code under test.
+Everything is made up. Most tests use a hand-made study_model.StudyInfo (days in 2031, participants P01 to P03, no places, no real identifiers) with stand-ins for
+the reading of the folder, the preparation of the data, the export and the viewer. The "hand-off" tests at the end build a study on disk (tests/study_synthetic.py)
+and use the real reading, the real jobs (study_jobs.py), the real "Fix time" dialog and the real viewer with made-up exports from tests/synthetic.py. The expected
+numbers are worked out by hand from the offsets of the zone (Vienna: UTC+2 in summer, UTC+1 in winter) and from the rules by which the made-up files are written,
+not taken from the code under test.
 
 Qt runs on the offscreen platform only: no window is ever shown on the real desktop, no real mouse or key input is sent to the system (events are made here and handed to
-widgets of this process), no dialog is opened (the folder chooser is replaced), and nothing waits by sleeping (events and threading.Event only).
+widgets of this process), no system dialog is opened (the choosers are replaced, and every question is answered by the test), and the waits for worker threads use
+events and threading.Event only (QTest.qWait would not let them run).
 Run (default Python: the command-line checks run, the Qt tests skip):   python -I -B -X utf8 tests/test_study_window.py
 Run (the virtual environment of the desktop app, everything):           <venv>/Scripts/python.exe -I -B -X utf8 tests/test_study_window.py
 """
@@ -13,11 +16,13 @@ import ast
 import calendar
 import contextlib
 import copy
+import csv
 import io
 import os
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -39,8 +44,11 @@ try:
 except ImportError:
     HAVE_AV = False
 
+import study_synthetic as ss  # noqa: E402
+import synthetic  # noqa: E402
 from gazewake_qt import __main__ as cli  # noqa: E402
-from gazewake_qt.study_model import SOURCES, Finding, ParticipantInfo, SourceInfo, Span, StudyError, StudyInfo, StudySettings  # noqa: E402
+from gazewake_qt import study_corrections, study_db, study_jobs, study_scan  # noqa: E402
+from gazewake_qt.study_model import SOURCES, Correction, Finding, ParticipantInfo, SourceInfo, Span, StudyError, StudyInfo, StudySettings  # noqa: E402
 
 SUMMER = "2031-06-03"                                              # a Tuesday; Vienna is two hours ahead of UTC
 WINTER = "2031-01-14"                                              # one hour ahead
@@ -151,7 +159,8 @@ class CommandLineChecks(unittest.TestCase):
 
 
 class SourceRules(unittest.TestCase):
-    FILES = ("gazewake_qt/study_window.py", "gazewake_qt/study_timeline.py", "gazewake_qt/__main__.py", "tests/test_study_window.py")
+    FILES = ("gazewake_qt/study_window.py", "gazewake_qt/study_timeline.py", "gazewake_qt/study_jobs.py", "gazewake_qt/study_exportui.py",
+             "gazewake_qt/__main__.py", "tests/test_study_window.py")
 
     def test_the_files_are_ascii_with_lf_line_ends_and_small(self):
         for rel in self.FILES:
@@ -168,16 +177,270 @@ class SourceRules(unittest.TestCase):
                 top += [node.module or ""] + [a.name for a in node.names]
             elif isinstance(node, ast.Import):
                 top += [a.name for a in node.names]
-        self.assertFalse({"study_scan", "study_readers", "study_checks", "window"} & set(top), top)
+        self.assertFalse({"study_scan", "study_readers", "study_checks", "study_db", "study_export", "window"} & set(top), top)
+
+
+# ------------------------------------------------------------------------------------------------------------------------------ a made-up study on disk
+D1, D2 = "2031-03-04", "2031-03-05"                                # winter time: one hour ahead of UTC
+
+
+def study_root(name: str) -> Path:
+    root = fresh(name) / "x" / "y" / "z" / "study"                  # the search for an older program's database looks a few folders upwards
+    root.mkdir(parents=True)
+    return root
+
+
+def short_study(root, p01=None, p02=None, **day):
+    """One day, two participants with walks of 4 minutes (10:00 and 13:30); every eye export is a full made-up one. `p01`, `p02`: options of the person."""
+    people = [ss.Person("P01", "10:00", walk_min=4, **(p01 or {})), ss.Person("P02", "13:30", walk_min=4, **(p02 or {}))]
+    return ss.build_study(root, [ss.Day(ss.DAY1, people, **day)], full_zip=True)
+
+
+def true_temperature(minute_s: int) -> float:
+    """A made-up temperature that is another one in every minute of ten hours, so that a value shown at a wrong time is seen."""
+    return round(10.0 + (minute_s // 60 % 600) / 10.0, 1)
+
+
+def own_temperatures(path: Path, clock_error_s: int = 0) -> None:
+    """Give every row of the air sensor's file of study_synthetic the temperature of its TRUE minute (the file is written in UTC+1; its clock wrote times
+    that are `clock_error_s` later than the true ones)."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    out = [lines[0]]
+    for line in lines[1:]:
+        cells = line.split(",")
+        written = calendar.timegm(time.strptime(cells[0], "%Y-%m-%d %H:%M:%S")) - 3600
+        cells[5] = f"{true_temperature(written - clock_error_s):.1f}"
+        out.append(",".join(cells))
+    path.write_bytes(("\n".join(out) + "\n").encode("utf-8"))
+
+
+def true_heart_rate(truth, minute_s: int) -> float:
+    """The heart rate that study_synthetic wrote for the TRUE minute: 80 + (number of the minute, counted from 30 minutes before the walk) % 7."""
+    first = truth.start_s - truth.start_s % 60 - 30 * 60
+    return float(80 + (minute_s - first) // 60 % 7)
+
+
+def outside_own_folder(snapshot: dict) -> dict:
+    return {name: value for name, value in snapshot.items() if name.split(os.sep)[0] != "_gazewake"}
+
+
+def change(source: str, pid: str | None = "P01", shift: int = -7200, day: str = D1, number: int = 1, removed: str | None = None) -> Correction:
+    return Correction(f"{number:016x}", source, day, None if source == "air" else pid, shift, f"made-up reason {number}", f"2031-03-06T10:00:0{number % 10}Z",
+                      removed)
+
+
+# ------------------------------------------------------------------------------------------------------------------------------ what happens at a hand-off, no Qt
+class HandOffRules(unittest.TestCase):
+    """study_jobs: which changes count, whether the viewer may read the database, whether the GPS file is opened and what the person is told."""
+
+    def test_the_changes_in_force_for_a_participant(self):
+        p = participant_one("f")
+        mine = change("gps", number=3, day=SUMMER)
+        band = change("wrist", number=1, day=SUMMER)
+        air = change("air", number=2, day=SUMMER)
+        others = [change("gps", "P02", number=4, day=SUMMER), change("gps", number=5, day=WINTER), change("air", number=6, day=WINTER),
+                  change("wrist", number=7, day=SUMMER, removed="2031-03-07T10:00:00Z")]
+        info = StudyInfo("r", "r", StudySettings(), [p], corrections=[mine, band, air, *others])
+        self.assertEqual(study_jobs.changes_in_force(info, p), [band, air, mine], "oldest first")
+        self.assertEqual(study_jobs.changes_in_force(info, participant_two("f")), [air, others[0]], "the air sensor file is shared by the day")
+        self.assertEqual(study_jobs.change_lines([band, air]),
+                         ["Wristband: moved 2 hours earlier (reason: made-up reason 1)",
+                          "Air sensor (everyone of that day): moved 2 hours earlier (reason: made-up reason 2)"])
+
+    def check(self, link, sources, gpx="route.gpx"):
+        changes = [change(s, number=i + 1) for i, s in enumerate(sources)]
+        return study_jobs.after_opening("P01 - 4 Mar 2031", link, changes, gpx)
+
+    def test_a_linked_database_with_a_route_never_has_the_gps_file_opened(self):
+        for sources in ((), ("gps",), ("wrist", "air")):
+            use_gpx, text = self.check(study_jobs.Link(linked=True, route=True), sources)
+            self.assertFalse(use_gpx, sources)
+            self.assertTrue(text.startswith("P01 - 4 Mar 2031 is open in the viewer window."), text)
+            self.assertEqual("saved time changes" in text, bool(sources), text)
+            self.assertNotIn("cannot", text)
+
+    def test_not_linked_without_a_gps_change_opens_the_gps_file_and_says_what_cannot_be_shown_and_why(self):
+        link = study_jobs.Link(why="the made-up reason holds")
+        use_gpx, text = self.check(link, ())
+        self.assertTrue(use_gpx)
+        for part in ("The route comes from the GPS file.", "wristband, air sensor and weather values cannot be shown for this recording, because the made-up "
+                     "reason holds."):
+            self.assertIn(part, text)
+        self.assertNotIn("saved time change", text)
+        use_gpx, text = self.check(link, ("wrist",))
+        self.assertTrue(use_gpx)
+        self.assertIn("So your saved time change of the wristband cannot be seen here.", text)
+        use_gpx, text = self.check(link, ("air", "wrist"))
+        self.assertIn("of the wristband and the air sensor cannot be seen here.", text)
+        use_gpx, text = self.check(link, (), gpx=None)
+        self.assertFalse(use_gpx)
+        self.assertIn("There is no single GPS file, so no route is shown.", text)
+
+    def test_not_linked_with_a_gps_change_never_opens_the_gps_file(self):
+        for sources in (("gps",), ("gps", "air"), ("gps", "wrist")):
+            use_gpx, text = self.check(study_jobs.Link(why="the made-up reason holds"), sources)
+            self.assertFalse(use_gpx, sources)
+            for part in ("[!]", "The corrected route cannot be shown for this recording, because the made-up reason holds.",
+                         "The route in the GPS file is not shown, because its times are not corrected.",
+                         "The wristband, air sensor and weather values cannot be shown either."):
+                self.assertIn(part, text, sources)
+
+    def test_linked_without_a_route(self):
+        link = study_jobs.Link(linked=True)
+        use_gpx, text = self.check(link, ("wrist",))
+        self.assertTrue(use_gpx)
+        self.assertIn("The prepared data hold no route for this recording, so the route comes from the GPS file.", text)
+        self.assertNotIn("wristband", text, "its values are shown")
+        use_gpx, text = self.check(link, ("gps",))
+        self.assertFalse(use_gpx)
+        self.assertIn("The corrected route cannot be shown", text)
+        use_gpx, text = self.check(link, (), gpx=None)
+        self.assertFalse(use_gpx)
+        self.assertIn("there is no GPS file to take one from", text)
+
+    def test_the_sentences_for_a_preparation_that_failed(self):
+        text = study_jobs.refused_sentence("P01 - 4 Mar 2031", "The disk is full.")
+        for part in ("[!] P01 - 4 Mar 2031 was not opened", "The disk is full.", "Time changes are saved for this participant"):
+            self.assertIn(part, text)
+        for older, gpx, part in ((True, "a.gpx", "with the older study database and the GPS file."), (True, None, "with the older study database."),
+                                 (False, "a.gpx", "with the GPS file only, so no wristband, air sensor or weather values are shown."),
+                                 (False, None, "without a route and without wristband, air sensor and weather values.")):
+            text = study_jobs.opened_without("P01", "The disk is full.", older, gpx)
+            self.assertIn("could not be prepared. The disk is full. It was opened as before: " + part, text)
+
+    def test_a_gate_lets_either_the_cancel_or_the_saving_win(self):
+        gate = study_jobs.Gate()
+        self.assertTrue(gate.cancel())
+        self.assertFalse(gate.commit())
+        gate = study_jobs.Gate()
+        self.assertTrue(gate.commit())
+        self.assertFalse(gate.cancel())
+        self.assertTrue(gate.commit())
+
+    def test_the_name_suggested_for_the_table(self):
+        self.assertEqual(study_jobs.default_export_name(os.path.join("some", "Walk study") + os.sep), "Walk study per minute.csv")
+        self.assertEqual(study_jobs.default_export_name("D:\\"), "study per minute.csv")
+        self.assertEqual(study_jobs.default_export_name(os.path.join("some", "a?b*c")), "a_b_c per minute.csv")
+
+    def test_the_module_needs_no_qt_and_loads_the_readers_only_when_it_works(self):
+        tree = ast.parse((ROOT / "gazewake_qt" / "study_jobs.py").read_bytes())
+        top = []
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom):
+                top += [node.module or ""] + [a.name for a in node.names]
+            elif isinstance(node, ast.Import):
+                top += [a.name for a in node.names]
+        self.assertFalse({"study_scan", "study_readers", "study_checks", "study_db", "study_export", "PySide6", "window"} & set(top), top)
+
+
+class HandOffData(unittest.TestCase):
+    """study_jobs on a made-up study on disk, with the real database."""
+
+    def test_which_recordings_a_study_database_links_to_which_participant(self):
+        root = study_root("links")
+        shared = "synthetic-recording-310304_P01"
+        ss.build_study(root, [ss.Day(ss.DAY1, [ss.Person("P01", "10:00"), ss.Person("P02", "11:00", recording_id=shared),
+                                              ss.Person("P03", "12:00", recording_id=""), ss.Person("P04", "13:00", gps=False)]),
+                              ss.Day(ss.DAY2, [ss.Person("P01", "09:00")])])
+        info = study_scan.scan_study(root)
+        database = study_db.ensure_database(info)[0]
+        by = {(p.pid, p.day): p for p in info.participants}
+        link = study_jobs.link_of(database, shared, by["P01", D1])
+        self.assertEqual((link.linked, link.route, link.withhold, link.why), (True, True, False, ""))
+        link = study_jobs.link_of(database, shared, by["P02", D1])
+        self.assertEqual((link.linked, link.withhold), (False, True), "listed for another participant first")
+        self.assertIn("listed for P01", link.why)
+        link = study_jobs.link_of(database, "", by["P03", D1])
+        self.assertEqual((link.linked, link.withhold), (False, False))
+        self.assertIn("no recording number", link.why)
+        link = study_jobs.link_of(database, "synthetic-recording-310304_P04", by["P04", D1])
+        self.assertEqual((link.linked, link.withhold), (False, False))
+        self.assertIn("P04 is not in the prepared data", link.why)
+        link = study_jobs.link_of(database, "synthetic-recording-310305_P01", by["P01", D2])
+        self.assertEqual((link.linked, link.withhold), (False, False))
+        self.assertIn("P01 is used for more than one participant folder", link.why)
+        self.assertIn("4 Mar 2031", link.why)
+        link = study_jobs.link_of(database, shared, by["P01", D2])
+        self.assertEqual((link.linked, link.withhold), (False, True), "the other day's data must not be shown for this one")
+        link = study_jobs.link_of(database, "a number nobody has", by["P01", D1])
+        self.assertEqual((link.linked, link.withhold), (False, False))
+        self.assertIn("do not connect this recording with P01", link.why)
+        link = study_jobs.link_of(root / "no such file.sqlite", shared, by["P01", D1])
+        self.assertEqual((link.linked, link.withhold), (False, True))
+        self.assertIn("cannot be read", link.why)
+        self.assertEqual(study_db.participant_day(database, "P01"), D1)
+        self.assertIsNone(study_db.participant_day(database, "P04"))
+        with self.assertRaises(StudyError):
+            study_db.participant_day(root / "no such file.sqlite", "P01")
+
+    def test_preparing_for_a_participant(self):
+        root = study_root("prepare")
+        built = short_study(root)
+        info = study_scan.scan_study(root)
+        before = ss.snapshot(root)
+        words = []
+        got = study_jobs.prepare_participant(info, info.participants[0], progress=lambda f, text: words.append(text))
+        database = study_db.database_path(info.root)
+        self.assertEqual(got, study_jobs.Prepared(database=database, failure="", viewer_database=database))
+        self.assertTrue(words and os.path.isfile(database))
+        self.assertEqual(outside_own_folder(ss.snapshot(root)), outside_own_folder(before))
+        first = synthetic.build_export_zip(built.person("P01").zip_path, seconds=180, fps=1.0, start_ns=built.person("P01").eye[0] * ss.NS, seed=1)
+        synthetic.build_export_zip(built.person("P02").zip_path, seconds=180, fps=1.0, start_ns=built.person("P02").eye[0] * ss.NS, seed=2,
+                                   info_overrides={"recording_id": first["recording_id"]})
+        info = study_scan.scan_study(root)
+        got = study_jobs.prepare_participant(info, info.participants[1])
+        self.assertEqual((got.database, got.viewer_database, got.failure), (database, None, ""), "the viewer would show P01's values: it gets nothing")
+        Path(info.participants[0].zip_path).write_bytes(b"PK not a zip after all")
+        got = study_jobs.prepare_participant(info, info.participants[0])
+        self.assertEqual((got.database, got.viewer_database), (database, None))
+
+    def test_a_preparation_that_fails_says_why_and_a_cancel_is_passed_on(self):
+        info = made_up_study(str(fresh("failing")))
+        p = info.participants[0]
+        for error, part in ((StudyError("The disk is full."), "The disk is full."), (MemoryError(), "not enough free memory"),
+                            (RuntimeError("x"), "An unexpected error stopped it (RuntimeError).")):
+            def ensure(*_a, error=error, **_k):
+                raise error
+            got = study_jobs.prepare_participant(info, p, ensure=ensure)
+            self.assertEqual((got.database, got.viewer_database), (None, None))
+            self.assertIn(part, got.failure)
+
+        def cancelled_inside(*_a, **_k):
+            raise study_scan.StudyCancelled()
+        with self.assertRaises(study_scan.StudyCancelled):
+            study_jobs.prepare_participant(info, p, ensure=cancelled_inside)
+        with self.assertRaises(study_scan.StudyCancelled):
+            study_jobs.prepare_participant(info, p, ensure=lambda *_a, **_k: ("x", False, None), cancelled=lambda: True)
+
+    def test_exporting_writes_both_files_and_a_cancel_before_saving_writes_nothing(self):
+        root = study_root("export data")
+        short_study(root)
+        info = study_scan.scan_study(root)
+        target = fresh("exported")
+        target.mkdir()
+        for cancel in ("gate", "asked"):
+            gate = study_jobs.Gate()
+            if cancel == "gate":
+                gate.cancel()
+            with self.assertRaises(study_scan.StudyCancelled):
+                study_jobs.export_table(info, target / "t.csv", "standard", gate=gate, cancelled=(lambda: True) if cancel == "asked" else None)
+            self.assertEqual(os.listdir(target), [], cancel)
+        gate = study_jobs.Gate()
+        steps = []
+        got = study_jobs.export_table(info, target / "t.csv", "standard", progress=lambda f, text: steps.append(f), gate=gate)
+        self.assertEqual(got, (str(target / "t.csv"), str(target / "t_notes.txt")))
+        self.assertEqual(sorted(os.listdir(target)), ["t.csv", "t_notes.txt"])
+        self.assertFalse(gate.cancel(), "it was committed before the files were saved")
+        self.assertEqual(steps, sorted(steps))
 
 
 if HAVE_QT:
-    from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPoint, QPointF, QSettings, Qt, QTimer, Signal
+    from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QLocale, QObject, QPoint, QPointF, QSettings, Qt, QTimer, Signal
     from PySide6.QtGui import QAction, QColor, QGuiApplication, QHelpEvent, QKeySequence, QMouseEvent, QWheelEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QToolTip, QWidget
+    from PySide6.QtWidgets import QApplication, QDialog, QToolTip, QWidget
 
-    from gazewake_qt import appearance, data, screens, theme
+    from gazewake_qt import appearance, data, screens, study_exportui, study_fix, theme
     from gazewake_qt import study_timeline as tl
     from gazewake_qt import study_window as sw
 
@@ -187,6 +450,8 @@ if HAVE_QT:
 
     def pump() -> None:
         QCoreApplication.processEvents()
+
+    _TICK = threading.Event()                                          # never set: waiting for it lets the worker threads run (QTest.qWait would not)
 
     def returns(info, calls=None):
         """A stand-in for study_scan.scan_study that gives `info` at once."""
@@ -243,12 +508,20 @@ if HAVE_QT:
         def failed(self, message):
             self.got.append(("failed", message, threading.get_ident()))
 
+    PREPARED = "prepared.sqlite"                                       # the name that the stand-in preparation gives for the study database
+
+    def prepared_at_once(info, participant, progress=None, cancelled=None):
+        """A stand-in for study_jobs.prepare_participant: nothing is read or written."""
+        return study_jobs.Prepared(database=PREPARED, viewer_database=PREPARED)
+
     class FakeViewer(QWidget):
         """Stands for window.MainWindow: it can refuse to close, and it notes the GPS file it is given."""
 
         def __init__(self, log, name):
             super().__init__()
             self.log, self.name, self.refuse, self.gpx = log, name, False, []
+            neon = types.SimpleNamespace(recording_id="a made-up number")
+            self.rec = types.SimpleNamespace(session=types.SimpleNamespace(neon=neon), route=None)
 
         def open_gpx(self, path):
             self.gpx.append(path)
@@ -330,6 +603,11 @@ if HAVE_QT:
             self.app.setQuitOnLastWindowClosed(False)
             self.themes = appearance.ThemeManager(self.app, "light")
             self.keep = []
+            self.unhandled: list = []                      # an error inside a slot or an event handler would only be printed: it fails the test
+            hook = mock.patch.object(sys, "excepthook", lambda kind, value, trace: self.unhandled.append(repr(value)))
+            hook.start()
+            self.addCleanup(hook.stop)
+            self.addCleanup(lambda: self.assertEqual(self.unhandled, []))
             self.addCleanup(self.tidy)
 
         def tidy(self):
@@ -337,6 +615,9 @@ if HAVE_QT:
                 if isinstance(w, sw.StudyWindow):
                     if w.scanner is not None:
                         w.scanner.cancel()
+                    if w.fix_dialog is not None:
+                        w.fix_dialog.reject()
+                    self.assertTrue(w.end_jobs(), "every job ended")
                     if w.launcher is not None and getattr(w.launcher, "window", None) is not None:
                         w.launcher.window.refuse = False
                     w.close_viewer()
@@ -348,11 +629,18 @@ if HAVE_QT:
             theme.set_current(theme.LIGHT)
 
         def settle(self, window):
-            """Wait for the reading that runs (on its worker thread) and deliver what it sent."""
-            scanner = window.scanner
-            if scanner is not None:
-                self.assertTrue(scanner.wait(30), "the worker ended")
-            pump()
+            """Wait for the reading or the job that runs (on its worker thread) and deliver what it sent."""
+            for _ in range(3):
+                running = window.scanner if window.scanner is not None else window.job
+                if running is not None:
+                    self.assertTrue(running.wait(30), "the worker ended")
+                pump()
+
+        def open_and_wait(self, window) -> bool:
+            """Press "Open participant" and wait until the preparation has ended (the viewer is then started)."""
+            started = window.open_participant()
+            self.settle(window)
+            return started
 
         def window(self, info=None, *, scan=None, folder="x", settings=None, factory=None, size=(1280, 700), **kw):
             if info is None:
@@ -362,6 +650,11 @@ if HAVE_QT:
             if folder == "x":
                 folder = info.root
             self.factory = factory if factory is not None else Factory()
+            if "prepare" not in kw:                      # no data are prepared, and the prepared data are said to know nothing of the recording
+                kw["prepare"] = prepared_at_once
+                unknown = mock.patch.object(study_jobs, "link_of", return_value=study_jobs.Link(why="the test says so"))
+                unknown.start()
+                self.addCleanup(unknown.stop)
             w = sw.StudyWindow(self.themes, settings_path=settings, folder=folder, scan=scan, launcher_factory=self.factory,
                                choose_folder=kw.pop("choose_folder", lambda parent, start: ""), **kw)
             self.keep.append(w)
@@ -996,7 +1289,8 @@ if HAVE_QT:
             w = self.window(folder=None)
             self.assertIs(w.stack.currentWidget(), w.empty)
             self.assertIn("Open study folder...", w.empty.text())
-            self.assertIn("Nothing in it is changed", w.empty.text())
+            self.assertIn("The data files in it are never changed.", w.empty.text())
+            self.assertIn("_gazewake", w.empty.text())
             self.assertFalse(w.scan_row.isVisible())
             self.assertFalse(w.open_participant())
 
@@ -1187,9 +1481,12 @@ if HAVE_QT:
             pump()
             self.assertEqual(w.current_participant().pid, "P02")
             QTest.keyClick(w.list, Qt.Key.Key_Return)
+            QTest.keyClick(w.list, Qt.Key.Key_Return)                      # once more while the data are prepared: nothing
+            self.settle(w)
             self.assertEqual([m.kw["label"] for m in self.factory.made], ["P02 - 3 Jun 2031"])
             QTest.keyClick(w.list, Qt.Key.Key_Up)
             QTest.keyClick(w.list, Qt.Key.Key_Enter)
+            self.settle(w)
             self.assertEqual([m.kw["label"] for m in self.factory.made], ["P02 - 3 Jun 2031", "P01 - 3 Jun 2031"])
 
         def test_a_double_click_opens_once(self):
@@ -1199,7 +1496,7 @@ if HAVE_QT:
             QTest.mouseClick(w.list.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, where)
             self.assertEqual(self.factory.made, [], "one click only chooses")
             QTest.mouseDClick(w.list.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, where)
-            pump()
+            self.settle(w)
             self.assertEqual([m.kw["label"] for m in self.factory.made], ["P02 - 3 Jun 2031"])
 
         def test_enter_presses_the_buttons(self):
@@ -1207,6 +1504,7 @@ if HAVE_QT:
             w.activateWindow()
             w.participant_btn.setFocus()
             QTest.keyClick(w.participant_btn, Qt.Key.Key_Return)
+            self.settle(w)
             self.assertEqual(len(self.factory.made), 1)
             w.day_btn.setFocus()
             QTest.keyClick(w.day_btn, Qt.Key.Key_Enter)
@@ -1217,7 +1515,7 @@ if HAVE_QT:
             w.activateWindow()
             pump()
             w.open_btn.setFocus()
-            for widget in (w.list, w.participant_btn, w.walk_btn, w.day_btn, w.timeline, w.findings):
+            for widget in (w.list, w.participant_btn, w.walk_btn, w.day_btn, w.fix_btn, w.export_btn, w.timeline, w.findings):
                 QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Tab)
                 self.focus_is(widget)
 
@@ -1243,7 +1541,7 @@ if HAVE_QT:
             w.resize(1280, 680)
             pump()
             self.assertEqual((w.width(), w.height()), (1280, 680))
-            for part in (w.open_btn, w.list, w.participant_btn, w.timeline, w.findings):
+            for part in (w.open_btn, w.list, w.participant_btn, w.fix_btn, w.export_btn, w.timeline, w.findings):
                 corner = part.mapTo(w, QPoint(part.width(), part.height()))
                 self.assertLessEqual((corner.x(), corner.y()), (1280, 680))
             self.assertGreaterEqual(w.list.viewport().width(), w.list.wanted_width() - 20, "no column of the list is cut")
@@ -1269,7 +1567,7 @@ if HAVE_QT:
             self.assertGreaterEqual(w.timeline.height(), w.timeline.minimumSizeHint().height())
             self.assertLessEqual(w.timeline.lane_rect("weather").bottom(), w.timeline.height())
             self.assertGreaterEqual(w.list.viewport().width(), w.list.wanted_width() - 20)
-            for part in (w.participant_btn, w.timeline, w.findings, w.list):
+            for part in (w.participant_btn, w.fix_btn, w.export_btn, w.timeline, w.findings, w.list):
                 corner = part.mapTo(w, QPoint(part.width(), part.height()))
                 self.assertLessEqual(corner.x(), w.width(), part)
                 self.assertLessEqual(corner.y(), w.height(), part)
@@ -1299,12 +1597,15 @@ if HAVE_QT:
             info = made_up_study(str(fresh("v")), database=str(fresh("urban.sqlite")))
             w = self.window(info, settings=ini)
             self.assertTrue(w.open_participant())
+            self.assertEqual(self.factory.made, [], "the data are prepared first")
+            self.assertIn("Preparing the data of all participants...", w.progress_label.text())
+            self.settle(w)
             launcher, = self.factory.made
             p = info.participants[0]
             self.assertIs(launcher.thememgr, self.themes)
             self.assertEqual(launcher.zip_path, p.zip_path)
             zone, note = data.resolve_time_zone(TZ)
-            expected = {"settings_path": ini, "player_kind": "auto", "marks_dir": None, "label": "P01 - 3 Jun 2031", "db_path": info.database_path, "tz": zone}
+            expected = {"settings_path": ini, "player_kind": "auto", "marks_dir": None, "label": "P01 - 3 Jun 2031", "db_path": PREPARED, "tz": zone}
             if note:
                 expected["tz_note"] = note
             self.assertEqual(launcher.kw, expected)
@@ -1315,27 +1616,29 @@ if HAVE_QT:
             self.assertEqual(launcher.window.gpx, [p.gpx_path])
             self.assertIn("is open in the viewer window", w.message.text())
 
-        def test_without_a_database_of_the_study_the_one_near_the_recording_is_used_and_no_gps_file_is_opened(self):
-            w = self.window()
+        def test_when_the_data_cannot_be_prepared_the_older_database_near_the_recording_is_used(self):
+            w = self.window(prepare=lambda *_a, **_k: study_jobs.Prepared(failure="The study database could not be saved."))
             self.select(w, 1)
             with mock.patch.object(data, "find_database", return_value="near.sqlite") as find:
-                self.assertTrue(w.open_participant())
+                self.assertTrue(self.open_and_wait(w))
             launcher, = self.factory.made
             find.assert_called_once_with(w.info.participants[1].zip_path)
             self.assertEqual(launcher.kw["db_path"], "near.sqlite")
             launcher.finish()
-            self.assertEqual(launcher.window.gpx, [])
+            self.assertEqual(launcher.window.gpx, [], "P02 has no GPS file")
+            for part in ("could not be prepared", "The study database could not be saved.", "with the older study database."):
+                self.assertIn(part, w.message.text())
 
         def test_the_player_and_the_folder_of_the_marks_of_the_command_line_are_passed_on(self):
             w = self.window(player_kind="pyav", annotations_dir="marks folder")
-            w.open_participant()
+            self.open_and_wait(w)
             kw = self.factory.made[0].kw
             self.assertEqual((kw["player_kind"], kw["marks_dir"], kw["annotations_dir"]), ("pyav", "marks folder", "marks folder"))
 
         def test_a_pc_without_zone_rules_opens_in_utc_and_says_so(self):
             w = self.window()
             with mock.patch.object(data, "resolve_time_zone", return_value=("UTC", "times are UTC")) as resolve:
-                w.open_participant()
+                self.open_and_wait(w)
             resolve.assert_called_once_with(TZ)
             self.assertEqual((self.factory.made[0].kw["tz"], self.factory.made[0].kw["tz_note"]), ("UTC", "times are UTC"))
 
@@ -1348,13 +1651,13 @@ if HAVE_QT:
 
         def test_the_earlier_viewer_is_closed_first(self):
             w = self.window()
-            w.open_participant()
+            self.open_and_wait(w)
             first = self.factory.made[0]
             first.finish()
             old = first.window
             self.select(w, 1)
             self.factory.log.clear()
-            self.assertTrue(w.open_participant())
+            self.assertTrue(self.open_and_wait(w))
             self.assertEqual(self.factory.log, [("close asked", "viewer 1"), ("closed", "viewer 1"), ("made", "viewer 2"), ("started", "viewer 2")])
             self.assertFalse(old.isVisible())
             self.assertIsNone(first.window, "the closed window is let go")
@@ -1362,7 +1665,7 @@ if HAVE_QT:
 
         def test_a_viewer_that_refuses_to_close_stops_the_opening(self):
             w = self.window()
-            w.open_participant()
+            self.open_and_wait(w)
             first = self.factory.made[0]
             first.finish()
             first.window.refuse = True
@@ -1372,27 +1675,28 @@ if HAVE_QT:
             self.assertIs(w.launcher, first)
             self.assertTrue(first.window.isVisible())
             self.assertIn("did not close, so P02 - 3 Jun 2031 was not opened", w.message.text())
+            self.assertIsNone(w.job, "nothing was even prepared")
             first.window.refuse = False
-            self.assertTrue(w.open_participant())
+            self.assertTrue(self.open_and_wait(w))
             self.assertEqual(len(self.factory.made), 2)
 
         def test_a_viewer_the_person_closed_is_not_closed_again(self):
             w = self.window()
-            w.open_participant()
+            self.open_and_wait(w)
             first = self.factory.made[0]
             first.finish()
             first.window.close()
             self.factory.log.clear()
-            self.assertTrue(w.open_participant())
+            self.assertTrue(self.open_and_wait(w))
             self.assertEqual(self.factory.log, [("made", "viewer 2"), ("started", "viewer 2")])
 
         def test_a_viewer_that_still_loads_is_given_up_and_what_it_reports_late_opens_nothing(self):
             w = self.window()
-            w.open_participant()
+            self.open_and_wait(w)
             first = self.factory.made[0]
             self.select(w, 1)
             self.factory.log.clear()
-            self.assertTrue(w.open_participant())
+            self.assertTrue(self.open_and_wait(w))
             self.assertEqual(self.factory.log[:2], [("loading closed", "viewer 1"), ("made", "viewer 2")])
             self.assertIn("Opening P02", w.message.text())
             first.finish()                                                   # its worker had reported before it was closed
@@ -1405,22 +1709,22 @@ if HAVE_QT:
 
         def test_a_viewer_that_cannot_open_the_file_says_so(self):
             w = self.window()
-            w.open_participant()
+            self.open_and_wait(w)
             self.factory.made[0].failed.emit("The zip is damaged.")
             self.assertEqual(w.message.text(), "[!] P01 - 3 Jun 2031 could not be opened. The zip is damaged.")
 
         def test_a_loading_window_that_the_person_closes_is_said(self):
             w = self.window()
-            w.open_participant()
+            self.open_and_wait(w)
             self.factory.made[0].load_window.close()
             self.assertIn("Opening P01 - 3 Jun 2031 was cancelled.", w.message.text())
-            self.assertTrue(w.open_participant())
+            self.assertTrue(self.open_and_wait(w))
 
         def test_a_viewer_that_cannot_be_made_is_said(self):
             def broken(*args, **kwargs):
                 raise RuntimeError("No video player can be made.")
             w = self.window(factory=broken)
-            self.assertFalse(w.open_participant())
+            self.assertTrue(self.open_and_wait(w), "the preparation starts; the viewer cannot be made afterwards")
             self.assertIn("could not be opened. No video player can be made.", w.message.text())
 
         def test_nothing_to_open_without_an_export(self):
@@ -1435,7 +1739,7 @@ if HAVE_QT:
             """The viewer's keys (Space, the arrows, Home, A, 1 to 9, Delete ...) work from every window of the program: in the study window they must not."""
             asked = []
             w = self.window(choose_folder=lambda parent, start: asked.append(start) or "")
-            w.open_participant()
+            self.open_and_wait(w)
             self.factory.made[0].finish()
             viewer = self.factory.made[0].window
             fired = []
@@ -1479,7 +1783,7 @@ if HAVE_QT:
 
         def test_opening_while_the_earlier_viewer_asks_whether_to_close_does_not_open_twice(self):
             w = self.window()
-            w.open_participant()
+            self.open_and_wait(w)
             first = self.factory.made[0]
             first.finish()
             again = []
@@ -1490,12 +1794,12 @@ if HAVE_QT:
                 real_close(ev)
             first.window.closeEvent = asks
             self.select(w, 1)
-            self.assertTrue(w.open_participant())
+            self.assertTrue(self.open_and_wait(w))
             self.assertEqual((again, len(self.factory.made)), ([False], 2))
 
         def test_closing_the_study_window_leaves_the_viewer_and_the_program_alone(self):
             w = self.window()
-            w.open_participant()
+            self.open_and_wait(w)
             first = self.factory.made[0]
             first.finish()
             with mock.patch.object(QApplication, "quit") as quit_, mock.patch.object(QApplication, "exit") as exit_:
@@ -1550,8 +1854,8 @@ if HAVE_QT:
             w.show()
             self.settle(w)
             self.assertTrue(w.open_participant(), w.message.text())
+            self.wait_for(lambda: w.launcher is not None and w.launcher.window is not None)
             self.assertIsInstance(w.launcher, viewer.Launcher)
-            self.wait_for(lambda: w.launcher.window is not None)
             first = w.launcher.window
             self.assertEqual(first.rec.label, "P01 - 3 Jun 2031")
             self.assertEqual(first.rec.session.tz, data.resolve_time_zone(TZ)[0])
@@ -1561,7 +1865,7 @@ if HAVE_QT:
             self.select(w, 1)
             self.assertTrue(w.open_participant(), w.message.text())
             self.assertFalse(first.isVisible())
-            self.wait_for(lambda: w.launcher.window is not None)
+            self.wait_for(lambda: w.launcher is not None and w.launcher.window is not None)
             self.assertEqual(w.launcher.window.rec.label, "P02 - 3 Jun 2031")
             second = w.launcher.window
             second.activateWindow()
@@ -1692,6 +1996,1217 @@ if HAVE_QT:
             self.assertEqual(code, 0)
             ask.assert_called_once_with()
             window.assert_not_called()
+
+    # -------------------------------------------------------------------------------------------------------------------------- jobs and buttons
+    class Held:
+        """A stand-in job that waits until the test lets it go on, or (when it `obeys`) until it is asked to stop."""
+
+        def __init__(self, result=None, error=None, obeys=True, commit=False):
+            self.result, self.error, self.obeys, self.commit = result, error, obeys, commit
+            self.calls: list = []
+
+        def __call__(self, *args, progress=None, cancelled=None, gate=None):
+            call = types.SimpleNamespace(args=args, gate=gate, started=threading.Event(), release=threading.Event(), ended=threading.Event(), stopped=False)
+            self.calls.append(call)
+            try:
+                if self.commit:
+                    assert gate.commit()
+                progress(0.5, "Reading P01: the GPS track")
+                call.started.set()
+                for _ in range(6000):
+                    if call.release.wait(0.005):
+                        break
+                    if self.obeys and not self.commit and cancelled():
+                        call.stopped = True
+                        raise Stopped()
+                else:
+                    raise AssertionError("the test never let the job go on")
+                if self.error is not None:
+                    raise self.error
+                if self.result is not None:
+                    return self.result
+                return study_jobs.Prepared(database=PREPARED, viewer_database=PREPARED)
+            finally:
+                call.ended.set()
+
+    class JobCase(QtCase):
+        def started(self, held, number: int = 0):
+            for _ in range(6000):
+                if len(held.calls) > number:
+                    break
+                pump()
+                _TICK.wait(0.005)
+            self.assertTrue(held.calls[number].started.wait(30), "the job began")
+            pump()
+            return held.calls[number]
+
+        def usable(self, w) -> list:
+            return [b.isEnabled() for b in (w.participant_btn, w.fix_btn, w.export_btn)]
+
+    class TheNewButtons(JobCase):
+        def test_they_stand_beside_open_participant_and_need_a_study(self):
+            w = self.window(folder=None)
+            self.assertEqual((w.fix_btn.text(), w.export_btn.text()), ("Fix time...", "Export table..."))
+            self.assertEqual(self.usable(w), [False, False, False])
+            self.assertIn("Open a study folder first.", w.fix_btn.toolTip())
+            self.assertFalse(w.fix_time() or w.export_table() or w.open_participant())
+            w = self.window()
+            self.assertEqual(self.usable(w), [True, True, True])
+            self.assertIn("never changed", w.fix_btn.toolTip())
+            self.assertIn("never changed", w.export_btn.toolTip())
+            self.select(w, 2)                                               # no export of the eye tracker: its clocks can still be fixed
+            self.assertEqual(self.usable(w), [False, True, True])
+            empty = made_up_study(str(fresh("nobody")))
+            empty.participants = []
+            w = self.window(empty)
+            self.assertEqual(self.usable(w), [False, False, False])
+
+        def test_while_the_folder_is_read_they_are_disabled(self):
+            first = made_up_study(str(fresh("read once")))
+            gate = Gate(first)
+            w = self.window(first)
+            w._scan = gate
+            w.open_folder(first.root)
+            self.assertTrue(gate.started.wait(30))
+            pump()
+            self.assertEqual(self.usable(w), [False, False, False])
+            self.assertFalse(w.open_participant() or w.fix_time() or w.export_table())
+            gate.release.set()
+            self.settle(w)
+            self.assertEqual(self.usable(w), [True, True, True])
+
+        def test_while_the_data_are_prepared_they_are_disabled_and_cancel_is_there(self):
+            held = Held()
+            w = self.window(prepare=held)
+            self.assertTrue(w.open_participant())
+            call = self.started(held)
+            self.assertEqual(self.usable(w), [False, False, False])
+            self.assertTrue(w.scan_row.isVisible() and w.cancel_btn.isVisible() and w.cancel_shortcut.isEnabled())
+            self.assertEqual(w.progress_label.text(), "Preparing the data of all participants... Reading P01: the GPS track")
+            self.assertEqual(w.progress.value(), 500)
+            self.assertEqual(w.cancel_btn.toolTip(), "Stop this work (Escape)")
+            self.assertFalse(w.open_participant() or w.fix_time() or w.export_table(), "one job at a time")
+            self.assertEqual(self.factory.made, [])
+            self.assertIs(call.args[0], w.info)
+            self.assertIs(call.args[1], w.info.participants[0])
+            self.select(w, 1)                                               # choosing another one meanwhile does not change what is opened
+            call.release.set()
+            self.settle(w)
+            self.assertEqual([m.kw["label"] for m in self.factory.made], ["P01 - 3 Jun 2031"])
+            self.assertEqual(self.usable(w), [True, True, True])
+            self.assertFalse(w.scan_row.isVisible() or w.cancel_shortcut.isEnabled())
+
+        def test_cancel_and_escape_stop_the_preparation_and_nothing_opens(self):
+            for how in ("button", "escape"):
+                held = Held()
+                w = self.window(prepare=held)
+                w.activateWindow()
+                w.open_participant()
+                call = self.started(held)
+                job = w.job
+                if how == "button":
+                    QTest.mouseClick(w.cancel_btn, Qt.MouseButton.LeftButton)
+                else:
+                    QTest.keyClick(w.list, Qt.Key.Key_Escape)
+                pump()
+                self.assertIsNone(w.job, how)
+                self.assertTrue(job.wait(30))
+                pump()
+                self.assertTrue(call.stopped, how)
+                self.assertEqual(w.message.text(), "Opening P01 - 3 Jun 2031 was cancelled.")
+                self.assertEqual((self.factory.made, self.usable(w)), ([], [True, True, True]))
+
+        def test_the_next_job_waits_until_a_cancelled_one_has_really_ended(self):
+            held = Held(obeys=False)                                        # in the middle of a large file: it goes on for a while
+            w = self.window(prepare=held)
+            w.open_participant()
+            first = self.started(held)
+            w.cancel_job()
+            self.assertTrue(w.open_participant())
+            for _ in range(60):
+                pump()
+                _TICK.wait(0.005)
+            self.assertEqual(len(held.calls), 1, "only one job works at a time")
+            first.release.set()
+            second = self.started(held, 1)
+            self.assertTrue(first.ended.is_set())
+            second.release.set()
+            self.settle(w)
+            self.assertEqual(len(self.factory.made), 1)
+
+        def test_another_folder_stops_the_preparation(self):
+            held = Held()
+            w = self.window(prepare=held)
+            w.open_participant()
+            call = self.started(held)
+            job = w.job
+            other = made_up_study(str(fresh("other study")))
+            w._scan = returns(other)
+            w.open_folder(other.root)
+            self.assertIsNone(w.job)
+            self.assertIn("Opening P01 - 3 Jun 2031 was cancelled.", w.message.text())
+            self.settle(w)
+            self.assertTrue(job.wait(30) and call.stopped)
+            self.assertEqual((w.info, self.factory.made), (other, []))
+
+        def test_closing_during_the_preparation_stops_it_and_waits(self):
+            for obeys in (True, False):
+                held = Held(obeys=obeys)
+                w = self.window(prepare=held)
+                w.open_participant()
+                call = self.started(held)
+                if not obeys:
+                    release = threading.Timer(0.3, call.release.set)
+                    release.start()
+                    self.addCleanup(release.cancel)
+                self.assertTrue(w.close())
+                self.assertTrue(call.ended.is_set(), "the window closed only when the work had ended")
+                self.assertEqual(call.stopped, obeys)
+                pump()
+                self.assertEqual((w.job, self.factory.made, w.message.text()), (None, [], ""))
+
+        def test_in_the_smallest_window_a_running_job_or_a_long_warning_covers_nothing(self):
+            held = Held()
+            w = self.window(prepare=held, size=sw.MIN_SIZE)
+            warning = study_jobs.refused_sentence("P01 - 3 Jun 2031", "The study database could not be saved. Check that you may write in the folder "
+                                                  "_gazewake of the study and that the drive is not full.")
+            longer = f"[!] This folder cannot be used: {'a long folder name ' * 6}\nNo day folder was found.\n{sw.STALE_TEXT}"
+
+            def stacked(where):
+                pump()
+                pump()
+                self.assertEqual((w.width(), w.height()), sw.MIN_SIZE, where)
+                parts = [w.open_btn, w.scan_row, w.message, w.participant_btn, w.walk_btn, w.timeline, w.timeline_legend, w.findings]
+                parts = [part for part in parts if part.isVisible()]
+                for above, below in zip(parts, parts[1:]):
+                    self.assertLessEqual(above.mapTo(w, QPoint(0, above.height())).y(), below.mapTo(w, QPoint(0, 0)).y(), (where, above, below))
+                self.assertLessEqual(parts[-1].mapTo(w, QPoint(0, parts[-1].height())).y(), w.height(), where)
+                self.assertGreaterEqual(w.timeline.height(), w.timeline.minimumSizeHint().height(), where)
+                self.assertGreaterEqual(w.message.height(), w.message.heightForWidth(w.message.width()) if w.message.isVisible() else 0, where)
+            w.open_participant()
+            call = self.started(held)
+            stacked("preparing")
+            for news in (warning, "Opening P01 - 3 Jun 2031...", sw.TOO_LATE):
+                w.say(news)
+                stacked(("preparing", news[:20]))
+            call.release.set()
+            self.settle(w)
+            for news in (warning, longer):
+                w.say(news)
+                stacked(news[:20])
+            w.say("")
+            stacked("quiet")
+            self.assertTrue(w.findings.isVisible() and w.timeline_legend.isVisible(), "everything is back")
+
+        def test_a_job_that_breaks_counts_as_a_preparation_that_failed(self):
+            def broken(*_a, **_k):
+                raise RuntimeError("boom")
+            w = self.window(prepare=broken)
+            with mock.patch.object(data, "find_database", return_value=None):
+                self.open_and_wait(w)
+            launcher, = self.factory.made
+            self.assertIsNone(launcher.kw["db_path"])
+            launcher.finish()
+            self.assertEqual(launcher.window.gpx, [w.info.participants[0].gpx_path])
+            self.assertIn("An unexpected error stopped it (RuntimeError).", w.message.text())
+            info = made_up_study(str(fresh("broken, changed")))
+            info.corrections = [change("wrist", day=SUMMER)]
+            w = self.window(info, prepare=broken)
+            self.open_and_wait(w)
+            self.assertEqual(self.factory.made, [], "with a saved change nothing is opened with uncorrected data")
+            self.assertIn("was not opened", w.message.text())
+            self.assertIn("RuntimeError", w.message.text())
+
+        def test_a_change_of_someone_else_does_not_stop_the_opening_but_one_of_the_day_does(self):
+            failing = lambda *_a, **_k: study_jobs.Prepared(failure="The disk is full.")          # noqa: E731
+            for changes, opened in (([change("gps", "P02", day=SUMMER)], True), ([change("gps", day=WINTER)], True), ([change("air", day=SUMMER)], False),
+                                    ([change("gps", day=SUMMER)], False), ([change("wrist", day=SUMMER)], False)):
+                info = made_up_study(str(fresh("scope")))
+                info.corrections = changes
+                w = self.window(info, prepare=failing)
+                with mock.patch.object(data, "find_database", return_value=None):
+                    self.open_and_wait(w)
+                self.assertEqual(len(self.factory.made), int(opened), changes)
+
+    class TheExportButton(JobCase):
+        def asked(self, style="standard", path="table.csv", **kw):
+            self.questions: list = []
+
+            def choose_style(parent, excel):
+                self.questions.append(("style", parent, excel))
+                return style
+
+            def choose_save(parent, start):
+                self.questions.append(("save", parent, start))
+                return path
+            return self.window(choose_style=choose_style, choose_save=choose_save, **kw)
+
+        def test_closing_either_question_exports_nothing(self):
+            for style, path, questions in ((None, "x", 1), ("excel", "", 2)):
+                w = self.asked(style, path, export=lambda *_a, **_k: self.fail("nothing is exported"))
+                self.assertFalse(w.export_table())
+                self.assertEqual((len(self.questions), w.job, w.message.text()), (questions, None, ""))
+                self.assertEqual(self.usable(w), [True, True, True])
+
+        def test_the_questions_and_what_the_export_is_given(self):
+            held = Held(result=("C:/made up/table.csv", "C:/made up/table_notes.txt"))
+            w = self.asked("excel", "C:/made up/table.csv", export=held)
+            with mock.patch.object(study_exportui, "excel_preferred", return_value=True), \
+                    mock.patch.object(study_exportui, "documents_folder", return_value="DOCS"):
+                self.assertTrue(w.export_table())
+            self.assertEqual([q[:2] for q in self.questions], [("style", w), ("save", w)])
+            self.assertTrue(self.questions[0][2])
+            self.assertEqual(self.questions[1][2], os.path.join("DOCS", os.path.basename(w.info.root) + " per minute.csv"))
+            call = self.started(held)
+            self.assertEqual(call.args, (w.info, "C:/made up/table.csv", "excel"))
+            self.assertIsInstance(call.gate, study_jobs.Gate)
+            self.assertEqual(self.usable(w), [False, False, False])
+            self.assertTrue(w.scan_row.isVisible() and w.cancel_shortcut.isEnabled())
+            self.assertTrue(w.progress_label.text().startswith("Exporting the table..."))
+            call.release.set()
+            self.settle(w)
+            for part in ("The table was saved: C:/made up/table.csv", "C:/made up/table_notes.txt", "The files of the study were not changed."):
+                self.assertIn(part, w.message.text())
+            self.assertEqual(self.usable(w), [True, True, True])
+
+        def test_a_failing_export_says_why(self):
+            for error, part in ((StudyError("The export cannot be saved there."), "The export cannot be saved there."),
+                                (MemoryError(), "not enough free memory"), (OSError("x"), "An unexpected error stopped it (OSError).")):
+                def export(*_a, error=error, **_k):
+                    raise error
+                w = self.asked(export=export)
+                self.assertTrue(w.export_table())
+                self.settle(w)
+                self.assertTrue(w.message.text().startswith("[!] The table could not be exported. "), w.message.text())
+                self.assertIn(part, w.message.text())
+                self.assertEqual(self.usable(w), [True, True, True])
+
+        def test_escape_cancels_before_the_files_are_saved(self):
+            held = Held(result=("a", "b"))
+            w = self.asked(export=held)
+            w.activateWindow()
+            w.export_table()
+            call = self.started(held)
+            job = w.job
+            QTest.keyClick(w.list, Qt.Key.Key_Escape)
+            pump()
+            self.assertEqual((w.job, w.message.text()), (None, sw.EXPORT_CANCELLED))
+            self.assertTrue(job.wait(30) and call.stopped)
+            self.assertFalse(call.gate.commit(), "nothing may be saved after the cancel")
+
+        def test_while_the_files_are_saved_it_cannot_be_cancelled(self):
+            held = Held(result=("a.csv", "a_notes.txt"), commit=True)
+            w = self.asked(export=held)
+            w.export_table()
+            call = self.started(held)
+            QTest.mouseClick(w.cancel_btn, Qt.MouseButton.LeftButton)
+            self.assertEqual(w.message.text(), sw.TOO_LATE)
+            self.assertIsNotNone(w.job)
+            info = w.info
+            w.open_folder(str(fresh("not now")))
+            self.assertEqual((w.is_scanning, w.info, w.message.text()), (False, info, sw.TOO_LATE))
+            call.release.set()
+            self.settle(w)
+            self.assertIn("The table was saved: a.csv", w.message.text())
+
+        def test_closing_during_an_export_stops_it_or_lets_the_saving_finish(self):
+            for commit in (False, True):
+                held = Held(result=("a", "b"), commit=commit)
+                w = self.asked(export=held)
+                w.export_table()
+                call = self.started(held)
+                if commit:
+                    release = threading.Timer(0.3, call.release.set)
+                    release.start()
+                    self.addCleanup(release.cancel)
+                self.assertTrue(w.close())
+                self.assertTrue(call.ended.is_set())
+                self.assertEqual(call.stopped, not commit)
+                pump()
+                self.assertEqual((w.job, w.message.text()), (None, ""))
+
+        def test_nothing_else_starts_while_a_question_is_on_the_screen(self):
+            seen = []
+
+            def choose_style(parent, excel):
+                seen.append((self.usable(parent), parent.open_participant(), parent.export_table(), parent.fix_time()))
+                return None
+            w = self.window(choose_style=choose_style)
+            w.export_table()
+            self.assertEqual(seen, [([False, False, False], False, False, False)])
+            self.assertEqual(self.factory.made, [])
+
+        def test_a_study_that_changed_while_asking_is_not_exported(self):
+            other = made_up_study(str(fresh("changed meanwhile")))
+
+            def choose_save(parent, start):
+                parent._scan = returns(other)
+                parent.open_folder(other.root)
+                self.settle(parent)
+                return "x.csv"
+            w = self.window(choose_style=lambda *_a: "excel", choose_save=choose_save, export=lambda *_a, **_k: self.fail("nothing is exported"))
+            self.assertFalse(w.export_table())
+            self.assertIn("The table was not exported, because the study changed meanwhile.", w.message.text())
+
+    class TheExportQuestions(QtCase):
+        def test_excel_is_chosen_where_the_decimal_sign_is_a_comma(self):
+            before = QLocale()
+            self.addCleanup(QLocale.setDefault, before)
+            QLocale.setDefault(QLocale(QLocale.Language.German, QLocale.Country.Austria))
+            self.assertTrue(study_exportui.excel_preferred())
+            QLocale.setDefault(QLocale(QLocale.Language.English, QLocale.Country.UnitedKingdom))
+            self.assertFalse(study_exportui.excel_preferred())
+
+        def test_the_dialog_offers_the_two_kinds_in_plain_words(self):
+            for excel, style in ((True, "excel"), (False, "standard")):
+                d = study_exportui.ExportDialog(excel)
+                self.keep.append(d)
+                d.show()
+                pump()
+                self.assertEqual((d.excel_btn.text(), d.standard_btn.text()),
+                                 ("For Excel on this computer (semicolons, decimal comma)", "For R, Python and others (commas, decimal point)"))
+                self.assertIn("never changed", d.intro.text())
+                self.assertEqual((d.style_chosen(), d.excel_btn.isChecked()), (style, excel))
+                self.assertTrue((d.excel_btn if excel else d.standard_btn).hasFocus())
+                d.standard_btn.setChecked(True)
+                self.assertEqual(d.style_chosen(), "standard")
+
+        def test_asking_gives_the_choice_or_none(self):
+            for press, expected in (("next_btn", "standard"), ("cancel_btn", None), ("escape", None)):
+                def answer(press=press):
+                    d = next(w for w in self.app.topLevelWidgets() if isinstance(w, study_exportui.ExportDialog) and w.isVisible())
+                    d.standard_btn.setChecked(True)
+                    if press == "escape":
+                        QTest.keyClick(d, Qt.Key.Key_Escape)
+                    else:
+                        getattr(d, press).click()
+                QTimer.singleShot(0, answer)
+                self.assertEqual(study_exportui.ask_style(None, True), expected, press)
+
+        def test_the_save_dialog_starts_in_the_documents_folder_with_the_name_of_the_study(self):
+            folder = fresh("documents")
+            folder.mkdir()
+            with mock.patch.object(study_exportui, "documents_folder", return_value=str(folder)):
+                start = study_exportui.start_path(os.path.join("somewhere", "Walk study"))
+            self.assertEqual(start, os.path.join(str(folder), "Walk study per minute.csv"))
+            self.assertTrue(study_exportui.documents_folder())
+            seen = []
+
+            def accepted(dialog):
+                seen.append((dialog.acceptMode(), dialog.defaultSuffix(), dialog.nameFilters(), os.path.normcase(dialog.directory().absolutePath()),
+                             [os.path.basename(f) for f in dialog.selectedFiles()]))
+                return QDialog.DialogCode.Accepted
+            with mock.patch.object(study_exportui.QFileDialog, "exec", new=accepted):
+                chosen = study_exportui.choose_save(None, start)
+            self.assertEqual(os.path.normcase(os.path.normpath(chosen)), os.path.normcase(start))
+            self.assertEqual(seen, [(study_exportui.QFileDialog.AcceptMode.AcceptSave, "csv", ["CSV table (*.csv)"], os.path.normcase(str(folder)),
+                                     ["Walk study per minute.csv"])])
+            with mock.patch.object(study_exportui.QFileDialog, "exec", new=lambda _d: QDialog.DialogCode.Rejected):
+                self.assertEqual(study_exportui.choose_save(None, start), "")
+
+    # -------------------------------------------------------------------------------------------------------------------------- after a change of the times
+    class FakeFix(QDialog):
+        """Stands for study_fix.FixTimeDialog: the test says when a change was saved."""
+        changed = Signal()
+
+        def __init__(self, info, participant, parent):
+            super().__init__(parent)
+            self.info, self.participant = info, participant
+            self.setWindowModality(Qt.WindowModality.WindowModal)
+
+    class AfterAChange(JobCase):
+        def window_with_dialog(self, info=None, **kw):
+            self.dialogs: list = []
+
+            def make(info_, participant, parent):
+                self.dialogs.append(FakeFix(info_, participant, parent))
+                return self.dialogs[-1]
+            return self.window(info, fix_dialog=make, **kw)
+
+        def test_the_dialog_is_given_what_is_selected_and_without_a_change_nothing_is_read(self):
+            calls: list = []
+            info = made_up_study(str(fresh("no change")))
+            w = self.window_with_dialog(info, scan=returns(info, calls))
+            self.select(w, 1)
+            self.assertTrue(w.fix_time())
+            d, = self.dialogs
+            self.assertEqual((d.info, d.participant, d.parent()), (info, info.participants[1], w))
+            self.assertTrue(d.isVisible())
+            self.assertEqual(self.usable(w), [False, False, False])
+            self.assertFalse(w.fix_time() or w.open_participant() or w.export_table())
+            d.reject()
+            pump()
+            self.assertEqual((w.fix_dialog, w.stale, len(calls), self.usable(w)), (None, False, 1, [True, True, True]))
+
+        def test_after_a_change_nothing_can_be_opened_until_the_folder_was_read_again(self):
+            old, new = made_up_study(str(fresh("old"))), None
+            new = copy.deepcopy(old)
+            gate = Gate(new)
+            w = self.window_with_dialog(old)
+            self.select(w, 1)
+            w.fix_time()
+            w._scan = gate
+            self.dialogs[0].changed.emit()
+            self.assertTrue(w.stale)
+            self.assertEqual(self.usable(w), [False, False, False])
+            self.assertFalse(gate.started.is_set(), "not while the dialog is open: it reads the study itself")
+            self.dialogs[0].reject()
+            self.assertTrue(gate.started.wait(30))
+            pump()
+            self.assertTrue(w.is_scanning)
+            self.assertIn("Reading the study folder again, so that your change is used.", w.message.text())
+            self.assertEqual(self.usable(w), [False, False, False])
+            w.list.openRequested.emit()
+            self.assertFalse(w.open_participant() or w.export_table() or w.fix_time())
+            self.assertEqual((self.factory.made, w.job), ([], None))
+            gate.release.set()
+            self.settle(w)
+            self.assertEqual((w.info, w.stale, w.current_participant().pid), (new, False, "P02"))
+            self.assertEqual(self.usable(w), [True, True, True])
+            self.assertNotIn("Open the participant again", w.message.text(), "no viewer is open")
+            self.open_and_wait(w)
+            self.assertEqual(len(self.factory.made), 1)
+
+        def test_a_reading_that_fails_or_is_cancelled_leaves_everything_disabled_until_one_succeeds(self):
+            for how in ("fails", "cancelled"):
+                info = made_up_study(str(fresh(how)))
+                w = self.window_with_dialog(info)
+                w.fix_time()
+                gate = Gate(info)
+                w._scan = raises(StudyError("The folder is gone.")) if how == "fails" else gate
+                self.dialogs[0].changed.emit()
+                self.dialogs[0].reject()
+                if how == "cancelled":
+                    self.assertTrue(gate.started.wait(30))
+                    pump()
+                    w.cancel_btn.click()
+                    gate.release.set()
+                self.settle(w)
+                self.assertTrue(w.stale, how)
+                self.assertIs(w.info, info)
+                self.assertEqual(self.usable(w), [False, False, False], how)
+                self.assertIn(sw.STALE_TEXT, w.message.text())
+                self.assertIn("has not been read again", w.fix_btn.toolTip())
+                self.assertFalse(w.open_participant())
+                self.assertEqual(w.message.text(), sw.STALE_TEXT, "Enter on the list says why nothing opens")
+                self.assertFalse(w.export_table() or w.fix_time())
+                self.assertEqual(self.factory.made, [])
+                w._scan = returns(info)
+                w.open_folder(info.root)
+                self.settle(w)
+                self.assertEqual((w.stale, self.usable(w)), (False, [True, True, True]), how)
+
+        def test_an_open_viewer_is_to_be_opened_again(self):
+            w = self.window_with_dialog()
+            self.open_and_wait(w)
+            self.factory.made[0].finish()
+            w.fix_time()
+            self.dialogs[0].changed.emit()
+            self.dialogs[0].reject()
+            self.assertIn(sw.OPEN_AGAIN, w.message.text())
+            self.settle(w)
+            self.assertEqual(w.message.text(), "Open the participant again to see the change.")
+            self.assertTrue(self.factory.made[0].window.isVisible(), "it stays as it is")
+            self.factory.made[0].window.close()
+            w.fix_time()
+            self.dialogs[1].changed.emit()
+            self.dialogs[1].reject()
+            self.settle(w)
+            self.assertEqual(w.message.text(), "", "a viewer that was closed needs no word")
+
+        def test_a_viewer_that_still_loads_is_stopped_by_a_change(self):
+            w = self.window_with_dialog()
+            self.open_and_wait(w)
+            first = self.factory.made[0]
+            w.fix_time()
+            self.dialogs[0].changed.emit()
+            self.assertIn(("loading closed", "viewer 1"), self.factory.log)
+            self.assertIsNone(w.launcher)
+            first.finish()                                                   # it had read everything before it was stopped
+            self.assertFalse(first.window.isVisible())
+            self.assertEqual(first.window.gpx, [])
+            self.dialogs[0].reject()
+            self.settle(w)
+            self.assertEqual(w.message.text(), sw.STOPPED_OPENING)
+
+        def test_a_reading_under_way_when_the_change_is_saved_is_not_used(self):
+            info = made_up_study(str(fresh("under way")))
+            w = self.window_with_dialog(info)
+            w.fix_time()
+            gate = Gate(copy.deepcopy(info))
+            w._scan = gate
+            w.open_folder(info.root)
+            self.assertTrue(gate.started.wait(30))
+            old = w.scanner
+            self.dialogs[0].changed.emit()
+            self.assertTrue(old.is_cancelled)
+            gate.release.set()
+            self.assertTrue(old.wait(30))
+            pump()
+            self.assertEqual((w.info, w.stale), (info, True))
+
+        def test_closing_the_window_closes_the_dialog_and_reads_nothing(self):
+            calls: list = []
+            info = made_up_study(str(fresh("close with dialog")))
+            w = self.window_with_dialog(info, scan=returns(info, calls))
+            w.fix_time()
+            self.dialogs[0].changed.emit()
+            self.assertTrue(w.close())
+            pump()
+            self.assertEqual((w.fix_dialog, w.scanner, len(calls), w.stale), (None, None, 1, True))
+            w.show()
+            self.assertEqual(self.usable(w), [False, False, False])
+
+        def test_a_dialog_that_cannot_be_made_is_said(self):
+            def broken(*_a):
+                raise RuntimeError("x")
+            w = self.window(fix_dialog=broken)
+            self.assertFalse(w.fix_time())
+            self.assertIn("could not be opened (RuntimeError)", w.message.text())
+            self.assertEqual(self.usable(w), [True, True, True])
+
+    class TheAdjustedMark(QtCase):
+        def test_participants_with_saved_changes_are_marked_and_the_changes_listed(self):
+            info = made_up_study(str(fresh("marks")))
+            info.corrections = [change("wrist", number=1, day=SUMMER), change("air", number=2, day=SUMMER, shift=3600),
+                                change("gps", "P03", number=3, day=SUMMER)]
+            w = self.window(info, size=(1280, 700))
+            rows = [w.list.topLevelItem(i) for i in range(3)]
+            self.assertEqual([bool(r.data(1, sw.ADJUSTED_ROLE)) for r in rows], [True, True, False], "P03 walked on another day")
+            self.assertEqual(sw.ADJUSTED_WORD, "adjusted")
+            self.assertEqual(rows[0].data(1, Qt.ItemDataRole.AccessibleTextRole), "3 Jun 2031, adjusted")
+            self.assertEqual(rows[0].text(1), "3 Jun 2031")
+            for part in ("saved time changes are in force", "files are not changed", "Wristband: moved 2 hours earlier (reason: made-up reason 1)",
+                         "Air sensor (everyone of that day): moved 1 hour later (reason: made-up reason 2)"):
+                self.assertIn(part, rows[0].toolTip(1))
+                self.assertIn(part, rows[0].toolTip(0))
+            self.assertNotIn("Wristband: moved", rows[1].toolTip(1))
+            self.assertIn("Air sensor (everyone of that day)", rows[1].toolTip(1))
+            self.assertNotIn("Adjusted", rows[2].toolTip(1))
+            heights = [w.list.visualItemRect(r).height() for r in rows]
+            self.assertGreaterEqual(min(heights[:2]), 34)
+            self.assertLess(heights[2], heights[0])
+            self.select(w, 2)
+            for choice in ("light", "dark"):
+                self.themes.set_choice(choice)
+                pump()
+                image = w.list.viewport().grab().toImage()
+                want = QColor(theme.current().accent_text)
+
+                def near(row):
+                    r = w.list.visualRect(w.list.indexFromItem(rows[row], 1))
+                    return sum(abs(c.red() - want.red()) + abs(c.green() - want.green()) + abs(c.blue() - want.blue()) < 60
+                               for x in range(r.left(), r.right()) for y in range(r.center().y(), r.bottom())
+                               for c in (image.pixelColor(x, y),))
+                self.assertGreater(near(1), 10, (choice, "the word is drawn under the day"))
+                self.assertEqual(near(2), 0, choice)
+            w.resize(*sw.MIN_SIZE)
+            pump()
+            pump()
+            self.assertEqual((w.width(), w.height()), sw.MIN_SIZE)
+            self.assertGreaterEqual(w.list.viewport().width(), w.list.wanted_width() - 20, "no column is cut")
+            for part in (w.participant_btn, w.walk_btn, w.day_btn, w.fix_btn, w.export_btn):
+                corner = part.mapTo(w, QPoint(part.width(), part.height()))
+                self.assertLessEqual(corner.x(), w.width(), part.text())
+                self.assertGreaterEqual(part.width(), part.minimumSizeHint().width(), part.text())
+
+        def test_without_changes_there_is_no_mark(self):
+            w = self.window()
+            self.assertFalse(any(w.list.topLevelItem(i).data(1, sw.ADJUSTED_ROLE) for i in range(3)))
+
+    # -------------------------------------------------------------------------------------------------------------------------- the real study and viewer
+    class RealStudy(QtCase):
+        """A made-up study on disk, read by the real scan, prepared by the real jobs and shown by the real viewer."""
+
+        def setUp(self):
+            super().setUp()
+            self.root = study_root("real")
+            self.addCleanup(data.set_annotations_dir, None)
+
+        def wait_for(self, condition, what: str = "it", seconds: int = 90):
+            for _ in range(seconds * 200):
+                pump()
+                if condition():
+                    return
+                _TICK.wait(0.005)
+            self.fail(f"waited in vain for {what}")
+
+        def real_export(self, truth, seed: int, **info_overrides) -> dict:
+            """Replace the export of a participant by one with a video that the viewer can play (a tiny clip with a picture every few seconds)."""
+            import qt_long_helpers as helpers
+            seconds = truth.eye[1] - truth.eye[0]
+            times = [i * seconds * 1000.0 / 40 for i in range(40)]
+            clip = Path(str(truth.zip_path) + ".clip.mp4")
+            helpers.neon_like_clip(clip, len(times), size=(64, 48), times=times, gop=20, bitrate=60_000)
+            try:
+                return synthetic.build_export_zip(truth.zip_path, video_bytes=clip.read_bytes(), frame_times_ms=times, start_ns=truth.eye[0] * ss.NS,
+                                                  seed=seed, deflate=False, fps=len(times) / seconds, info_overrides=info_overrides or None)
+            finally:
+                clip.unlink()
+
+        def broken_clocks(self):
+            """P01: the phone wrote times 2 hours late and the wristband 10 minutes late; the day's air sensor was 1 hour ahead."""
+            built = short_study(self.root, p01={"gps_shift_s": 7200, "wrist_shift_s": 600}, air_clock_error_s=3600)
+            own_temperatures(built.air[D1], 3600)
+            self.real_export(built.person("P01"), 1)
+            return built
+
+        def good_clocks(self, **p01):
+            built = short_study(self.root, p01=p01)
+            own_temperatures(built.air[D1])
+            return built
+
+        def study(self, **kw):
+            kw.setdefault("player_kind", "pyav")
+            w = sw.StudyWindow(self.themes, settings_path=str(fresh("real study.ini")), folder=str(self.root), annotations_dir=str(fresh("real marks")), **kw)
+            self.keep.append(w)
+            w.resize(1280, 700)
+            w.show()
+            self.settle(w)
+            self.assertIsNotNone(w.info, w.message.text())
+            return w
+
+        def opened(self, w, row: int = 0):
+            """Press "Open participant" and wait for the real viewer."""
+            from gazewake_qt import window as viewer
+            self.select(w, row)
+            self.assertTrue(w.participant_btn.isEnabled(), w.participant_btn.toolTip())
+            w.participant_btn.click()
+            self.wait_for(lambda: w.job is None and w.launcher is not None and w.launcher.window is not None, "the viewer")
+            self.assertIsInstance(w.launcher, viewer.Launcher)
+            shown = w.launcher.window
+            self.assertTrue(shown.isVisible())
+            return shown
+
+        @contextlib.contextmanager
+        def watched_gpx(self):
+            """The real open_gpx, noting every call."""
+            from gazewake_qt import window as viewer
+            with mock.patch.object(viewer.MainWindow, "open_gpx", autospec=True, side_effect=viewer.MainWindow.open_gpx) as spy:
+                yield spy
+
+        def value_at(self, shown, ident: str, t_s: int) -> float:
+            track = next(t for t in shown.rec.tracks if t.id == ident)
+            wanted = (t_s * ss.NS - shown.rec.start_ns) / 1e6
+            found = [v for t, v in zip(track.t_ms, track.v) if abs(t - wanted) < 1.0]
+            self.assertEqual(len(found), 1, (ident, t_s))
+            return found[0]
+
+        def assert_shows_the_true_times(self, shown, truth):
+            """Route, wristband and air sensor of the viewer lie at the times at which things really happened."""
+            self.assertIsNotNone(shown.rec.route)
+            self.assertEqual(self.has_values(shown), {"wristband", "air sensor", "weather station"}, "(and so the negative checks can see them)")
+            self.assertEqual(shown.rec.session.route.t_ns[0] // ss.NS, truth.start_s, "the start of the route")
+            self.assertEqual(shown.rec.session.route.t_ns[-1] // ss.NS, truth.end_s - 1)
+            self.assertAlmostEqual(shown.rec.route.t_ms[0], (truth.start_s * ss.NS - shown.rec.start_ns) / 1e6, delta=1.0)
+            first = truth.start_s - truth.start_s % 60
+            minutes = [first - 300, first, first + 60, first + 180, first + 480]          # from 5 minutes before the walk to after it
+            for minute in minutes:
+                self.assertAlmostEqual(self.value_at(shown, "emp_hr_bpm", minute), true_heart_rate(truth, minute), places=6, msg=minute - first)
+                self.assertAlmostEqual(self.value_at(shown, "atmo_temp_c", minute), true_temperature(minute), places=6, msg=minute - first)
+
+        def routes_of(self, shown) -> int:
+            return shown.rec.session.route.t_ns[0] // ss.NS
+
+        def has_values(self, shown) -> set:
+            return {t.source for t in shown.rec.tracks} & {"wristband", "air sensor", "weather station"}
+
+    @unittest.skipUnless(HAVE_AV, "PyAV is needed to make the clip that the viewer plays")
+    class TheHandOff(RealStudy):
+        """The essential tests: what the real viewer shows after "Open participant"."""
+
+        def test_after_corrections_the_viewer_shows_the_corrected_route_wristband_and_air_values(self):
+            built = self.broken_clocks()
+            truth = built.person("P01")
+            study_corrections.add(self.root, "gps", D1, "P01", -7200, "the phone was set to another time zone")
+            study_corrections.add(self.root, "wrist", D1, "P01", -600, "the band was ten minutes ahead")
+            study_corrections.add(self.root, "air", D1, None, -3600, "the sensor was on summer time")
+            files = outside_own_folder(ss.snapshot(self.root))
+            given: list = []
+
+            def launcher(*args, **kwargs):                                        # the real one, noting what it is given
+                from gazewake_qt import window as viewer
+                given.append(kwargs)
+                return viewer.Launcher(*args, **kwargs)
+            w = self.study(launcher_factory=launcher)
+            self.assertEqual(len(w.info.corrections), 3)
+            with self.watched_gpx() as gpx:
+                shown = self.opened(w)
+                pump()
+                gpx.assert_not_called()
+            self.assertEqual([kw["db_path"] for kw in given], [study_db.database_path(self.root)], "the prepared data, never an older database")
+            self.assert_shows_the_true_times(shown, truth)
+            self.assertEqual(w.message.text(), "P01 - 4 Mar 2031 is open in the viewer window. It shows the times with your saved time changes. The files were "
+                                               "not changed.")
+            self.assertEqual(outside_own_folder(ss.snapshot(self.root)), files, "no data file was written, renamed or deleted")
+
+        def test_without_corrections_the_viewer_takes_everything_from_the_study_database(self):
+            built = self.good_clocks()
+            truth = built.person("P01")
+            self.real_export(truth, 1)
+            w = self.study()
+            with self.watched_gpx() as gpx:
+                shown = self.opened(w)
+                pump()
+                gpx.assert_not_called()
+            self.assert_shows_the_true_times(shown, truth)
+            self.assertEqual(w.message.text(), "P01 - 4 Mar 2031 is open in the viewer window.")
+            self.assertTrue(os.path.isfile(study_db.database_path(self.root)))
+
+        def test_an_export_without_a_recording_number_gets_its_route_from_the_gps_file(self):
+            built = self.good_clocks(gps_shift_s=600)
+            truth = built.person("P01")
+            self.real_export(truth, 1, recording_id=None)
+            w = self.study()
+            with self.watched_gpx() as gpx:
+                shown = self.opened(w)
+                self.wait_for(lambda: shown.rec.route is not None, "the route of the GPS file")
+                self.assertEqual([c.args[1] for c in gpx.call_args_list], [str(truth.gpx_path)])
+            self.assertEqual(shown.rec.session.route.t_ns[0] // ss.NS, truth.start_s + 600, "the times of the file")
+            self.assertEqual(self.has_values(shown), set())
+            for part in ("The route comes from the GPS file.", "wristband, air sensor and weather values cannot be shown for this recording",
+                         "no recording number"):
+                self.assertIn(part, w.message.text())
+
+        def test_an_export_without_a_recording_number_and_a_gps_change_shows_no_route_and_says_why(self):
+            built = self.good_clocks(gps_shift_s=600)
+            self.real_export(built.person("P01"), 1, recording_id=None)
+            study_corrections.add(self.root, "gps", D1, "P01", -600, "the phone was ten minutes ahead")
+            study_corrections.add(self.root, "wrist", D1, "P01", 60, "a made-up reason")
+            w = self.study()
+            with self.watched_gpx() as gpx:
+                shown = self.opened(w)
+                self.wait_for(lambda: "viewer window" in w.message.text(), "the message")
+                pump()
+                gpx.assert_not_called()
+            self.assertIsNone(shown.rec.route, "never the uncorrected route")
+            self.assertEqual(self.has_values(shown), set())
+            for part in ("[!]", "The corrected route cannot be shown for this recording", "no recording number",
+                         "your saved time change of the wristband cannot be seen here"):
+                self.assertIn(part, w.message.text())
+
+        def test_a_recording_number_listed_for_another_participant_counts_as_not_linked(self):
+            built = self.good_clocks()
+            first = self.real_export(built.person("P01"), 1)
+            second = built.person("P02")
+            self.real_export(second, 2, recording_id=first["recording_id"])
+            w = self.study()
+            with self.watched_gpx() as gpx:
+                shown = self.opened(w, 1)
+                self.wait_for(lambda: shown.rec.route is not None, "the route of the GPS file")
+                self.assertEqual([c.args[1] for c in gpx.call_args_list], [str(second.gpx_path)])
+            self.assertEqual(self.routes_of(shown), second.start_s, "the route of P02, not of P01")
+            self.assertEqual(self.has_values(shown), set(), "no values of P01 are shown as P02's")
+            self.assertIn("listed for P01", w.message.text())
+            self.assertIn("cannot be shown", w.message.text())
+            study_corrections.add(self.root, "gps", D1, "P02", 60, "a made-up reason")
+            w.open_folder(str(self.root))
+            self.settle(w)
+            with self.watched_gpx() as gpx:
+                shown = self.opened(w, 1)
+                self.wait_for(lambda: "viewer window" in w.message.text(), "the message")
+                gpx.assert_not_called()
+            self.assertIsNone(shown.rec.route)
+            self.assertEqual(self.has_values(shown), set())
+            self.assertIn("The corrected route cannot be shown", w.message.text())
+
+    @unittest.skipUnless(HAVE_AV, "PyAV is needed to make the clip that the viewer plays")
+    class FixingInTheWindow(RealStudy):
+        """The real "Fix time" dialog opened from the study window."""
+
+        def quick(self, info, participant, parent):
+            d = study_fix.FixTimeDialog(info, participant, parent, debounce_ms=10, confirm=lambda *_a: True)
+            self.dialog = d
+            return d
+
+        def fix(self, w, row: int = 0):
+            self.select(w, row)
+            QTest.mouseClick(w.fix_btn, Qt.MouseButton.LeftButton)
+            self.assertIsNotNone(w.fix_dialog, w.message.text())
+            return w.fix_dialog
+
+        def preview(self, d):
+            self.wait_for(lambda: not d.busy, "the dialog")
+
+        def codes(self, w, row: int = 0) -> set:
+            return {f.code for f in w.info.participants[row].findings}
+
+        def test_gps_two_hours_late_fixed_opened_at_once_and_taken_back(self):
+            built = self.broken_clocks()
+            truth = built.person("P01")
+            w = self.study(fix_dialog=self.quick)
+            self.assertIn("GPS_SHIFT", self.codes(w))
+            old = self.opened(w)                                              # before the change: the database holds the times of the files
+            self.assertEqual(self.routes_of(old), truth.start_s + 7200)
+            files = outside_own_folder(ss.snapshot(self.root))
+            d = self.fix(w)
+            self.assertEqual(d.device(), "gps", "preselected")
+            d.suggest_btn.click()
+            self.assertEqual((d.earlier_btn.isChecked(), d.hours.value(), d.minutes.value(), d.seconds.value()), (True, 2, 0, 0))
+            self.preview(d)
+            self.assertFalse([f for f in d.new_timeline.participant.findings if f.code.startswith("EYE_") or f.code == "GPS_SHIFT"])
+            self.assertFalse(d.save_btn.isEnabled(), "a reason is needed")
+            d.reason_edit.setText("the phone was set to another time zone")
+            self.assertTrue(d.save_btn.isEnabled())
+            before = ss.snapshot(self.root)
+            d.save_btn.click()
+            after = ss.snapshot(self.root)
+            self.assertEqual({name for name in set(before) | set(after) if before.get(name) != after.get(name)} - {"_gazewake"},
+                             {os.path.join("_gazewake", "corrections.json")})
+            self.assertTrue(w.stale)
+            self.assertEqual([w.participant_btn.isEnabled(), w.fix_btn.isEnabled(), w.export_btn.isEnabled()], [False, False, False])
+            self.assertFalse(w.open_participant())
+            self.preview(d)
+            pressed = []
+
+            def as_soon_as_allowed(_info):
+                pressed.append(w.participant_btn.isEnabled())
+                w.participant_btn.click()
+            w.studyLoaded.connect(as_soon_as_allowed)
+            d.close_btn.click()
+            self.assertIsNone(w.fix_dialog)
+            self.assertTrue(w.is_scanning)
+            self.assertIn(sw.OPEN_AGAIN, w.message.text())
+            self.assertFalse(w.participant_btn.isEnabled() or w.fix_btn.isEnabled() or w.export_btn.isEnabled())
+            with self.watched_gpx() as gpx:
+                self.wait_for(lambda: pressed and w.job is None and w.launcher is not None and w.launcher.window not in (None, old), "the new viewer")
+                shown = w.launcher.window
+                pump()
+                gpx.assert_not_called()
+            w.studyLoaded.disconnect(as_soon_as_allowed)
+            self.assertEqual(pressed, [True])
+            self.assertEqual(self.routes_of(shown), truth.start_s, "the corrected route, never the old one")
+            self.assertIn("with your saved time changes", w.message.text())
+            self.assertIn("CORRECTED", self.codes(w))
+            self.assertNotIn("GPS_SHIFT", self.codes(w))
+            self.assertTrue(w.list.topLevelItem(0).data(1, sw.ADJUSTED_ROLE))
+            self.assertFalse(w.list.topLevelItem(1).data(1, sw.ADJUSTED_ROLE))
+            self.assertEqual(w.current_participant().pid, "P01")
+            d = self.fix(w)
+            d.device_buttons["gps"].setChecked(True)                          # (another device may have a suggestion of its own, which comes first)
+            self.assertEqual(len(d.take_back_buttons), 1)
+            d.take_back_buttons[0].click()
+            self.assertTrue(w.stale)
+            self.preview(d)
+            d.close_btn.click()
+            self.assertIn(sw.OPEN_AGAIN, w.message.text())
+            self.settle(w)
+            self.assertEqual(w.message.text(), sw.OPEN_AGAIN)
+            self.assertIn("GPS_SHIFT", self.codes(w))
+            self.assertNotIn("CORRECTED", self.codes(w))
+            self.assertFalse(w.list.topLevelItem(0).data(1, sw.ADJUSTED_ROLE))
+            again = self.opened(w)
+            self.assertEqual(self.routes_of(again), truth.start_s + 7200, "taken back: the times of the file again")
+            self.assertEqual(outside_own_folder(ss.snapshot(self.root)), files)
+
+        def test_a_change_of_the_air_file_is_made_for_the_day_and_affects_both_participants(self):
+            self.broken_clocks()
+            w = self.study(fix_dialog=self.quick, player_kind="auto")
+            d = self.fix(w, 1)
+            d.device_buttons["air"].setChecked(True)
+            self.assertIn("shared by P01, P02", d.device_buttons["air"].text())
+            d.earlier_btn.setChecked(True)
+            d.hours.setValue(1)
+            d.reason_edit.setText("the sensor was on summer time")
+            self.preview(d)
+            d.save_btn.click()
+            self.preview(d)
+            d.close_btn.click()
+            self.settle(w)
+            record, = study_corrections.load(self.root)
+            self.assertEqual((record.source, record.pid, record.day, record.shift_s), ("air", None, D1, -3600))
+            for row in (0, 1):
+                self.assertIn("CORRECTED", self.codes(w, row), row)
+                self.assertNotIn("AIR_CLOCK", self.codes(w, row), row)
+                self.assertTrue(w.list.topLevelItem(row).data(1, sw.ADJUSTED_ROLE), row)
+            self.assertEqual(w.current_participant().pid, "P02", "the same participant stays selected")
+            self.assertEqual(w.message.text(), "")
+
+        def test_a_dialog_closed_without_saving_changes_nothing(self):
+            self.broken_clocks()
+            w = self.study(fix_dialog=self.quick)
+            before = ss.snapshot(self.root)
+            info = w.info
+            d = self.fix(w)
+            d.suggest_btn.click()
+            self.preview(d)
+            d.reject()
+            pump()
+            self.assertEqual((w.info, w.stale, w.scanner, ss.snapshot(self.root)), (info, False, None, before))
+            self.assertTrue(w.participant_btn.isEnabled())
+
+        def test_closing_the_window_while_the_dialog_reads_is_safe(self):
+            self.broken_clocks()
+            w = self.study(fix_dialog=self.quick)
+            d = self.fix(w)
+            d.suggest_btn.click()
+            self.wait_for(lambda: d.busy, "a reading to begin")
+            self.assertTrue(w.close())
+            pump()
+            self.assertIsNone(w.fix_dialog)
+
+    @unittest.skipUnless(HAVE_AV, "PyAV is needed to make the clip that the viewer plays")
+    class LaterAndEarlierThroughTheBoxes(RealStudy):
+        """Every sign on the whole way: the boxes of the real dialog, the saved changes, the preview and what the real viewer shows (later = plus)."""
+
+        def test_odd_shifts_typed_into_the_dialog_end_at_the_true_times_in_the_viewer(self):
+            gps_s, wrist_s, air_s = -5445, 725, -2850          # how much later than true each clock wrote: the phone early, the band late, the sensor early
+            built = short_study(self.root, p01={"gps_shift_s": gps_s, "wrist_shift_s": wrist_s}, air_clock_error_s=air_s)
+            own_temperatures(built.air[D1], air_s)
+            truth = built.person("P01")
+            self.real_export(truth, 1)
+
+            def quick(info, participant, parent):
+                return study_fix.FixTimeDialog(info, participant, parent, debounce_ms=10)
+            w = self.study(fix_dialog=quick)
+            self.select(w, 0)
+            self.assertTrue(w.fix_time(), w.message.text())
+            d = w.fix_dialog
+            for source, later, boxes in (("gps", True, (1, 30, 45)), ("wrist", False, (0, 12, 5)), ("air", True, (0, 47, 30))):
+                self.wait_for(lambda: not d.busy, "the dialog")
+                d.device_buttons[source].setChecked(True)
+                (d.later_btn if later else d.earlier_btn).setChecked(True)
+                for box, value in zip((d.hours, d.minutes, d.seconds), boxes):
+                    box.setValue(value)
+                d.reason_edit.setText(f"a made-up reason ({source})")
+                self.wait_for(lambda: not d.busy, "the preview")
+                if source == "gps":
+                    self.assertEqual(d.new_timeline.participant.walk.start_s, truth.start_s, "the preview already shows the true walk")
+                self.assertTrue(d.save_btn.isEnabled(), d.message.text())
+                d.save_btn.click()
+            self.wait_for(lambda: not d.busy, "the dialog")
+            d.reject()
+            self.settle(w)
+            self.assertEqual([(c.source, c.shift_s) for c in study_corrections.load(self.root)], [("gps", -gps_s), ("wrist", -wrist_s), ("air", -air_s)])
+            self.assertEqual((-gps_s, -wrist_s, -air_s), (5445, -725, 2850), "later is plus, earlier is minus")
+            with self.watched_gpx() as gpx:
+                shown = self.opened(w)
+                pump()
+                gpx.assert_not_called()
+            self.assert_shows_the_true_times(shown, truth)
+
+    class SavedOutsideThisWindow(RealStudy):
+        """A second GazeWake window (or anything else) saves or takes back a change after this window has read the study: what was read before is never opened,
+        exported or fixed."""
+
+        def late_gps(self):
+            built = short_study(self.root, p01={"gps_shift_s": 7200})
+            return built.person("P01")
+
+        def save_elsewhere(self):
+            return study_corrections.add(self.root, "gps", D1, "P01", -7200, "saved in a second window")
+
+        def factory_study(self, **kw):
+            self.factory = Factory()
+            return self.study(launcher_factory=self.factory, **kw)
+
+        def assert_refused_and_read_again(self, w, words: str):
+            for part in (words, "changed outside this window"):
+                self.assertIn(part, w.message.text())
+            self.assertEqual(self.factory.made, [], "no viewer was made")
+            self.settle(w)
+            self.assertFalse(w.stale)
+            self.assertIn("has now been read again", w.message.text())
+            self.assertTrue(w.participant_btn.isEnabled())
+
+        def test_a_participant_is_not_opened_over_a_change_that_was_saved_outside(self):
+            truth = self.late_gps()
+            w = self.factory_study()
+            self.save_elsewhere()
+            self.assertTrue(w.open_participant())
+            self.assertTrue(w.job.wait(60))
+            pump()
+            self.assert_refused_and_read_again(w, "P01 - 4 Mar 2031 was not opened")
+            self.assertEqual(w.info.participants[0].walk.start_s, truth.start_s, "the reading has the change")
+            self.assertTrue(self.open_and_wait(w))
+            launcher, = self.factory.made
+            self.assertEqual(launcher.kw["db_path"], study_db.database_path(self.root))
+
+        def test_a_change_taken_back_outside_counts_too(self):
+            self.late_gps()
+            record = self.save_elsewhere()
+            w = self.factory_study()
+            study_corrections.remove(self.root, record.id)
+            self.assertTrue(w.open_participant())
+            self.assertTrue(w.job.wait(60))
+            pump()
+            self.assert_refused_and_read_again(w, "was not opened")
+
+        def test_when_preparing_also_fails_the_older_data_are_not_opened_instead(self):
+            self.late_gps()
+            w = self.factory_study()
+
+            def saves_then_fails(*_a, **_k):
+                self.save_elsewhere()
+                raise StudyError("The study database could not be saved.")
+            with mock.patch.object(study_db, "ensure_database", side_effect=saves_then_fails):
+                self.assertTrue(w.open_participant())
+                self.assertTrue(w.job.wait(60))
+                pump()
+            self.assert_refused_and_read_again(w, "was not opened")
+
+        def test_no_table_is_exported_over_a_change_that_was_saved_outside(self):
+            self.late_gps()
+            target = fresh("outside")
+            target.mkdir()
+            w = self.factory_study(choose_style=lambda *_a: "standard", choose_save=lambda *_a: str(target / "t.csv"))
+            self.save_elsewhere()
+            self.assertTrue(w.export_table())
+            self.assertTrue(w.job.wait(60))
+            pump()
+            self.assertEqual(os.listdir(target), [])
+            self.assert_refused_and_read_again(w, "The table was not exported")
+            self.assertTrue(w.export_table())
+            self.settle(w)
+            self.assertEqual(sorted(os.listdir(target)), ["t.csv", "t_notes.txt"])
+            self.assertIn("saved in a second window", (target / "t_notes.txt").read_text(encoding="utf-8"))
+
+        def test_a_change_saved_while_the_table_is_made_stops_the_export(self):
+            self.late_gps()
+            info = study_scan.scan_study(self.root)
+            target = fresh("during")
+            target.mkdir()
+            real = study_db.ensure_database
+
+            def saves_meanwhile(*a, **k):
+                result = real(*a, **k)
+                self.save_elsewhere()
+                return result
+            with self.assertRaises(StudyError) as caught:
+                study_jobs.export_table(info, target / "t.csv", "standard", ensure=saves_meanwhile)
+            self.assertEqual((str(caught.exception), os.listdir(target)), (study_jobs.CHANGED_ELSEWHERE, []))
+            got = study_jobs.prepare_participant(study_scan.scan_study(self.root), info.participants[0])
+            self.assertEqual((got.outdated, got.failure), (False, ""))
+            got = study_jobs.prepare_participant(info, info.participants[0])
+            self.assertEqual((got.outdated, got.database, got.viewer_database, got.failure), (True, None, None, study_jobs.CHANGED_ELSEWHERE))
+
+        def test_fix_time_reads_the_folder_again_first(self):
+            self.late_gps()
+            made = []
+            w = self.factory_study(fix_dialog=lambda *a: made.append(a))
+            self.save_elsewhere()
+            self.assertFalse(w.fix_time())
+            self.assertEqual(made, [])
+            self.assert_refused_and_read_again(w, "\"Fix time\" was not opened")
+
+    class PreparingFails(RealStudy):
+        """The real study and the real jobs; the database cannot be made."""
+
+        def failing(self):
+            return mock.patch.object(study_db, "ensure_database", side_effect=StudyError("The study database could not be saved."))
+
+        def run_one(self, changed: bool):
+            short_study(self.root)
+            if changed:
+                study_corrections.add(self.root, "gps", D1, "P01", 60, "a made-up reason")
+            self.factory = Factory()
+            w = self.study(launcher_factory=self.factory)
+            with self.failing() as ensure:
+                self.assertTrue(w.open_participant())
+                self.settle(w)
+                ensure.assert_called_once()
+            return w
+
+        def test_without_a_saved_change_the_participant_is_opened_as_before(self):
+            w = self.run_one(False)
+            launcher, = self.factory.made
+            self.assertIsNone(launcher.kw["db_path"], "there is no older database here")
+            launcher.finish()
+            self.assertEqual(launcher.window.gpx, [w.info.participants[0].gpx_path])
+            for part in ("could not be prepared. The study database could not be saved.", "with the GPS file only"):
+                self.assertIn(part, w.message.text())
+
+        def test_with_a_saved_change_nothing_is_opened(self):
+            w = self.run_one(True)
+            self.assertEqual(self.factory.made, [])
+            for part in ("was not opened", "The study database could not be saved.", "without the prepared data the viewer would show the times without them"):
+                self.assertIn(part, w.message.text())
+            self.assertTrue(w.participant_btn.isEnabled(), "it can be tried again")
+
+    class RealExport(RealStudy):
+        """The button "Export table..." with the real jobs."""
+
+        def exporting(self, style: str, path, **kw):
+            w = self.study(choose_style=lambda *_a: style, choose_save=lambda *_a: str(path), **kw)
+            self.assertTrue(w.export_table())
+            self.settle(w)
+            return w
+
+        def test_both_kinds_hold_the_corrected_values_and_the_study_is_not_changed(self):
+            built = self.good_clocks(gps_shift_s=7200, wrist_shift_s=600)
+            truth = built.person("P01")
+            study_corrections.add(self.root, "gps", D1, "P01", -7200, "the phone was set to another time zone")
+            study_corrections.add(self.root, "wrist", D1, "P01", -600, "the band was ten minutes ahead")
+            files = outside_own_folder(ss.snapshot(self.root))
+            target = fresh("out")
+            target.mkdir()
+            w = self.exporting("standard", target / "plain")
+            self.assertIn(f"The table was saved: {target / 'plain.csv'}", w.message.text())
+            raw = (target / "plain.csv").read_bytes()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf") or b"\r" in raw)
+            rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8"))))
+            first = truth.start_s - truth.start_s % 60
+            row = next(r for r in rows if r["participant"] == "P01" and r["time_utc"] == ss.utc_text(first))
+            self.assertEqual((row["phase"], float(row["emp_hr_bpm"]), float(row["atmo_temp_c"])),
+                             ("walk", true_heart_rate(truth, first), true_temperature(first)))
+            notes = (target / "plain_notes.txt").read_text(encoding="utf-8")
+            for part in ("Phone GPS of P01", "moved 2 hours earlier", "the band was ten minutes ahead", "were not changed"):
+                self.assertIn(part, notes)
+            self.assertTrue(w.export_btn.isEnabled())
+            w = self.exporting("excel", target / "excel.csv")
+            raw = (target / "excel.csv").read_bytes()
+            self.assertTrue(raw.startswith(b"\xef\xbb\xbfparticipant;date;") and b"\r\n" in raw)
+            line = next(x for x in raw.decode("utf-8-sig").split("\r\n") if x.startswith("P01;") and ss.utc_text(first) in x)
+            self.assertIn(f";{str(true_temperature(first)).replace('.', ',')};", line)
+            self.assertTrue((target / "excel_notes.txt").is_file())
+            self.assertEqual(outside_own_folder(ss.snapshot(self.root)), files)
+
+        def test_a_place_among_the_study_files_is_refused_in_plain_words(self):
+            built = self.good_clocks()
+            before = outside_own_folder(ss.snapshot(self.root))
+            w = self.exporting("standard", built.data / "table.csv")
+            self.assertIn("[!] The table could not be exported. The export cannot be saved in the folder that holds the study data", w.message.text())
+            self.assertEqual(outside_own_folder(ss.snapshot(self.root)), before)
+            self.assertTrue(w.export_btn.isEnabled())
+
+        def test_a_database_that_cannot_be_made_is_said(self):
+            self.good_clocks()
+            target = fresh("none")
+            target.mkdir()
+            with mock.patch.object(study_db, "ensure_database", side_effect=StudyError("The study database could not be saved.")):
+                w = self.exporting("excel", target / "t.csv")
+            self.assertEqual(w.message.text(), "[!] The table could not be exported. The study database could not be saved.")
+            self.assertEqual(os.listdir(target), [])
+
+        def test_closing_during_the_real_jobs_waits_for_them(self):
+            self.good_clocks()
+            real = study_db.ensure_database
+            for kind in ("prepare", "export"):
+                inside, ended = threading.Event(), threading.Event()
+
+                def slow(info, progress=None, cancelled=None, force=False, inside=inside, ended=ended):
+                    try:
+                        inside.set()
+                        for _ in range(6000):
+                            if cancelled():
+                                break
+                            _TICK.wait(0.005)
+                        return real(info, progress=progress, cancelled=cancelled)       # raises StudyCancelled at once
+                    finally:
+                        ended.set()
+                target = fresh(f"closing {kind}")
+                target.mkdir()
+                self.factory = Factory()
+                with mock.patch.object(study_db, "ensure_database", slow):
+                    w = self.study(launcher_factory=self.factory, choose_style=lambda *_a: "standard",
+                                   choose_save=lambda *_a, target=target: str(target / "t.csv"))
+                    self.assertTrue(w.open_participant() if kind == "prepare" else w.export_table())
+                    self.assertTrue(inside.wait(30))
+                    self.assertTrue(w.close())
+                    self.assertTrue(ended.is_set(), kind)
+                    pump()
+                self.assertEqual((w.job, self.factory.made, os.listdir(target)), (None, [], []), kind)
+                self.assertFalse(os.path.exists(study_db.database_path(self.root)), kind)
 
 else:
     class NeedsPySide6(unittest.TestCase):

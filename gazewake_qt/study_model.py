@@ -9,7 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 __all__ = ["SOURCES", "SOURCE_NAMES", "SEVERITIES", "StudySettings", "Span", "SourceInfo", "Finding", "ParticipantInfo", "StudyInfo", "StudyError", "ReaderError",
-           "EyeInfo", "GpsData", "WristData", "AirData", "WeatherData"]
+           "EyeInfo", "GpsData", "WristData", "AirData", "WeatherData", "CORRECTABLE", "MAX_SHIFT_S", "Correction", "offsets_for", "EyeTables", "Column",
+           "TableParticipant", "StudyTable"]
+
+CORRECTABLE = ("gps", "wrist", "air")                                     # the sources whose clock can be corrected (never the eye tracker: video and gaze are the reference)
+MAX_SHIFT_S = 86400                                                       # no correction moves a source by more than a day
 
 SOURCES = ("eye", "gps", "wrist", "air", "weather")                       # the order of the lanes on screen
 SOURCE_NAMES = {"eye": "Eye tracker", "gps": "Phone GPS", "wrist": "Wristband", "air": "Air sensor", "weather": "Weather station"}
@@ -91,6 +95,20 @@ class StudyInfo:
     participants: list = field(default_factory=list)  # ParticipantInfo, ordered by participant number then day
     findings: list = field(default_factory=list)     # Finding about the study as a whole (folders left out, names not recognised ...)
     database_path: str | None = None                 # an existing study database, if one is found (it is only read)
+    corrections: list = field(default_factory=list)  # the Correction records in force when the folder was read (active ones only)
+
+
+@dataclass(frozen=True)
+class Correction:
+    """A time correction of one device that a person made. The data files are never changed: the shift is added while they are read."""
+    id: str                                          # 16 lowercase hex characters
+    source: str                                      # one of CORRECTABLE
+    day: str                                         # "YYYY-MM-DD"
+    pid: str | None                                  # "P01" for "gps" and "wrist"; None for "air" (one file for the whole day, shared by everyone on that day)
+    shift_s: int                                     # whole seconds added to the times of the device (+ later), not 0, at most MAX_SHIFT_S in size
+    reason: str                                      # the person's words, 1 to 500 characters
+    made_utc: str                                    # "YYYY-MM-DDTHH:MM:SSZ"
+    removed_utc: str | None = None                   # set when the person took it back; the record stays as history
 
 
 # ------------------------------------------------------------------------------------------------------------------ what the readers return
@@ -107,6 +125,7 @@ class GpsData:
     minutes: dict = field(default_factory=dict)      # minute start -> dict of the gps_minute columns (only minutes with a fix)
     first_s: int | None = None
     last_s: int | None = None
+    zoneless: int = 0                                # track points whose time carries no time zone (they are read as UTC)
 
 
 @dataclass
@@ -124,3 +143,67 @@ class AirData:
 @dataclass
 class WeatherData:
     stations: dict = field(default_factory=dict)     # station number -> {label time (s) -> dict: tl_c, tl_flag, rf_pct, cglo_wm2, so_s, ffam_ms, ff_ms, p_hpa}
+
+
+def offsets_for(corrections, pid: str, day: str) -> dict:
+    """{"gps": seconds, "wrist": seconds, "air": seconds} to add to the file times of this participant on this day: the sum of the corrections in force.
+    A correction of the air sensor belongs to the day (one file, shared by everyone); the others belong to one participant on one day."""
+    total = dict.fromkeys(CORRECTABLE, 0)
+    for c in corrections:
+        if c.removed_utc is None and c.source in total and c.day == day and (c.source == "air" or c.pid == pid):
+            total[c.source] += c.shift_s
+    return total
+
+
+@dataclass
+class EyeTables:
+    """The per-second and per-event values of one eye-tracker export. None for a table that the export does not hold (listed in `missing`)."""
+    info: EyeInfo
+    seconds: dict = field(default_factory=dict)      # second (UTC s) -> dict: n_gaze, n_worn, pupil_left_mm, pupil_right_mm
+    fixations: list | None = None                    # dicts: start_ns, duration_ms, azimuth_deg, elevation_deg
+    blinks: list | None = None                       # dicts: start_ns
+    saccades: list | None = None                     # dicts: start_ns, amplitude_deg, peak_velocity_px_s
+    events: list | None = None                       # dicts: t_ns
+    first_gaze_ns: int | None = None
+    last_gaze_ns: int | None = None
+    n_gaze: int = 0
+    missing: list = field(default_factory=list)      # file names that are not in the export, for example "blinks.csv"
+
+
+# ------------------------------------------------------------------------------------------------------------------ the combined per-minute table
+@dataclass(frozen=True)
+class Column:
+    name: str                                        # as in the study database, for example "emp_hr_bpm"
+    kind: str                                        # "text", "int" or "real"
+    unit: str                                        # "" when it has none
+    description: str                                 # plain words; its first clause serves as the short name on screen
+
+
+@dataclass
+class TableParticipant:
+    pid: str
+    day: str
+    recording_id: str | None = None
+    recording_start_ns: int | None = None
+    recording_duration_ns: int | None = None
+    first_gaze_ns: int | None = None
+    last_gaze_ns: int | None = None
+    n_gaze: int | None = None
+    wrist_id: str | None = None
+    walk_first_s: int | None = None                  # first and last GPS position (UTC s), after corrections
+    walk_last_s: int | None = None
+    walk_n_fix: int = 0
+    gps: list = field(default_factory=list)          # the GPS seconds with a position: dicts as in GpsData.seconds, after corrections
+
+
+@dataclass
+class StudyTable:
+    """One row per participant and minute, with the columns of the study database's analysis_minute table in its order."""
+    columns: list = field(default_factory=list)      # Column
+    rows: list = field(default_factory=list)         # dicts: column name -> value (str, int, float or None); ordered by participant, then time
+    participants: list = field(default_factory=list)  # TableParticipant, only those that are in the table
+    corrections: list = field(default_factory=list)  # the Correction records that were applied
+    weather_station: int | None = None               # the station whose values are in the ref_ columns
+    notes: list = field(default_factory=list)        # plain sentences: who is not in the table and why, tables that were missing ...
+    local_tz: str = "Europe/Vienna"
+    pad_min: int = 5

@@ -127,13 +127,80 @@ class EyeInfoTests(Folder):
             with self.subTest(value=value):
                 self.assertEqual(readers.read_eye_info(self.zip({"info.json": self.info(recording_id=value)})).recording_id, "")
 
-    def test_the_times_must_be_whole_numbers_of_nanoseconds(self):
-        for changes in ({"start_time": ...}, {"start_time": None}, {"start_time": "123"}, {"start_time": 1.5e18}, {"start_time": True}, {"start_time": 0},
-                        {"start_time": -5}, {"start_time": 10 ** 30}, {"duration": ...}, {"duration": -1}, {"duration": 2.5}, {"duration": "9"},
-                        {"duration": 25 * 3600 * NS}):
+    def test_a_start_or_length_that_cannot_be_used_is_refused_when_nothing_else_tells_it(self):
+        # changed on purpose (study folder stage A): a start with a decimal point and a length of 2.5 are read as the viewer reads them (see below), and a
+        # length that cannot be used is only refused when the export has no frame times that give it
+        for changes in ({"start_time": ...}, {"start_time": None}, {"start_time": "123"}, {"start_time": True}, {"start_time": 0}, {"start_time": -5},
+                        {"start_time": -1.5}, {"start_time": float("nan")}, {"start_time": float("inf")}, {"start_time": 10 ** 30},
+                        {"start_time": 4_102_444_800 * NS}, {"start_time": 4.2e18}, {"duration": ...}, {"duration": None}, {"duration": -1},
+                        {"duration": 0}, {"duration": "9"}, {"duration": True}, {"duration": float("nan")}, {"duration": float("inf")},
+                        {"duration": 25 * 3600 * NS}, {"duration": 24 * 3600 * NS + 1}):
             with self.subTest(changes=changes):
                 path = self.zip({"info.json": self.info(**changes)})
                 self.refused(lambda: readers.read_eye_info(path), "export.zip", "info.json")
+
+    def test_numbers_with_a_decimal_point_are_cut_to_whole_numbers_as_the_viewer_does(self):
+        found = readers.read_eye_info(self.zip({"info.json": self.info(start_time=1.5e18, duration=2.5)}))
+        self.assertEqual((found.start_ns, found.duration_ns), (1_500_000_000_000_000_000, 2))
+        self.assertIs(type(found.start_ns), int)
+        self.assertIs(type(found.duration_ns), int)
+        day = 24 * 3600 * NS
+        self.assertEqual(readers.read_eye_info(self.zip({"info.json": self.info(duration=day)})).duration_ns, day)
+
+    def frames(self, *times, header="section id,recording id,timestamp [ns]") -> str:
+        return header + "\n" + "".join(f"s,r,{t}\n" for t in times)
+
+    def test_without_a_usable_length_the_last_video_frame_gives_it(self):
+        table = self.frames(self.START, self.START + 40_000_001, self.START + 12 * NS + 3)
+        for duration in (..., None, -1, 0, "9", True, float("nan"), 25 * 3600 * NS):
+            with self.subTest(duration=duration):
+                path = self.zip({"walk/info.json": self.info(duration=duration), "walk/World_Timestamps.CSV": table})
+                found = readers.read_eye_info(path)
+                self.assertEqual((found.start_ns, found.duration_ns), (self.START, 12 * NS + 3))
+        # a length of info.json that can be used wins over the frames
+        self.assertEqual(readers.read_eye_info(self.zip({"info.json": self.info(), "world_timestamps.csv": table})).duration_ns, 90 * NS + 7)
+
+    def test_the_frame_table_may_have_a_mark_at_its_start_rows_without_a_time_and_mac_junk_beside_it(self):
+        table = "\ufeff" + self.frames(self.START + NS, self.START + 2 * NS, "", "not a time") + "\n"
+        path = self.zip({"walk/info.json": self.info(duration=...), "walk/world_timestamps.csv": table,
+                         "__MACOSX/walk/._world_timestamps.csv": "junk", "walk/._world_timestamps.csv": "junk"})
+        self.assertEqual(readers.read_eye_info(path).duration_ns, 2 * NS)
+
+    def test_a_length_from_the_frames_from_nothing_to_one_day(self):
+        for length in (0, 24 * 3600 * NS):
+            path = self.zip({"info.json": self.info(duration=...), "world_timestamps.csv": self.frames(self.START + length)})
+            self.assertEqual(readers.read_eye_info(path).duration_ns, length)
+
+    def test_frame_times_that_cannot_give_a_length_leave_the_same_sentence(self):
+        expected = self.refused(lambda: readers.read_eye_info(self.zip({"info.json": self.info(duration=...)})), "export.zip", "info.json",
+                                "no usable length")
+        late = self.START + 24 * 3600 * NS + 1
+        cases = {"before the start": {"world_timestamps.csv": self.frames(self.START - 1)},
+                 "more than a day": {"world_timestamps.csv": self.frames(late)},
+                 "only a heading": {"world_timestamps.csv": self.frames()},
+                 "empty": {"world_timestamps.csv": ""},
+                 "no time column": {"world_timestamps.csv": self.frames(self.START + NS, header="a,b,time")},
+                 "not text": {"world_timestamps.csv": b"\xff\xfe\x00junk"},
+                 "two tables": {"a/world_timestamps.csv": self.frames(self.START + NS), "b/world_timestamps.csv": self.frames(self.START + NS)}}
+        for case, members in cases.items():
+            with self.subTest(case=case):
+                path = self.zip({"info.json": self.info(duration=...), **members})
+                self.assertEqual(self.refused(lambda: readers.read_eye_info(path), "export.zip"), expected)
+
+    def test_a_damaged_or_far_too_large_frame_table_gives_no_length(self):
+        table = self.frames(*(self.START + i * NS for i in range(1, 50)))
+        path = self.zip({"info.json": self.info(duration=...), "world_timestamps.csv": table})
+        self.assertEqual(readers.read_eye_info(path).duration_ns, 49 * NS)
+        with mock.patch.object(readers, "MAX_FRAMES_BYTES", 100):
+            self.refused(lambda: readers.read_eye_info(path), "export.zip", "no usable length")
+        data = bytearray(path.read_bytes())
+        data[data.index(b"section id") + 3] ^= 0x01                      # the stored bytes no longer match their check sum
+        path.write_bytes(bytes(data))
+        self.refused(lambda: readers.read_eye_info(path), "export.zip", "no usable length")
+
+    def test_the_viewers_own_export_without_a_length_is_accepted(self):
+        made = synthetic.build_export_zip(self.dir / "full.zip", seconds=3, fps=5.0, info_overrides={"duration": None})
+        self.assertEqual(readers.read_eye_info(made["path"]).duration_ns, made["frame_ns"][-1] - made["start_ns"])
 
     def test_broken_exports_give_plain_sentences(self):
         cases = {"not_a_zip.zip": (b"this is not a zip", "zip"), "empty.zip": (b"", "zip")}
@@ -241,6 +308,48 @@ class GpsTests(Folder):
         self.assertEqual((data.first_s, data.last_s), (BASE, BASE + 180))
         self.assertEqual(len(data.seconds), 7)
 
+    def test_zero_zero_is_no_position_in_the_minutes(self):
+        data = self.read([point(MINUTE_0 + "00Z", 10.0, 20.0), point(MINUTE_0 + "01Z", 10.00001, 20.0), point(MINUTE_0 + "02Z", 0, 0),   # synthetic-ok
+                          point(MINUTE_0 + "03Z", 0, 0), point(MINUTE_0 + "04Z", 10.00002, 20.0),                                        # synthetic-ok
+                          point("2031-06-03T08:01:00Z", 0, 0), point("2031-06-03T08:01:01Z", 0, 0),
+                          point("2031-06-03T08:02:00Z", 0.0, 20.0)])                                  # on the equator, but not "no position"
+        self.assertEqual(sorted(data.minutes), [BASE, BASE + 120])                                    # a minute of 0, 0 alone has no position at all
+        first = data.minutes[BASE]
+        self.assertEqual((first["n_fix"], first["lat_median"], first["lon_median"]), (3, 10.00001, 20.0))                         # synthetic-ok
+        self.assertAlmostEqual(first["dist_m"], arc_m(0.00001), places=6)                             # no step to, from or between 0, 0
+        self.assertEqual((data.minutes[BASE + 120]["n_fix"], data.minutes[BASE + 120]["lat_median"]), (1, 0.0))
+        self.assertEqual([s["lat"] for s in data.seconds][2:4], [0.0, 0.0])                           # the seconds keep what the file says
+
+    def test_zero_zero_beside_a_real_position_in_the_same_second_is_left_out(self):
+        """Averaged together they would give a place half-way to 0, 0 where nobody was."""
+        junk = {"ele": 0, "speed": -1.0, "course": 270, "hacc": 9999, "vacc": 8888}
+        data = self.read([point(MINUTE_0 + "00.100Z", 0, 0, **junk), point(MINUTE_0 + "00.900Z", 10.0, 20.0, ele=100, speed=1.0, course=10, hacc=3, vacc=2),
+                          point(MINUTE_0 + "01.100Z", 10.00001, 20.0, speed=1.0), point(MINUTE_0 + "01.900Z", 0.0, 0.0, **junk),          # synthetic-ok
+                          point(MINUTE_0 + "02.100Z", 0, 0, ele=7, speed=-1.0), point(MINUTE_0 + "02.900Z", 0, 0, ele=9)])          # nothing but 0, 0
+        first, second, third = data.seconds
+        self.assertEqual({k: v for k, v in first.items() if k != "course_deg"},
+                         {"t_s": BASE, "lat": 10.0, "lon": 20.0, "ele_m": 100.0, "speed_ms": 1.0, "hacc_m": 3.0, "vacc_m": 2.0, "n_raw": 2})
+        self.assertEqual(first["course_deg"], 10.0)
+        self.assertEqual(second, {"t_s": BASE + 1, "lat": 10.00001, "lon": 20.0, "ele_m": None, "speed_ms": 1.0, "course_deg": None, "hacc_m": None,  # synthetic-ok
+                                  "vacc_m": None, "n_raw": 2})
+        self.assertEqual((third["lat"], third["lon"], third["ele_m"], third["speed_ms"], third["n_raw"]), (0.0, 0.0, 8.0, -1.0, 2))     # as the file says
+        value = data.minutes[BASE]
+        self.assertEqual((value["n_fix"], value["speed_mean_ms"], value["hacc_max_m"]), (2, 1.0, 3.0))
+        self.assertAlmostEqual(value["lat_median"], 10.000005, places=9)                                                          # synthetic-ok
+        self.assertAlmostEqual(value["dist_m"], arc_m(0.00001), places=6)
+
+    def test_every_value_of_a_minute_comes_from_its_seconds_with_a_position(self):
+        """What a phone writes beside "no position" (0, 0) or beside half a position (a speed of -1, a huge uncertainty) belongs to no place."""
+        junk = {"ele": 0, "speed": -1.0, "course": 270, "hacc": 9999, "vacc": 8888}
+        data = self.read([point(MINUTE_0 + "00Z", 10.0, 20.0, ele=100, speed=1.0, course=10, hacc=3, vacc=2),
+                          point(MINUTE_0 + "01Z", 0, 0, **junk), point(MINUTE_0 + "02Z", None, None, **junk),
+                          point(MINUTE_0 + "03Z", 10.00001, 20.0, ele=104, speed=0.25, course=30, hacc=5, vacc=4)])          # synthetic-ok
+        value = data.minutes[BASE]
+        self.assertEqual((value["n_fix"], value["speed_mean_ms"], value["moving_frac"], value["hacc_max_m"], value["vacc_max_m"], value["ele_mean_m"]),
+                         (2, 0.625, 0.5, 5.0, 4.0, 102.0))
+        self.assertAlmostEqual(value["course_mean_deg"], 20.0, places=9)
+        self.assertEqual([s["speed_ms"] for s in data.seconds], [1.0, -1.0, -1.0, 0.25])                  # the seconds keep what the file says
+
     def test_an_odd_count_takes_the_middle_value_and_the_course_of_a_minute_is_circular(self):
         data = self.read([point(MINUTE_0 + "00Z", 10.3, 20.1, course=300), point(MINUTE_0 + "01Z", 10.1, 20.3, course=20),
                           point(MINUTE_0 + "02Z", 10.2, 20.2)])
@@ -285,6 +394,24 @@ class GpsTests(Folder):
 
     def test_a_track_without_points_is_empty(self):
         self.assertEqual(self.read([]), GpsData())
+        self.assertEqual(self.read([]).zoneless, 0)
+
+    def test_points_without_a_time_zone_are_counted_and_still_read_as_world_time(self):
+        written = ["2031-06-03T08:00:00Z", "2031-06-03T08:00:01z", "2031-06-03T10:00:02+02:00", "2031-06-03T02:30:03-05:30", "2031-06-03T10:00:04+0200",
+                   "2031-06-03T09:00:05+01", "2031-06-03T08:00:06", "2031-06-03T08:00:07.250", " 2031-06-03T08:00:08 ", "2031-06-03 08:00:09"]
+        data = self.read([point(time) for time in written])
+        self.assertEqual([s["t_s"] for s in data.seconds], [BASE + i for i in range(10)])      # the four without a zone are taken as UTC
+        self.assertEqual(data.zoneless, 4)
+
+    def test_every_point_without_a_zone_counts_also_in_one_second_and_without_a_position(self):
+        data = self.read([point(MINUTE_0 + "00.100"), point(MINUTE_0 + "00.900"), point(MINUTE_0 + "01", None, None), point(MINUTE_0 + "02Z")], offset_s=-60)
+        self.assertEqual((data.zoneless, [s["t_s"] for s in data.seconds]), (3, [BASE - 60, BASE - 59, BASE - 58]))
+
+    def test_a_track_of_the_synthetic_builder_names_its_zone(self):
+        for offset_min in (0, 120, -90):
+            with self.subTest(offset_min=offset_min):
+                data = readers.read_gps(self.write("walk.gpx", synthetic.build_gpx(seconds=70, tz_offset_min=offset_min)))
+                self.assertEqual((data.zoneless, len(data.seconds)), (0, 71))
 
     def test_a_prefixed_namespace_is_the_same_file(self):
         text = ('<g:gpx xmlns:g="http://www.topografix.com/GPX/1/1"><g:trk><g:trkseg><g:trkpt lat="10.5" lon="20.5"><g:time>2031-06-03T08:00:00Z</g:time>'

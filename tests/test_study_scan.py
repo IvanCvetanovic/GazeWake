@@ -21,7 +21,7 @@ for _folder in (str(ROOT), str(ROOT / "tests")):
 
 import study_synthetic as ss  # noqa: E402
 from gazewake_qt import study_checks as checks  # noqa: E402
-from gazewake_qt import study_scan  # noqa: E402
+from gazewake_qt import study_corrections, study_scan  # noqa: E402
 from gazewake_qt.study_model import SOURCES, AirData, GpsData, Span, StudyError, StudySettings, WristData  # noqa: E402
 
 D1, D2 = "2031-03-04", "2031-03-05"
@@ -1025,6 +1025,208 @@ class Words(StudyCase):
                     self.assertEqual(suggestion % 3600, 0)
                     self.assertIn(f"{abs(suggestion) // 3600} hour", text)
                     self.assertIn("later" if suggestion > 0 else "earlier", text)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- time corrections
+class Corrections(StudyCase):
+    NOW = at("12:00", "2031-03-06")
+
+    def add(self, source: str, pid: str | None, shift_s: int, day: str = D1, reason: str = "The clock was wrong"):
+        return study_corrections.add(self.root, source, day, pid, shift_s, reason, now=self.NOW)
+
+    def corrected(self, info) -> dict:
+        """(participant, source) -> the texts of its CORRECTED notes."""
+        out: dict = {}
+        for p in info.participants:
+            for f in p.findings:
+                if f.code == "CORRECTED":
+                    self.assertEqual((f.severity, f.suggestion_s), ("note", None))
+                    out.setdefault((p.pid, f.source), []).append(f.text)
+        return out
+
+    def test_a_gps_track_moved_back_to_its_true_time(self):
+        built = self.build(two(gps_shift_s=7200))
+        before = self.scan()
+        self.assertEqual({f.code for f in one(before, "P01").findings}, {"EYE_NO_OVERLAP", "GPS_SHIFT", "WRIST_LITTLE", "AIR_ELSEWHERE"})
+        self.assertEqual((before.corrections, one(before, "P01").walk.start_s), ([], at("12:00")))
+        made = self.add("gps", "P01", -7200, reason="The phone was set to the wrong zone")
+        info = self.scan()
+        truth = built.person("P01")
+        self.assertEqual(info.corrections, [made])
+        self.assertEqual(findings(info), {("P01", "CORRECTED", "gps", None)})
+        self.assertEqual((info.findings, not_ok(info), {p.status for p in info.participants}), ([], {}, {"ok"}))
+        p = one(info, "P01")
+        self.assertEqual(p.walk, Span(truth.start_s, truth.end_s, "walk"))
+        self.assertEqual(p.sources["gps"].spans, [Span(truth.start_s, truth.end_s)])
+        self.assertEqual(p.sources["gps"].detail, "Recorded 10:00 to 10:14 (14 min).")
+        self.assertEqual(finding(p, "CORRECTED").text, "The times of the phone GPS are corrected: moved 2 hours earlier (reason given: The phone was set to "
+                         "the wrong zone). The files are not changed.")
+
+    def test_the_eye_tracker_is_never_moved(self):
+        built = self.build(day_of(eye_shift_s=3600))
+        eye = one(self.scan(), "P01").sources["eye"]
+        for source, pid in (("gps", "P01"), ("wrist", "P01"), ("air", None)):
+            self.add(source, pid, 3600)
+        after = one(self.scan(), "P01").sources["eye"]
+        self.assertEqual((after.spans, eye.spans), ([Span(*built.person("P01").eye)], [Span(*built.person("P01").eye)]))
+
+    def test_a_wristband_moved_back(self):
+        built = self.build(two(wrist_shift_s=7200))
+        self.add("wrist", "P01", -7200)
+        info = self.scan()
+        truth = built.person("P01")
+        self.assertEqual(findings(info), {("P01", "CORRECTED", "wrist", None)})
+        self.assertEqual(not_ok(info), {})
+        first, end = truth.wrist[0] - 7200, truth.wrist[1] - 7200
+        self.assertEqual(one(info, "P01").sources["wrist"].spans, [Span(first, end, "data"), Span(first, end, "worn")])
+        self.assertEqual(self.corrected(info)[("P01", "wrist")], ["The times of the wristband are corrected: moved 2 hours earlier (reason given: The clock "
+                                                                  "was wrong). The files are not changed."])
+        self.assertEqual(one(info, "P02").sources["wrist"].spans[0], Span(*built.person("P02").wrist, "data"))
+
+    def test_the_air_sensor_of_a_day_is_corrected_for_everyone_of_that_day(self):
+        days = [ss.Day(ss.DAY1, [ss.Person("P01", "10:00"), ss.Person("P02", "13:30")], air_clock_error_s=7200), ss.Day(ss.DAY2, [ss.Person("P03", "09:00")])]
+        self.build(days)
+        self.assertEqual({f.code for p in self.scan().participants for f in p.findings}, {"AIR_CLOCK"})
+        self.add("air", None, -7200, reason="Set to summer time")
+        info = self.scan()
+        self.assertEqual(findings(info), {("P01", "CORRECTED", "air", None), ("P02", "CORRECTED", "air", None)})
+        self.assertEqual((info.findings, not_ok(info)), ([], {}))
+        text = ("The times of the air sensor file of 4 Mar 2031 are corrected: moved 2 hours earlier (reason given: Set to summer time). The files are not "
+                "changed.")
+        self.assertEqual(self.corrected(info), {("P01", "air"): [text], ("P02", "air"): [text]})
+        for pid in ("P01", "P02"):
+            self.assertEqual(one(info, pid).sources["air"].spans, [Span(at("06:00"), at("18:00"))])
+        self.assertEqual(one(info, "P03").sources["air"].spans, [Span(at("06:00", D2), at("18:00", D2))])
+
+    def test_corrections_add_up_and_each_is_named(self):
+        built = self.build(two(gps_shift_s=5400))
+        self.add("gps", "P01", -3600, reason="first")
+        self.add("gps", "P01", -1800, reason="second")
+        info = self.scan()
+        self.assertEqual(one(info, "P01").walk.start_s, built.person("P01").start_s)
+        self.assertEqual([f.code for f in one(info, "P01").findings], ["CORRECTED", "CORRECTED"])
+        first, second = self.corrected(info)[("P01", "gps")]
+        self.assertIn("moved 1 hour earlier (reason given: first)", first)
+        self.assertIn("moved 30 minutes earlier (reason given: second)", second)
+
+    def test_a_correction_that_was_taken_back_counts_for_nothing(self):
+        self.build(two())
+        gone = self.add("gps", "P01", -7200)
+        kept = self.add("wrist", "P02", 45)
+        study_corrections.remove(self.root, gone.id, now=self.NOW)
+        info = self.scan()
+        self.assertEqual(info.corrections, [kept])
+        self.assertEqual(findings(info), {("P02", "CORRECTED", "wrist", None)})
+        self.assertIn("moved 45 seconds later", self.corrected(info)[("P02", "wrist")][0])
+        self.assertEqual(one(info, "P01").walk.start_s, at("10:00"))
+
+    def test_a_correction_without_a_file_to_move_is_still_noted(self):
+        self.build(day_of({"air": None}, wrist="none"))
+        self.add("wrist", "P01", 5400)
+        self.add("air", None, -90)
+        info = self.scan()
+        self.assertEqual(findings(info), {("P01", "WRIST_MISSING", "wrist", None), ("P01", "AIR_MISSING", "air", None),
+                                          ("P01", "CORRECTED", "wrist", None), ("P01", "CORRECTED", "air", None)})
+        self.assertEqual(info.findings, [])
+        self.assertEqual(not_ok(info), {("P01", "wrist"): "missing", ("P01", "air"): "missing"})
+        self.assertIn("moved 1 hour 30 minutes later", self.corrected(info)[("P01", "wrist")][0])
+        self.assertIn("moved 1 minute 30 seconds earlier", self.corrected(info)[("P01", "air")][0])
+
+    def test_a_correction_that_concerns_nobody_is_named_for_the_study(self):
+        built = self.build()                                                    # P01 and P02 on 4 March, P03 on 5 March
+        (built.data / "310306").mkdir()                                         # a day without participants
+        self.add("gps", "P09", 60)
+        self.add("wrist", "P03", -60)                                           # P03 walked on the other day
+        self.add("air", None, 3600, day="2031-03-06")
+        self.add("air", None, 3600, day="2031-04-01")
+        info = self.scan()
+        self.assertEqual(findings(info), set())
+        self.assertEqual(not_ok(info), {})
+        self.assertEqual([(f.code, f.severity, f.source, f.suggestion_s) for f in info.findings],
+                         [("CORRECTION_UNUSED", "check", source, None) for source in ("gps", "wrist", "air", "air")])
+        texts = [f.text for f in info.findings]
+        for text, words in zip(texts, (("phone GPS of P09 on 4 Mar 2031", "1 minute later"), ("wristband of P03 on 4 Mar 2031", "1 minute earlier"),
+                                       ("air sensor file of 6 Mar 2031", "1 hour later"), ("air sensor file of 1 Apr 2031", "1 hour later"))):
+            for word in (*words, "changes nothing", "take the correction back"):
+                self.assertIn(word, text)
+
+    def test_every_reader_gets_the_shift_of_its_source(self):
+        self.build()
+        self.add("gps", "P01", 11)
+        self.add("wrist", "P02", 22)
+        self.add("air", None, 33, day=D2)
+        asked: dict = {}
+        for name in READERS:
+            original = getattr(study_scan.study_readers, name)
+
+            def reader(*args, _name=name, _original=original):
+                asked.setdefault(_name, []).append(args[1:])
+                return _original(*args)
+
+            patch = mock.patch.object(study_scan.study_readers, name, reader)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.scan()
+        self.assertEqual(asked["read_gps"], [(11,), (0,), (0,)])
+        self.assertEqual(asked["read_wrist"], [(-60, 0), (-60, 22), (-60, 0)])
+        self.assertEqual(asked["read_air"], [("Europe/Vienna", 90, 0), ("Europe/Vienna", 90, 33)])
+        self.assertEqual(asked["read_eye_info"], [(), (), ()])
+
+    def test_a_broken_file_of_corrections_stops_the_reading(self):
+        self.build(day_of())
+        for text in ("{", '{"version": 2, "corrections": []}', '{"version": 1, "corrections": [{}]}'):
+            with self.subTest(text):
+                self.write("_gazewake/corrections.json", text)
+                with self.assertRaises(StudyError) as caught:
+                    self.scan()
+                self.assertIn("left untouched", str(caught.exception))
+                self.assertNotIn(str(self.tmp), str(caught.exception))
+
+    def test_the_sentences_about_corrections_are_plain(self):
+        self.build(two())
+        self.add("gps", "P01", -3600)
+        self.add("air", None, 61)
+        self.add("wrist", "P07", 3600)
+        self.add("air", None, -3600, day=D2)
+        info = self.scan()
+        texts = [f.text for f in info.findings] + [f.text for p in info.participants for f in p.findings if f.code == "CORRECTED"]
+        self.assertEqual(len(texts), 5)
+        for text in texts:
+            self.assertTrue(text.isascii() and text.endswith("."), text)
+            for jargon in ("UTC", "offset", "JSON", "timestamp", "None", "Error", "\\"):
+                self.assertNotIn(jargon, text)
+
+
+class GpsWithoutAZone(StudyCase):
+    TEXT = ("The times in this GPS file carry no time zone, so they were read as world time (UTC). If the phone wrote local time, the track may be shifted by "
+            "a few hours.")
+
+    def strip_zone(self, path: Path, how_many: int = -1) -> None:
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("Z</time>", text)
+        path.write_text(text.replace("Z</time>", "</time>", how_many), encoding="utf-8")
+
+    def test_a_note_and_the_times_are_read_as_world_time(self):
+        for how_many in (-1, 1):                                                 # every point, or only one
+            with self.subTest(how_many=how_many):
+                self.fresh()
+                truth = self.build(two()).person("P01")
+                self.strip_zone(truth.gpx_path, how_many)
+                info = self.scan()
+                self.assertEqual(findings(info), {("P01", "GPS_NO_ZONE", "gps", None)})
+                p = one(info, "P01")
+                self.assertEqual((finding(p, "GPS_NO_ZONE").severity, finding(p, "GPS_NO_ZONE").text), ("note", self.TEXT))
+                self.assertEqual((p.status, p.sources["gps"].status, p.walk), ("ok", "ok", Span(truth.start_s, truth.end_s, "walk")))
+
+    def test_local_times_without_a_zone_show_up_as_a_shift_that_can_be_corrected(self):
+        truth = self.build(two(gps_shift_s=3600)).person("P01")                 # the phone wrote Vienna time, one hour ahead
+        self.strip_zone(truth.gpx_path)
+        codes = {f.code for f in one(self.scan(), "P01").findings}
+        self.assertLessEqual({"GPS_NO_ZONE", "GPS_SHIFT"}, codes)
+        study_corrections.add(self.root, "gps", D1, "P01", -3600, "local time", now=0)
+        p = one(self.scan(), "P01")
+        self.assertEqual(sorted(f.code for f in p.findings), ["CORRECTED", "GPS_NO_ZONE"])
+        self.assertEqual(p.walk, Span(truth.start_s, truth.end_s, "walk"))
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------- the rules, alone

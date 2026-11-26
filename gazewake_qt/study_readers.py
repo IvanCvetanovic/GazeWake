@@ -1,7 +1,8 @@
 """Readers for the data files of a study folder: the eye-tracker export, the phone GPS track (GPX 1.1), the wristband tables, the air-sensor table and the
 weather-station tables. No Qt, standard library only. What the readers return is described in study_model.
 
-    read_eye_info(zip_path)                                             -> EyeInfo       reads info.json inside the zip, nothing else
+    read_eye_info(zip_path)                                             -> EyeInfo       reads info.json inside the zip, nothing else (the frame
+                                                                                       times too when info.json gives no usable length)
     read_gps(gpx_path, offset_s=0)                                      -> GpsData       one row per second, one summary per minute
     read_wrist(folder_or_files, label_offset_s, offset_s=0)             -> WristData     the streams joined per minute, with the wearing and heart-rate flags
     read_air(csv_path, tz, warmup_min, offset_s=0)                      -> AirData       local clock times turned into UTC, with the status and warm-up flags
@@ -37,6 +38,7 @@ MAX_GPX_BYTES = 50 * 1024 * 1024
 MAX_TABLE_BYTES = 100 * 1024 * 1024                      # one wristband, air-sensor or weather table (a day of minutes is far below 1 MB)
 MAX_START_NS = 4_102_444_800 * NS                        # 1 January 2100: a later start time is not a time stamp in nanoseconds
 MAX_DURATION_NS = 24 * 3600 * NS                         # no recording is longer
+MAX_FRAMES_BYTES = 1 << 30                               # world_timestamps.csv (4 hours at 30 frames a second are a few tens of MB)
 
 
 # ------------------------------------------------------------------------------------------------------------------ files and cells
@@ -150,8 +152,43 @@ def _whole(cell: str, name: str, what: str, line: int, column: str) -> int | Non
 
 
 # ------------------------------------------------------------------------------------------------------------------ eye tracker
+_FRAME_TIME = re.compile(r"[0-9]{1,19}")
+
+
+def _above_zero(value) -> bool:
+    """A number of info.json that can be a time or a length: a whole or a finite number above 0 (true and false are not numbers here)."""
+    return (type(value) is int or (type(value) is float and math.isfinite(value))) and value > 0
+
+
+def _length_from_frames(path: str, start_ns: int) -> int | None:
+    """The last time of world_timestamps.csv (the video frames) minus the start of the recording; None when the export has no such table, it cannot be
+    read, or the length would be negative or more than a day. The table is read as a stream: only the last time is kept."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            found = [m for m in zf.infolist() if not m.is_dir() and not library.is_archive_junk(m.filename)
+                     and m.filename.replace("\\", "/").rsplit("/", 1)[-1].lower() == "world_timestamps.csv"]
+            if len(found) != 1 or found[0].flag_bits & 0x1 or found[0].file_size > MAX_FRAMES_BYTES:
+                return None
+            last = column = None
+            with zf.open(found[0]) as member:                                # never gives more than the size the zip states, which was just checked
+                for cells in csv.reader(io.TextIOWrapper(member, encoding="utf-8-sig", newline="")):
+                    if column is None:
+                        column = [c.strip().lower() for c in cells].index("timestamp [ns]")
+                    elif column < len(cells) and _FRAME_TIME.fullmatch(cells[column].strip()):
+                        last = int(cells[column])                            # a row without a readable time is passed over, as the viewer does
+    except MemoryError:
+        raise
+    except Exception:                                                        # a damaged zip or table, or a table without that column
+        return None
+    if last is None or not 0 <= last - start_ns <= MAX_DURATION_NS:
+        return None
+    return last - start_ns
+
+
 def read_eye_info(zip_path) -> EyeInfo:
-    """The recording id, start and length from info.json of an eye-tracker export. The video and every other member stay unread."""
+    """The recording id, start and length from info.json of an eye-tracker export. As in the viewer, a start time written with a decimal point is cut to a
+    whole number, and when info.json has no usable length, the length is the time of the last video frame (world_timestamps.csv) after the start. The video
+    is never read."""
     what = "eye-tracker export"
     name = _name(zip_path)
     path = _check_file(zip_path, what)
@@ -183,12 +220,16 @@ def read_eye_info(zip_path) -> EyeInfo:
     if not isinstance(info, dict):
         raise broken
     start, duration = info.get("start_time"), info.get("duration")
-    if type(start) is not int or not 0 < start < MAX_START_NS:
+    if not _above_zero(start) or not start < MAX_START_NS:
         raise ReaderError(f"The recording information (info.json) in the {what} {name} has no usable start time, so the recording cannot be placed in time.")
-    if type(duration) is not int or not 0 <= duration <= MAX_DURATION_NS:
+    start = int(start)
+    length = int(duration) if _above_zero(duration) else None
+    if length is None or length > MAX_DURATION_NS:
+        length = _length_from_frames(path, start)
+    if length is None:
         raise ReaderError(f"The recording information (info.json) in the {what} {name} has no usable length of the recording.")
     recording_id = str(info.get("recording_id") or "")
-    return EyeInfo(recording_id=recording_id if recording_id.strip() else "", start_ns=start, duration_ns=duration)
+    return EyeInfo(recording_id=recording_id if recording_id.strip() else "", start_ns=start, duration_ns=length)
 
 
 # ------------------------------------------------------------------------------------------------------------------ phone GPS
@@ -198,6 +239,7 @@ MAX_STEP_SPEED_MS = 4.0                                  # a faster step between
 MOVING_SPEED_MS = 0.5
 _HUGE = 1e12                                             # no elevation, speed, direction or accuracy is that large: such text is no value
 _UNSAFE = re.compile(rb"<!(?:doctype|entity)", re.IGNORECASE)
+_ZONE_AT_END = re.compile(r"(?:[Zz]|[+-]\d{2}(?::?\d{2})?)$")                # Z or +hh:mm (also written +hhmm or +hh): the time says its zone
 _EXTENSION_VALUES = {f"{GPX_NS} speed": "speed", f"{GPX_NS} course": "course", f"{GPX_NS} hAcc": "hacc", f"{GPX_NS} vAcc": "vacc"}
 _POINT_VALUES = {f"{GPX_NS} time": "time", f"{GPX_NS} ele": "ele"}
 _PER_SECOND = ("lat", "lon", "ele", "speed", "course", "hacc", "vacc")
@@ -216,19 +258,22 @@ def _doctype(name: str) -> ReaderError:
                        "not opened. Export the track again from the phone app.")
 
 
-def _parse_gpx(data: bytes, name: str, offset_s: int) -> dict:
-    """second -> [lat values, lon values, ele, speed, course, hacc, vacc, number of points], from every track point of the file."""
+def _parse_gpx(data: bytes, name: str, offset_s: int) -> tuple[dict, int]:
+    """(second -> [lat values, lon values, ele, speed, course, hacc, vacc, number of points], the number of points whose time has no time zone), from every
+    track point of the file."""
     if b"\0" in data or data.startswith((b"\xff\xfe", b"\xfe\xff")):
         raise ReaderError(f"The GPS file {name} is not saved as plain text in the usual format (UTF-8). Export the track again.")
     if _UNSAFE.search(data):                                                 # checked on the bytes first, and again by the parser below
         raise _doctype(name)
     seconds: dict = {}
-    depth = count = 0
+    nowhere: dict = {}                                                       # the same for the points at 0, 0: what a phone writes when it has no position
+    depth = count = zoneless = 0
     point = field = None                                                     # the track point being read; (name, depth) of the value being read
     point_depth = extensions_depth = 0
     text: list[str] = []
 
     def finish_point(values: dict) -> None:
+        nonlocal zoneless
         when = values.get("time")
         if not when:
             raise ReaderError(f"The GPS file {name} has a track point without a time (point number {count}), so the track cannot be placed in time.")
@@ -236,13 +281,16 @@ def _parse_gpx(data: bytes, name: str, offset_s: int) -> dict:
             ns = timeutil.iso_to_ns(when, assume_utc=True)
         except (ValueError, OverflowError):
             raise ReaderError(f"The GPS file {name} has a track point with a time that cannot be read (point number {count}).") from None
+        if not _ZONE_AT_END.search(when.strip()):
+            zoneless += 1                                                    # read as world time (UTC), and counted so that the person can be told
         lat, lon = _gpx_value(values.get("lat")), _gpx_value(values.get("lon"))
         if lat is None or lon is None or not -90.0 <= lat <= 90.0 or not -180.0 <= lon <= 180.0:
             lat = lon = None                                                 # half a position is no position
         second = ns // NS + offset_s
-        entry = seconds.get(second)
+        kept = nowhere if lat == 0 and lon == 0 else seconds
+        entry = kept.get(second)
         if entry is None:
-            entry = seconds[second] = [[] for _ in _PER_SECOND] + [0]
+            entry = kept[second] = [[] for _ in _PER_SECOND] + [0]
         for i, value in enumerate((lat, lon, *(_gpx_value(values.get(key)) for key in _PER_SECOND[2:]))):
             if value is not None:
                 entry[i].append(value)
@@ -298,7 +346,16 @@ def _parse_gpx(data: bytes, name: str, offset_s: int) -> dict:
         raise ReaderError(f"The GPS file {name} is broken near line {e.lineno}. Check that it was copied completely, or export the track again.") from None
     except (ValueError, LookupError):                                        # a text encoding that the XML reader does not know
         raise ReaderError(f"The GPS file {name} uses a text encoding that cannot be read. Export the track again.") from None
-    return seconds
+    for second, other in nowhere.items():
+        entry = seconds.get(second)
+        if entry is None:
+            seconds[second] = other                                          # nothing but 0, 0: the second keeps what the file says
+            continue
+        if not entry[0]:                                                     # no real position in this second either
+            for mine, theirs in zip(entry[:-1], other[:-1]):
+                mine.extend(theirs)
+        entry[-1] += other[-1]                                               # beside a real position a point at 0, 0 is only counted: no half-way place
+    return seconds, zoneless
 
 
 def _mean(values: list) -> float | None:
@@ -330,29 +387,32 @@ def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
 
 
+def _placed(row: dict) -> bool:
+    """Does this second have a position? 0, 0 is what a phone writes when it has none."""
+    return row["lat"] is not None and not (row["lat"] == 0 and row["lon"] == 0)
+
+
 def _gps_minutes(seconds: list) -> dict:
     grouped: dict = {}                                                       # minute start -> [(second row, step in metres, moving)]
     previous = None
     for row in seconds:
         step = None
-        if previous is not None and row["lat"] is not None and previous["lat"] is not None:
+        if previous is not None and _placed(row) and _placed(previous):
             distance = _haversine_m(previous["lat"], previous["lon"], row["lat"], row["lon"])
             if distance / (row["t_s"] - previous["t_s"]) <= MAX_STEP_SPEED_MS:
                 step = distance
-        speed = row["speed_ms"]
-        moving = None if speed is None else 1.0 if speed > MOVING_SPEED_MS else 0.0
-        grouped.setdefault(row["t_s"] - row["t_s"] % 60, []).append((row, step, moving))
+        if _placed(row):                                  # what stands beside "no position" belongs to no place: it gives the minute nothing
+            speed = row["speed_ms"]
+            moving = None if speed is None else 1.0 if speed > MOVING_SPEED_MS else 0.0
+            grouped.setdefault(row["t_s"] - row["t_s"] % 60, []).append((row, step, moving))
         previous = row
     minutes = {}
     for minute, items in grouped.items():
         def column(key):
             return [row[key] for row, _, _ in items if row[key] is not None]
-        lats = column("lat")
-        if not lats:
-            continue
         steps = [step for _, step, _ in items if step is not None]
-        minutes[minute] = {"lat_median": _median(lats), "lon_median": _median(column("lon")), "speed_mean_ms": _mean(column("speed_ms")),
-                           "dist_m": math.fsum(steps) if steps else None, "n_fix": len(lats),
+        minutes[minute] = {"lat_median": _median(column("lat")), "lon_median": _median(column("lon")),
+                           "speed_mean_ms": _mean(column("speed_ms")), "dist_m": math.fsum(steps) if steps else None, "n_fix": len(items),
                            "moving_frac": _mean([m for _, _, m in items if m is not None]), "hacc_max_m": max(column("hacc_m"), default=None),
                            "ele_mean_m": _mean(column("ele_m")), "vacc_max_m": max(column("vacc_m"), default=None),
                            "course_mean_deg": _circular_mean_deg(column("course_deg"))}
@@ -360,16 +420,17 @@ def _gps_minutes(seconds: list) -> dict:
 
 
 def read_gps(gpx_path, offset_s: int = 0) -> GpsData:
-    """A GPX 1.1 track, one row per second and one summary per minute. A track without any point gives an empty GpsData (first_s and last_s are None)."""
+    """A GPX 1.1 track, one row per second and one summary per minute. A track without any point gives an empty GpsData (first_s and last_s are None).
+    0, 0 is no position: such a point gives values only to a second without a real position, and a second at 0, 0 gives its minute nothing."""
     name = _name(gpx_path)
-    raw = _parse_gpx(_read_bytes(gpx_path, "GPS file", MAX_GPX_BYTES), name, int(offset_s))
+    raw, zoneless = _parse_gpx(_read_bytes(gpx_path, "GPS file", MAX_GPX_BYTES), name, int(offset_s))
     seconds = []
     for second in sorted(raw):
         lat, lon, ele, speed, course, hacc, vacc, n = raw[second]
         seconds.append({"t_s": second, "lat": _mean(lat), "lon": _mean(lon), "ele_m": _mean(ele), "speed_ms": _mean(speed),
                         "course_deg": _circular_mean_deg(course), "hacc_m": _mean(hacc), "vacc_m": _mean(vacc), "n_raw": n})
     return GpsData(seconds=seconds, minutes=_gps_minutes(seconds), first_s=seconds[0]["t_s"] if seconds else None,
-                   last_s=seconds[-1]["t_s"] if seconds else None)
+                   last_s=seconds[-1]["t_s"] if seconds else None, zoneless=zoneless)
 
 
 # ------------------------------------------------------------------------------------------------------------------ wristband

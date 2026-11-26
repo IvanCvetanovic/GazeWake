@@ -4,6 +4,10 @@ found. Everything is only read; nothing is ever written. No Qt, standard library
     info = scan_study(folder, progress=None, cancelled=None)      -> study_model.StudyInfo       StudyError: the folder cannot be used
     settings = load_settings(chosen, data_folder)                 -> study_model.StudySettings
 
+TIME CORRECTIONS (study_corrections) in force are added to the GPS, wristband and air-sensor times while the files are read, never to the eye tracker's, so
+that everything the scan says is about the corrected data. Every participant concerned gets a note for each correction, and a correction that concerns nobody
+is named for the study.
+
 THE LAYOUT
     <chosen folder>/ ... /<data folder>/<day>/<participant>/<source folders>     and     <day>/<air sensor folder>/*.csv
     data folder    the folder that holds the day folders: the chosen one, else one up to two levels below it; of several, the one whose name ends in "data"
@@ -31,8 +35,8 @@ from dataclasses import dataclass, field
 from gazewake import localpath, timeutil
 
 from . import study_checks as checks
-from . import study_readers
-from .study_model import SOURCES, Finding, ParticipantInfo, ReaderError, SourceInfo, StudyError, StudyInfo, StudySettings
+from . import study_corrections, study_readers
+from .study_model import SOURCES, Finding, ParticipantInfo, ReaderError, SourceInfo, StudyError, StudyInfo, StudySettings, offsets_for
 
 __all__ = ["scan_study", "load_settings", "StudyCancelled", "find_data_folder", "is_left_out", "day_of_folder", "participant_of_folder", "source_of_folder",
            "is_air_folder"]
@@ -58,6 +62,8 @@ _NO_FILE = {"eye": "No .zip file of the eye tracker was found.", "gps": "No GPS 
 _NO_DATA_FOLDER = ("No study data was found in this folder. A study has one folder for each day, named with six digits (year, month, day, for example 310304), "
                    "with one folder for each participant (P01, P02, ...) in it. Those day folders must lie in the folder you choose, or at most two folders "
                    "below it.")
+_NO_ZONE = ("The times in this GPS file carry no time zone, so they were read as world time (UTC). If the phone wrote local time, the track may be shifted by "
+            "a few hours.")
 
 
 class StudyCancelled(Exception):
@@ -635,10 +641,34 @@ def _span_words(spans: list, tz: str, day: str) -> str:
     return checks.range_text(spans[0].start_s, max(s.end_s for s in spans), tz, day)
 
 
-def _read_participant(scan: _Scan, person: _Person, air: tuple, weather: _Weather, settings: StudySettings) -> tuple:
-    """Fill in the participant's sources, walk and findings. `air` is (_Found, AirData or None, sentence) of the day. Returns (eye recording id, wristband id)."""
+def _concerns(correction, pid: str, day: str) -> bool:
+    """Does a correction move times of this participant on this day? One of the air sensor moves those of everyone on its day."""
+    return correction.day == day and (correction.source == "air" or correction.pid == pid)
+
+
+def _corrected_finding(c) -> Finding:
+    what = f"air sensor file of {checks.date_text(c.day)}" if c.source == "air" else study_corrections.DEVICE_WORDS[c.source]
+    return Finding("note", "CORRECTED", f"The times of the {what} are corrected: moved {study_corrections.shift_text(c.shift_s)} (reason given: {c.reason}). "
+                   "The files are not changed.", c.source)
+
+
+def _unused_finding(c) -> Finding:
+    moved = f"(moved {study_corrections.shift_text(c.shift_s)})"
+    if c.source == "air":
+        text = (f"A time correction of the air sensor file of {checks.date_text(c.day)} {moved} concerns no day of this study that has participants, so it "
+                "changes nothing. Check the day, or take the correction back.")
+    else:
+        text = (f"A time correction of the {study_corrections.DEVICE_WORDS[c.source]} of {c.pid} on {checks.date_text(c.day)} {moved} fits no participant "
+                "folder of this study, so it changes nothing. Check the participant number and the day, or take the correction back.")
+    return Finding("check", "CORRECTION_UNUSED", text, c.source)
+
+
+def _read_participant(scan: _Scan, person: _Person, air: tuple, weather: _Weather, settings: StudySettings, corrections: list) -> tuple:
+    """Fill in the participant's sources, walk and findings. `air` is (_Found, AirData or None, sentence) of the day, `corrections` are those in force.
+    Returns (eye recording id, wristband id)."""
     info, tz, day = person.info, settings.local_tz, person.info.day
     day_start, day_end = checks.day_bounds(day, tz)
+    offsets = offsets_for(corrections, info.pid, day)
     states = {source: _State(SourceInfo(source, "ok")) for source in SOURCES}
     results: dict = {}
 
@@ -676,14 +706,17 @@ def _read_participant(scan: _Scan, person: _Person, air: tuple, weather: _Weathe
 
     # ---- GPS
     def gps_reader(files):
-        fixes = checks.gps_fixes(study_readers.read_gps(files[0]))
-        return fixes, checks.gps_spans(fixes), checks.walk_of(fixes), checks.check_gps(fixes, tz, day)
+        data = study_readers.read_gps(files[0], offsets["gps"])
+        fixes = checks.gps_fixes(data)
+        return fixes, checks.gps_spans(fixes), checks.walk_of(fixes), checks.check_gps(fixes, tz, day), data.zoneless
 
     gps = read("gps", "the GPS track", gps_reader)
     fixes = []
     if gps is not None:
-        fixes, spans, info.walk, found = gps
+        fixes, spans, info.walk, found, zoneless = gps
         info.findings.extend(found)
+        if zoneless:
+            info.findings.append(Finding("note", "GPS_NO_ZONE", _NO_ZONE, "gps"))
         states["gps"].info.spans = spans
         if spans:
             breaks = len(spans) - 1
@@ -695,7 +728,7 @@ def _read_participant(scan: _Scan, person: _Person, air: tuple, weather: _Weathe
 
     # ---- wristband
     def wrist_reader(files):
-        data = study_readers.read_wrist(files, settings.wrist_label_offset_s)
+        data = study_readers.read_wrist(files, settings.wrist_label_offset_s, offsets["wrist"])
         return data, checks.wrist_spans(data)
 
     wrist = read("wrist", "the wristband tables", wrist_reader)
@@ -754,6 +787,7 @@ def _read_participant(scan: _Scan, person: _Person, air: tuple, weather: _Weathe
         except Exception as e:                                               # noqa: BLE001 - values that no check foresaw never stop the reading
             info.findings.append(Finding("problem", "CHECK_FAILED", "The times of this participant's data could not be compared because of an unexpected "
                                          f"error ({type(e).__name__})."))
+    info.findings.extend(_corrected_finding(c) for c in corrections if _concerns(c, info.pid, day))
 
     info.sources = {source: states[source].info for source in SOURCES}
     person.states, person.fixes = states, fixes
@@ -794,11 +828,12 @@ def _database(root: str, candidates: list, participants: list) -> str | None:
 
 def scan_study(folder, progress=None, cancelled=None) -> StudyInfo:
     """Read a study folder. `progress(fraction 0..1, sentence)` is told how far the reading is; `cancelled()` is asked between files and, when it answers True,
-    StudyCancelled is raised. StudyError for a folder (or settings) that cannot be used. A file that cannot be read never raises: the participant gets a finding
-    with the reason and the source the status "problem". Nothing is written anywhere."""
+    StudyCancelled is raised. StudyError for a folder (or settings, or a file of time corrections) that cannot be used. A data file that cannot be read never
+    raises: the participant gets a finding with the reason and the source the status "problem". Nothing is written anywhere."""
     scan = _Scan(progress, cancelled)
     scan.check()
     root = _checked_root(folder)
+    corrections = study_corrections.active(study_corrections.load(root))
     scan.report(0.0, "Looking at the folders")
     data_folder = find_data_folder(root, scan.check)
     scan.check()
@@ -818,10 +853,11 @@ def scan_study(folder, progress=None, cancelled=None) -> StudyInfo:
         air_data, why = None, ""
         if day.air.problem is None and day.air.files:
             path = day.air.files[0]
+            shift = offsets_for(corrections, "", day.day)["air"]           # the one file of the day: its corrections belong to no participant
             scan.step(f"Reading the air sensor file of {checks.date_text(day.day)}")
-            air_data, why = _attempt(path, lambda: study_readers.read_air(path, settings.air_tz, settings.air_warmup_min))
+            air_data, why = _attempt(path, lambda: study_readers.read_air(path, settings.air_tz, settings.air_warmup_min, shift))
         for person in day.people:                            # the raw values of a participant are let go as soon as its spans and findings are known
-            eye_id, wrist_id = _read_participant(scan, person, (day.air, air_data, why), weather, settings)
+            eye_id, wrist_id = _read_participant(scan, person, (day.air, air_data, why), weather, settings, corrections)
             people.append(person)
             ids.append((person.info, eye_id, wrist_id))
         _check_air_clock(air_data, day.people)
@@ -840,7 +876,8 @@ def scan_study(folder, progress=None, cancelled=None) -> StudyInfo:
     if scan.links:
         scan.findings.append(Finding("note", "LINK_LEFT_OUT", "Links to other places are not followed, so these were left out: "
                                      f"{_names(sorted(set(scan.links)))}."))
-    info = StudyInfo(root, data_folder, settings, participants, scan.findings, _database(root, candidates, participants))
+    scan.findings.extend(_unused_finding(c) for c in corrections if not any(_concerns(c, p.pid, p.day) for p in participants))
+    info = StudyInfo(root, data_folder, settings, participants, scan.findings, _database(root, candidates, participants), corrections)
     scan.check()
     scan.report(1.0, "The study folder has been read.")
     return info

@@ -10,6 +10,9 @@ THE RULES IN SHORT
     walk minutes      every clock minute that the walk touches
     weather           a 10-minute station value stamped T covers T to T + 10 minutes
     a shift           `suggestion_s` is what would have to be ADDED to the times of that source (+ later). It is only ever a suggestion.
+    air clock         the air sensor writes down where it is. A shift of whole hours (none included) FITS a walk when at least 70 % of at least 5 of those
+                      places are within 100 m of the phone at the same moment. One file has one clock, so the walks that share a file decide together: the shift
+                      that fits the most of them wins, and no shift wins a tie. Hours are only suggested from the coverage of a file that holds no places.
 """
 from __future__ import annotations
 
@@ -24,8 +27,8 @@ from .study_model import SOURCE_NAMES, Finding, Span
 
 __all__ = ["wall_to_utc", "day_bounds", "clock_text", "date_text", "range_text", "length_text", "merge_spans", "clip_spans", "eye_spans", "gps_fixes",
            "gps_spans", "walk_of", "wrist_minutes", "wrist_spans", "air_minutes", "air_spans", "weather_spans", "walk_minutes", "walk_share", "overlap_s",
-           "overlap_share", "suggest_hours", "check_gps", "check_eye", "check_wrist", "check_air", "check_air_positions", "check_walk_sources",
-           "missing_finding", "duplicate_findings", "source_status", "HOUR_SHIFTS"]
+           "overlap_share", "suggest_hours", "check_gps", "check_eye", "check_wrist", "check_air", "air_positions", "check_air_clock",
+           "check_walk_sources", "missing_finding", "duplicate_findings", "source_status", "HOUR_SHIFTS"]
 
 NS = 1_000_000_000
 GPS_SPLIT_S = 120                  # fixes further apart than this: two stretches of the track, and a gap that is reported
@@ -39,9 +42,10 @@ LOW_SHARE = 0.5                    # less of the walk than this is "little"
 SUGGEST_SHARE = 0.8                # a shift is only suggested when it covers at least this much ...
 SUGGEST_GAIN = 0.3                 # ... and at least this much more than without a shift
 HOUR_SHIFTS = tuple(sign * hours for hours in range(1, 15) for sign in (1, -1))       # nearest to zero first, later before earlier
-POSITION_FAR_M = 500.0             # the air sensor's positions are "somewhere else" when their median distance from the track is more than this
-POSITION_NEAR_M = 150.0            # ... and fit the track with a shift when it is less than this
-POSITION_MIN = 5                   # ... with at least this many positions
+POSITION_NEAR_M = 100.0            # a place the air sensor wrote down fits when it is this close to the phone at the same moment
+POSITION_SHARE = 0.7               # ... a shift fits a walk when at least this share of the places fit
+POSITION_MIN = 5                   # ... of at least this many
+POSITION_FAR_M = 500.0             # the sensor was "somewhere else" when the median distance during the walk is more than this
 POSITION_PAIR_S = 90               # a position is compared with a fix at most this far away in time
 EARTH_RADIUS_M = 6371000.0
 _ROUNDING = 1e-9
@@ -346,7 +350,8 @@ def check_air(air, walk: Span) -> list:
         return []
     text = (f"The air sensor has measurements for only {covered} of the {total} minutes of the walk. It may not have been running, or the file may belong to "
             "another day.")
-    hours = suggest_hours(lambda h: walk_share(minutes, walk, h * 3600)[0] / total)
+    # a file with places is judged by check_air_clock: that another hour happens to hold rows says nothing about the clock
+    hours = None if len(air_positions(air)) >= POSITION_MIN else suggest_hours(lambda h: walk_share(minutes, walk, h * 3600)[0] / total)
     shift = None
     if hours is not None:
         shift = hours * 3600
@@ -365,54 +370,73 @@ def _median(values: list) -> float:
     return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
 
 
-def check_air_positions(air, fixes: list, walk: Span) -> list:
-    """The air sensor writes down where it is. When its positions at the time of the walk are far from the GPS track, but fit it after a shift of whole hours,
-    its clock may be off (a file that covers the whole day shows this in no other way). Of several fitting shifts the one with the smallest distance wins."""
-    positions = sorted((row["row_start_s"], row["lat"], row["lon"]) for row in air.rows
-                       if row.get("lat") is not None and row.get("lon") is not None and not (row["lat"] == 0 and row["lon"] == 0)
-                       and -90 <= row["lat"] <= 90 and -180 <= row["lon"] <= 180)
-    if not positions or not fixes:
-        return []
+def air_positions(air) -> list:
+    """[(row start, latitude, longitude), ...] of the rows with a place, in time order (0, 0 is no place)."""
+    return sorted((row["row_start_s"], row["lat"], row["lon"]) for row in air.rows
+                  if row.get("lat") is not None and row.get("lon") is not None and not (row["lat"] == 0 and row["lon"] == 0)
+                  and -90 <= row["lat"] <= 90 and -180 <= row["lon"] <= 180)
+
+
+def _distances(positions: list, times: list, fixes: list, walk: Span, shift_s: int) -> list:
+    """For every place that falls into the walk after the shift: the metres to the fix nearest in time (at most 90 s away)."""
+    out = []
+    for i in range(bisect.bisect_left(times, walk.start_s - shift_s), bisect.bisect_left(times, walk.end_s - shift_s)):
+        moment = times[i] + shift_s
+        j = bisect.bisect_left(fixes, (moment,))
+        near = min((k for k in (j - 1, j) if 0 <= k < len(fixes)), key=lambda k: abs(fixes[k][0] - moment))
+        if abs(fixes[near][0] - moment) <= POSITION_PAIR_S:
+            out.append(_distance_m(positions[i][1], positions[i][2], fixes[near][1], fixes[near][2]))
+    return out
+
+
+def check_air_clock(air, walks: list) -> list:
+    """Is the air sensor's clock right? `walks`: [(fixes, walk Span), ...] of everyone whose values come from this one file. Returns one list of findings for
+    each of them. A file that covers the whole day shows a wrong clock only through the places it wrote down, and one walk alone can mislead (the sensor may
+    have gone the same way at another hour), so all walks decide together (see THE RULES IN SHORT)."""
+    positions = air_positions(air)
     times = [p[0] for p in positions]
-    fix_times = [f[0] for f in fixes]
-
-    def distances(shift_s: int) -> list:
-        out = []
-        for i in range(bisect.bisect_left(times, walk.start_s - shift_s), bisect.bisect_left(times, walk.end_s - shift_s)):
-            moment = times[i] + shift_s
-            j = bisect.bisect_left(fix_times, moment)
-            near = min((k for k in (j - 1, j) if 0 <= k < len(fix_times)), key=lambda k: abs(fix_times[k] - moment))
-            if abs(fix_times[near] - moment) <= POSITION_PAIR_S:
-                out.append(_distance_m(positions[i][1], positions[i][2], fixes[near][1], fixes[near][2]))
-        return out
-
-    here = distances(0)
-    if not here or _median(here) <= POSITION_FAR_M:
-        return []
-    best = None                                                              # (median distance, hours)
-    for hours in HOUR_SHIFTS:
-        there = distances(hours * 3600)
-        if len(there) >= POSITION_MIN:
-            middle = _median(there)
-            if middle < POSITION_NEAR_M and (best is None or middle < best[0]):
-                best = (middle, hours)
-    if best is None:
-        return []
-    shift = best[1] * 3600
-    return [Finding("check", "AIR_CLOCK", f"During the walk the positions in the air sensor file are about {_distance_text(_median(here))} away from the "
-                    f"phone's GPS track. The air sensor's times may be shifted by about {_hours_text(shift)}: {_moved_text(shift)}, its positions fit the "
-                    "track.", "air", shift)]
+    walks = [(fixes, walk) for fixes, walk in walks]
+    found: list = [[] for _ in walks]
+    fitting: dict = {}                                                       # hours -> the share of fitting places, one for each walk that it fits
+    unshifted: list = [[] for _ in walks]                                    # the distances without a shift
+    for hours in (0,) + HOUR_SHIFTS:
+        for index, (fixes, walk) in enumerate(walks):
+            if not fixes:
+                continue
+            metres = _distances(positions, times, fixes, walk, hours * 3600)
+            if hours == 0:
+                unshifted[index] = metres
+            if len(metres) >= POSITION_MIN:
+                share = sum(m <= POSITION_NEAR_M for m in metres) / len(metres)
+                if share >= POSITION_SHARE - _ROUNDING:
+                    fitting.setdefault(hours, []).append(share)
+    # most walks; then no shift; then the closer fit; then the shift nearest to zero, later before earlier (the order they were tried in)
+    best = max(fitting, key=lambda h: (len(fitting[h]), h == 0, sum(fitting[h]), -abs(h)), default=0)
+    if best:
+        shift = best * 3600
+        text = (f"The places the air sensor wrote down match the phone's GPS track only when the sensor's times are {_moved_text(shift)}. Its clock may be "
+                f"off by about {_hours_text(shift)}.")
+        text += (" If the GPS file has a wrong time instead, the sensor is right." if len(walks) == 1 else
+                 f" This was judged from all {len(walks)} walks that share this file.")
+        return [[Finding("check", "AIR_CLOCK", text, "air", shift)] for _ in walks]
+    for index, metres in enumerate(unshifted):
+        if len(metres) >= POSITION_MIN and _median(metres) > POSITION_FAR_M:
+            found[index].append(Finding("check", "AIR_ELSEWHERE", "During the walk the places the air sensor wrote down are about "
+                                        f"{_distance_text(_median(metres))} away from the phone's GPS track. The sensor may not have been with this "
+                                        "participant, or one of the two files has a wrong time. Please check before you use its values for this walk.", "air"))
+    return found
 
 
 def check_walk_sources(walk: Span, fixes: list, tz: str, day: str, eye: Span | None = None, wrist=None, air=None) -> list:
-    """Every check that compares a source with the walk. `eye` is the stretch of the recording, `wrist` a WristData, `air` an AirData; None: nothing to compare."""
+    """Every check that compares one source of one participant with the walk (the air sensor's clock, which a whole day shares, is check_air_clock's). `eye`
+    is the stretch of the recording, `wrist` a WristData, `air` an AirData; None: nothing to compare."""
     found = []
     if eye is not None:
         found += check_eye(eye, walk, tz, day)
     if wrist is not None:
         found += check_wrist(wrist, walk)
     if air is not None:
-        found += check_air(air, walk) + check_air_positions(air, fixes, walk)
+        found += check_air(air, walk)
     return found
 
 

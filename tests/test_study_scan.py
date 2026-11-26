@@ -184,7 +184,8 @@ CASES = {
     "eye 10 min late": (two(eye_shift_s=600), {("P01", "EYE_LITTLE_OVERLAP", "eye", None)}, {("P01", "eye"): "check"}),
     "eye 5 min late": (two(eye_shift_s=300), set(), {}),
     # the GPS file is the wrong one: what is compared with the walk then looks shifted too, and every suggestion says "may"
-    "gps 2 h late": (two(gps_shift_s=7200), EYE_OFF("P01", 2) | {("P01", "WRIST_LITTLE", "wrist", 7200), ("P01", "AIR_CLOCK", "air", 7200)},
+    # (the air sensor's clock fits the other walk of the day, so for P01 it is not blamed)
+    "gps 2 h late": (two(gps_shift_s=7200), EYE_OFF("P01", 2) | {("P01", "WRIST_LITTLE", "wrist", 7200), ("P01", "AIR_ELSEWHERE", "air", None)},
                      {("P01", "eye"): "problem", ("P01", "gps"): "check", ("P01", "wrist"): "check", ("P01", "air"): "check"}),
     "band 2 h late": (two(wrist_shift_s=7200), {("P01", "WRIST_LITTLE", "wrist", -7200)}, {("P01", "wrist"): "check"}),
     "band 2 h early": (two(wrist_shift_s=-7200), {("P01", "WRIST_LITTLE", "wrist", 7200)}, {("P01", "wrist"): "check"}),
@@ -212,12 +213,17 @@ CASES = {
     "air clock 1 h early": (day_of({"air_clock_error_s": -3600}), {("P01", "AIR_CLOCK", "air", 3600)}, {("P01", "air"): "check"}),
     "air clock wrong but no positions": (day_of({"air_clock_error_s": 7200, "air_positions": False}), set(), {}),
     "air without positions": (day_of({"air_positions": False}), set(), {}),
-    # only rows around the walk: here the coverage itself shows the shift (there is no row at the time of the walk whose position could be compared)
+    "air clock 2 h late, two walks": ([ss.Day(ss.DAY1, [ss.Person("P01", "10:00"), ss.Person("P02", "13:30")], air_clock_error_s=7200)],
+                                      {("P01", "AIR_CLOCK", "air", -7200), ("P02", "AIR_CLOCK", "air", -7200)},
+                                      {("P01", "air"): "check", ("P02", "air"): "check"}),
+    # only rows around the walk: the coverage shows that something is wrong, the positions say by how much
     "short air file with a wrong clock": (day_of({"air_hours": ("09:30", "10:30"), "air_clock_error_s": 7200}),
-                                          {("P01", "AIR_LITTLE", "air", -7200)}, {("P01", "air"): "check"}),
+                                          {("P01", "AIR_LITTLE", "air", None), ("P01", "AIR_CLOCK", "air", -7200)}, {("P01", "air"): "check"}),
+    "short air file with a wrong clock, no positions": (day_of({"air_hours": ("09:30", "10:30"), "air_clock_error_s": 7200, "air_positions": False}),
+                                                        {("P01", "AIR_LITTLE", "air", -7200)}, {("P01", "air"): "check"}),
     "air file of the afternoon": (day_of({"air_hours": ("10:05", "10:09")}), {("P01", "AIR_LITTLE", "air", None)}, {("P01", "air"): "check"}),
-    # a hole in a whole-day file: the rule of the whole hours finds the nearest hour that has rows (the specified rule; the text says "may")
-    "air rows left out around the walk": (day_of({"air_without": (("09:50", "10:20"),)}), {("P01", "AIR_LITTLE", "air", 3600)}, {("P01", "air"): "check"}),
+    # a hole in a whole-day file: rows an hour away are no reason to suggest a shift, because their positions do not fit
+    "air rows left out around the walk": (day_of({"air_without": (("09:50", "10:20"),)}), {("P01", "AIR_LITTLE", "air", None)}, {("P01", "air"): "check"}),
     "eye wrong, band wrong": (two(eye_shift_s=3600, wrist_shift_s=-7200), EYE_OFF("P01", -1) | {("P01", "WRIST_LITTLE", "wrist", 7200)},
                               {("P01", "eye"): "problem", ("P01", "gps"): "check", ("P01", "wrist"): "check"}),
 }
@@ -245,7 +251,7 @@ class BrokenStudies(StudyCase):
     def test_severities_are_the_specified_ones(self):
         expected = {"EYE_MISSING": "check", "GPS_MISSING": "problem", "WRIST_MISSING": "check", "AIR_MISSING": "check", "WEATHER_MISSING": "check",
                     "EYE_NO_OVERLAP": "problem", "EYE_LITTLE_OVERLAP": "check", "GPS_SHIFT": "check", "WRIST_LITTLE": "check", "AIR_LITTLE": "check",
-                    "AIR_CLOCK": "check", "EYE_TWO_FILES": "problem", "GPS_TWO_FILES": "problem", "WRIST_TWO_FILES": "problem", "AIR_TWO_FILES": "problem",
+                    "AIR_CLOCK": "check", "AIR_ELSEWHERE": "check", "EYE_TWO_FILES": "problem", "GPS_TWO_FILES": "problem", "WRIST_TWO_FILES": "problem", "AIR_TWO_FILES": "problem",
                     "NAME_CHANGED": "note"}
         seen = {}
         for name, (days, _expected, _states) in CASES.items():
@@ -1109,38 +1115,104 @@ class Rules(unittest.TestCase):
         placeholders = self.air([(m * 60, int(m >= 4), None, None) for m in range(10)])
         self.assertEqual([f.code for f in checks.check_air(placeholders, self.WALK)], ["AIR_LITTLE"])
 
-    def positions(self, here_m=5000.0, there_m=10.0, count=5, extra=()):
-        """A walk at 10 h; rows at that time `here_m` metres away, and `count` rows two hours earlier `there_m` away."""
-        walk = Span(36000, 36600, "walk")
-        fixes = [(t, LAT0, LON0) for t in range(36000, 36600)]
-        rows = [(36000 + m * 60, 0, LAT0 + here_m / METRES_PER_DEGREE, LON0) for m in range(10)] if here_m is not None else []
-        rows += [(28800 + m * 60, 0, LAT0 + there_m / METRES_PER_DEGREE, LON0) for m in range(count)]
-        return checks.check_air_positions(self.air(sorted(rows + list(extra))), fixes, walk)
+    # ---- the air sensor's clock, judged from the places it wrote down
+    START = 36000                                                                              # a walk of ten minutes, going north at 1.4 m/s
 
-    def test_air_positions(self):
-        found = self.positions()
-        self.assertEqual([(f.code, f.severity, f.source, f.suggestion_s) for f in found], [("AIR_CLOCK", "check", "air", 7200)])
-        self.assertIn("5.0 km", found[0].text)
-        self.assertEqual(self.positions(here_m=499.0), [])
-        self.assertEqual(len(self.positions(here_m=501.0)), 1)
-        self.assertIn("500 m", self.positions(here_m=501.0)[0].text)
-        self.assertEqual(len(self.positions(there_m=149.0)), 1)
-        self.assertEqual(self.positions(there_m=151.0), [])
-        self.assertEqual(self.positions(count=4), [])
-        self.assertEqual(self.positions(here_m=None), [])                       # nothing at the time of the walk: nothing is "far"
-        self.assertEqual(self.positions(count=0, extra=[(28800 + m * 60, 0, 0.0, 0.0) for m in range(6)]), [])
+    def walk_at(self, start):
+        fixes = [(t, LAT0 + (t - start) * 1.4 / METRES_PER_DEGREE, LON0) for t in range(start, start + 600)]
+        return fixes, Span(start, start + 600, "walk")
 
-    def test_air_positions_take_the_closest_shift(self):
-        farther = [(21600 + m * 60, 0, LAT0 + 3.0 / METRES_PER_DEGREE, LON0) for m in range(6)]      # four hours earlier, closer still
-        self.assertEqual([f.suggestion_s for f in self.positions(there_m=40.0, extra=farther)], [4 * 3600])
+    def along(self, written, aside_m=0.0, count=10):
+        """`count` rows, one a minute from `written` on: the places of a walk, `aside_m` metres further north than the walker was."""
+        return [(written + m * 60, 0, LAT0 + (m * 60 * 1.4 + aside_m) / METRES_PER_DEGREE, LON0) for m in range(count)]
+
+    def clock(self, rows, *starts):
+        """The findings of each walk (given by its start), as (code, severity, source, suggestion)."""
+        found = checks.check_air_clock(self.air(sorted(rows)), [self.walk_at(s) for s in starts])
+        return [[(f.code, f.severity, f.source, f.suggestion_s) for f in one_walk] for one_walk in found]
+
+    LATE = [("AIR_CLOCK", "check", "air", -7200)]                                              # the sensor wrote times two hours too late
+    ELSEWHERE = [("AIR_ELSEWHERE", "check", "air", None)]
+
+    def test_air_clock_in_order(self):
+        self.assertEqual(self.clock(self.along(self.START), self.START), [[]])
+        self.assertEqual(self.clock([], self.START), [[]])
+        self.assertEqual(checks.check_air_clock(self.air(self.along(self.START)), []), [])
+
+    def test_air_clock_off_with_the_sensor_somewhere_else_at_walk_time(self):
+        rows = self.along(self.START + 7200) + self.along(self.START, aside_m=5000)
+        self.assertEqual(self.clock(rows, self.START), [self.LATE])
+        self.assertEqual(self.clock(self.along(self.START - 3600), self.START), [[("AIR_CLOCK", "check", "air", 3600)]])
+
+    def test_air_clock_off_with_no_row_at_walk_time(self):
+        self.assertEqual(self.clock(self.along(self.START + 7200), self.START), [self.LATE])
+
+    def test_air_clock_off_while_the_sensor_waited_near_the_start(self):
+        waiting = [(self.START + m * 60, 0, LAT0 + 300 / METRES_PER_DEGREE, LON0) for m in range(10)]     # median distance below 500 m, but it does not fit
+        self.assertEqual(self.clock(self.along(self.START + 7200) + waiting, self.START), [self.LATE])
+
+    def test_air_clock_boundaries(self):
+        self.assertEqual(self.clock(self.along(self.START + 7200, aside_m=99), self.START), [self.LATE])
+        self.assertEqual(self.clock(self.along(self.START + 7200, aside_m=101), self.START), [[]])
+        seven = self.along(self.START + 7200, count=7) + [(self.START + 7200 + m * 60, 0, LAT0 + 0.05, LON0) for m in range(7, 10)]
+        six = self.along(self.START + 7200, count=6) + [(self.START + 7200 + m * 60, 0, LAT0 + 0.05, LON0) for m in range(6, 10)]
+        self.assertEqual(self.clock(seven, self.START), [self.LATE])                            # 7 of 10 places fit
+        self.assertEqual(self.clock(six, self.START), [[]])
+        self.assertEqual(self.clock(self.along(self.START + 7200, count=5), self.START), [self.LATE])
+        self.assertEqual(self.clock(self.along(self.START + 7200, count=4), self.START), [[]])
+
+    def test_walks_that_share_a_file_decide_together(self):
+        """Two walks on the same way, two hours apart, and a clock two hours late: what the sensor wrote during the first walk looks right for the second."""
+        first, second = self.START, self.START + 7200
+        rows = self.along(first + 7200) + self.along(second + 7200)
+        self.assertEqual(self.clock(rows, second), [[]])                                       # seen alone, the second walk looks in order
+        self.assertEqual(self.clock(rows, first, second), [self.LATE, self.LATE])
+
+    def test_no_shift_wins_a_tie(self):
+        first, second = self.START, self.START + 14400
+        rows = self.along(first) + self.along(second + 7200) + self.along(second, aside_m=5000)
+        self.assertEqual(self.clock(rows, first, second), [[], self.ELSEWHERE])
+
+    def test_of_two_equal_shifts_the_later_one(self):
+        rows = self.along(self.START - 7200) + self.along(self.START + 7200)
+        self.assertEqual(self.clock(rows, self.START), [[("AIR_CLOCK", "check", "air", 7200)]])
+
+    def test_the_sensor_was_somewhere_else(self):
+        self.assertEqual(self.clock(self.along(self.START, aside_m=499), self.START), [[]])
+        self.assertEqual(self.clock(self.along(self.START, aside_m=501), self.START), [self.ELSEWHERE])
+        self.assertEqual(self.clock(self.along(self.START, aside_m=5000, count=4), self.START), [[]])
+        text = checks.check_air_clock(self.air(self.along(self.START, aside_m=5000)), [self.walk_at(self.START)])[0][0].text
+        self.assertIn("5.0 km", text)
+
+    def test_air_positions_that_say_nothing(self):
+        zero = [(self.START + 7200 + m * 60, 0, 0.0, 0.0) for m in range(10)]
+        self.assertEqual(self.clock(zero, self.START), [[]])
+        rows = self.along(self.START + 7200)
+        self.assertEqual(checks.check_air_clock(self.air(rows), [([], Span(self.START, self.START + 600, "walk"))]), [[]])
 
     def test_air_positions_need_a_fix_near_in_time(self):
         walk = Span(36000, 36601, "walk")
         fixes = [(36000, LAT0, LON0), (36600, LAT0, LON0)]                      # a long gap: only rows within 90 s of an end count
-        away, near = LAT0 + 0.05, LAT0
-        rows = [(36000 + m * 60, 0, away, LON0) for m in range(10)] + [(28800 + m * 60, 0, near, LON0) for m in range(10)]
-        self.assertEqual(checks.check_air_positions(self.air(sorted(rows)), fixes, walk), [])          # minutes 0, 1, 9: three positions
-        self.assertEqual(checks.check_air_positions(self.air(sorted(rows)), [], walk), [])
+        rows = [(36000 + m * 60, 0, LAT0 + 0.05, LON0) for m in range(10)] + [(28800 + m * 60, 0, LAT0, LON0) for m in range(10)]
+        self.assertEqual(checks.check_air_clock(self.air(sorted(rows)), [(fixes, walk)]), [[]])         # minutes 0, 1, 9: three positions
+
+    def test_the_words_about_the_air_clock(self):
+        walks = [self.walk_at(self.START), self.walk_at(self.START + 14400)]
+        rows = self.along(self.START + 7200) + self.along(self.START + 21600)
+        alone = checks.check_air_clock(self.air(sorted(rows[:10])), walks[:1])[0][0].text
+        self.assertIn("moved 2 hours earlier", alone)
+        self.assertIn("GPS file", alone)
+        together = checks.check_air_clock(self.air(sorted(rows)), walks)[1][0].text
+        self.assertIn("moved 2 hours earlier", together)
+        self.assertIn("all 2 walks", together)
+
+    def test_hours_from_coverage_only_without_positions(self):
+        late = [(m * 60 + 7200, 0, None, None) for m in range(10)]
+        self.assertEqual([f.suggestion_s for f in checks.check_air(self.air(late), self.WALK)], [-7200])
+        placed = [(m * 60 + 7200, 0, LAT0, LON0) for m in range(10)]
+        found = checks.check_air(self.air(placed), self.WALK)
+        self.assertEqual([(f.code, f.suggestion_s) for f in found], [("AIR_LITTLE", None)])
+        self.assertNotIn("shifted", found[0].text)
 
     def test_times_of_another_year_carry_their_year(self):
         zone = "Europe/Vienna"                                                   # one hour ahead of UTC in January 1970 and early March 2031

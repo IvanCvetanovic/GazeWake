@@ -320,6 +320,7 @@ class _Person:
     name: str                                                # the folder name
     found: dict = field(default_factory=dict)                # "eye" / "gps" / "wrist" -> _Found
     states: dict = field(default_factory=dict)               # source -> _State, filled by the reading
+    fixes: list = field(default_factory=list)                # the positions of the walk, kept until the air sensor of the day is checked
 
 
 @dataclass
@@ -755,8 +756,25 @@ def _read_participant(scan: _Scan, person: _Person, air: tuple, weather: _Weathe
                                          f"error ({type(e).__name__})."))
 
     info.sources = {source: states[source].info for source in SOURCES}
-    person.states = states
+    person.states, person.fixes = states, fixes
     return results.get("eye", ""), results.get("wrist", "")
+
+
+def _check_air_clock(air_data, people: list) -> None:
+    """The air sensor's one file of a day against the walks of everyone whose values come from it."""
+    walkers = [p for p in people if p.states["air"].present and p.info.walk is not None]
+    if air_data is not None and walkers:
+        try:
+            found = checks.check_air_clock(air_data, [(p.fixes, p.info.walk) for p in walkers])
+        except MemoryError:
+            raise
+        except Exception as e:                                               # noqa: BLE001 - values that no check foresaw never stop the reading
+            found = [[Finding("problem", "CHECK_FAILED", "The air sensor's times could not be checked because of an unexpected error "
+                              f"({type(e).__name__}).", "air")] for _ in walkers]
+        for person, findings in zip(walkers, found):
+            person.info.findings.extend(findings)
+    for person in people:
+        person.fixes = []
 
 
 def _database(root: str, candidates: list, participants: list) -> str | None:
@@ -806,6 +824,7 @@ def scan_study(folder, progress=None, cancelled=None) -> StudyInfo:
             eye_id, wrist_id = _read_participant(scan, person, (day.air, air_data, why), weather, settings)
             people.append(person)
             ids.append((person.info, eye_id, wrist_id))
+        _check_air_clock(air_data, day.people)
 
     people.sort(key=lambda p: (int(p.info.pid[1:]), p.info.day, p.name.casefold()))
     ids.sort(key=lambda e: (int(e[0].pid[1:]), e[0].day))

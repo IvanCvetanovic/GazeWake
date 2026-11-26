@@ -35,7 +35,7 @@ from .study_timeline import LocalClock, tick_step, tick_times
 
 __all__ = ["Variable", "Panel", "ScatterGrid", "TogetherScatter", "MatrixView", "LinesView", "rho_text", "number_text", "value_text", "no_number_words",
            "minutes_words", "people_words", "lag_words", "nice_ticks", "value_range", "wrap_lines", "cell_fill", "ink_on", "tool_tip", "HIT_PX", "DOT_R",
-           "POLES", "DASH", "TOO_FEW", "NEVER_CHANGED"]
+           "POLES", "DASH", "TOO_FEW", "NEVER_CHANGED", "SHARED_TIP"]
 
 HIT_PX = 12                                            # the pointer picks the nearest point within this many pixels
 DOT_R = 4.0                                            # the radius of a dot
@@ -44,6 +44,7 @@ _Y_EACH = 28                                           # about one label of an u
 MIN_PICTURE_H = 150                                    # a picture is never lower: the window's rows all fit its smallest size
 TOO_FEW = "too few minutes"
 NEVER_CHANGED = "a value never changed"
+SHARED_TIP = "People of one day have the same air sensor and weather values."
 DASH = "\u2013"                                        # in a cell without a number
 UP, RIGHT = "\u2191", "\u2192"
 # the colours of the overview: -1, 0 and +1 on a light and on a dark background
@@ -857,14 +858,16 @@ class _MatrixCanvas(_Canvas):
         self.variables: list = []
         self.summaries: dict = {}
         self.lag_min = 0
+        self.shared: frozenset = frozenset()                  # the columns whose values several of the people have in common
         self.label_w, self.header_h, self.cell_w = float(self.LABEL_MIN_W), float(self.HEADER_MIN_H), 40.0
         self.tops: list = [self.header_h]                     # the top of every row, and the bottom of the last one
         self.row_lines: list = []
         self.column_lines: list = []
         self.setAccessibleName("Overview of the values")
 
-    def set_data(self, variables: list, summaries: dict, lag_min: int) -> None:
+    def set_data(self, variables: list, summaries: dict, lag_min: int, shared: frozenset = frozenset()) -> None:
         columns = [v.column for v in variables]
+        self.shared = frozenset(shared)
         if columns != [v.column for v in self.variables]:
             self.forget_marks()
         self.variables, self.summaries, self.lag_min = list(variables), summaries, lag_min
@@ -987,6 +990,8 @@ class _MatrixCanvas(_Canvas):
             side = ("no common direction" if rho_text(found.median) == "0.00" else
                     f"{found.same_direction} of {found.people} in the same direction")
             lines.append(f"{rho_text(found.median)}: median of {people_words(found.people)}, {side}, {minutes_words(found.minutes)}")
+        if self.shared.intersection(key):
+            lines.append(SHARED_TIP)
         return lines + ["Click to look closer."]
 
     def tip_at(self, x: float, y: float) -> list:
@@ -1154,9 +1159,10 @@ class MatrixView(QWidget):
         self.setFocusProxy(self.canvas)
         self.setMinimumSize(320, MIN_PICTURE_H)
 
-    def set_data(self, variables: list, summaries: dict, lag_min: int = 0) -> None:
-        """`variables`: [Variable] in the order of the rows and columns; `summaries`: {(row column, column column): PairSummary}."""
-        self.canvas.set_data(variables, summaries, lag_min)
+    def set_data(self, variables: list, summaries: dict, lag_min: int = 0, shared: frozenset = frozenset()) -> None:
+        """`variables`: [Variable] in the order of the rows and columns; `summaries`: {(row column, column column): PairSummary}; `shared`: the columns whose
+        values several of the people have in common (the tool tip of their cells says so)."""
+        self.canvas.set_data(variables, summaries, lag_min, shared)
         self._relayout()
 
     def set_dimmed(self, dimmed: bool) -> None:

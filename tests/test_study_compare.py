@@ -1445,14 +1445,82 @@ if HAVE_QT:
             self.assertTrue(w.together_btn.isChecked(), "the arrow keys choose between them")
             self.assertIs(w.two_stack.currentWidget(), w.cloud)
 
+        def test_on_a_small_laptop_screen_the_window_fits_and_scrolls(self):
+            with mock.patch.dict(os.environ, {"GAZEWAKE_QT_SCREEN": "1366x768@1.5"}):          # 911 x 512, the task bar taken off: 911 x 472
+                w = sc.CompareWindow(lively_table(), self.themes, background=False)
+            self.keep.append(w)
+            w.show()
+            pump()
+            self.assertLessEqual(w.height(), 472)
+            self.assertLessEqual(w.width(), 911)
+            self.on_tab(w, sc.TWO_VALUES)
+            down = w.scroller.verticalScrollBar()
+            self.assertGreater(down.maximum(), 0, "what does not fit is reached by scrolling")
+            self.assertEqual(w.body.height(), 560, "the pictures are not squeezed below the smallest size they were drawn for")
+            w.resize(895, 432)                                            # what a window of the study screen gets there
+            pump()
+            self.assertEqual(w.scroller.horizontalScrollBar().maximum(), 0, "only up and down")
+
+            def seen(part) -> bool:
+                view = w.scroller.viewport()
+                return view.rect().contains(QRect(part.mapTo(view, QPoint(0, 0)), part.size()))
+            down.setValue(0)
+            w._offer_moment("P01", start_of(0) + 300, 0)
+            pump()
+            pump()
+            self.assertTrue(seen(w.moment_btn), "the bar that was just offered is brought into view")
+            down.setValue(0)
+            w.show_message("[?] The moment was not shown.")
+            pump()
+            pump()
+            self.assertTrue(seen(w.message), "so is a line of news")
+            down.setValue(down.maximum())
+            pump()
+            self.assertTrue(seen(w.caveat))
+
+        def test_in_a_window_of_the_usual_size_nothing_scrolls(self):
+            w = self.window(lively_table(), size=(890, 560))
+            for tab in range(4):
+                self.on_tab(w, tab)
+                self.assertEqual((w.scroller.verticalScrollBar().maximum(), w.scroller.horizontalScrollBar().maximum()), (0, 0), tab)
+
+        def test_values_that_people_of_one_day_share_are_pointed_out(self):
+            table = lively_table()                                                              # everyone walked on one day
+            w = self.window(table)
+            self.on_tab(w, sc.TWO_VALUES)
+            self.assertNotIn(sc.SHARED_NOTE, w.note_label.text(), "speed and heart rate are each person's own")
+            for pair in (("atmo_temp_c", HEART), (SPEED, "ref_tl_c")):
+                self.chosen(w, *pair)
+                self.assertIn(sc.SHARED_NOTE, w.note_label.text(), pair)
+            w.set_participants(["P02"])
+            pump()
+            self.assertNotIn(sc.SHARED_NOTE, w.note_label.text(), "one person shares with nobody")
+            days = [TableParticipant(p.pid, f"2031-03-{4 + i:02d}") for i, p in enumerate(table.participants)]
+            other = self.window(StudyTable(table.columns, table.rows, days))
+            self.chosen(other, "atmo_temp_c", HEART)
+            self.assertNotIn(sc.SHARED_NOTE, other.note_label.text(), "different days share nothing")
+
+        def test_the_tool_tip_of_a_cell_with_shared_values_says_so(self):
+            w = self.window(lively_table())
+            w.set_overview_values([HEART, SPEED, "atmo_temp_c"])
+            self.on_tab(w, sc.OVERVIEW)
+            tips = w.matrix.canvas.tip_lines
+            self.assertIn(charts.SHARED_TIP, tips((HEART, "atmo_temp_c")))
+            self.assertIn(charts.SHARED_TIP, tips(("atmo_temp_c", SPEED)))
+            self.assertNotIn(charts.SHARED_TIP, tips((HEART, SPEED)))
+            w.set_participants(["P03"])
+            self.on_tab(w, sc.OVERVIEW)
+            self.assertNotIn(charts.SHARED_TIP, tips((HEART, "atmo_temp_c")))
+
         def test_nothing_is_clipped_or_drawn_over_anything_from_the_smallest_window_to_a_large_one(self):
             info = made_up_info(fresh("a study with a rather long name"))
             w = self.window(lively_table(20, names=MANY), info=info)
-            self.assertEqual((w.minimumWidth(), w.minimumHeight()), (890, 560))
+            self.assertEqual((w.minimumWidth(), w.minimumHeight()), sc.SMALLEST)
+            self.assertEqual((w.sheet.minimumWidth(), w.sheet.minimumHeight()), sc.MIN_SIZE)
             self.chosen(w, "neon_saccade_peak_velocity_mean_px_s", "neon_fixation_azimuth_mean_deg")
             long_news = ("The table was saved: " + "D:/" + "a long folder name/" * 6 + "pairs.csv\nThe notes about it were saved beside it: pairs_notes.txt\n"
                          "The files of the study were not changed.")
-            for size in ((890, 560), (1366, 768), (1920, 1080)):
+            for size in (sc.MIN_SIZE, (890, 560), (1366, 768), (1920, 1080)):
                 w.resize(*size)
                 for case in ("plain", "too few", "bar and news", "out of date"):
                     for tab, together in ((0, False), (1, False), (1, True), (2, False), (3, False)):
@@ -1476,7 +1544,7 @@ if HAVE_QT:
                         w.set_table(w.table, info=info)
 
         def check_fits(self, w, where: str) -> None:
-            self.assertEqual(w.width() >= 890 and w.height() >= 560, True, where)
+            self.assertEqual(w.width() >= sc.MIN_SIZE[0] and w.height() >= sc.MIN_SIZE[1], True, where)
             inside = w.rect()
             seen = [part for part in w.findChildren(QWidget) if part.isVisible() and not part.isWindow()]
             named = [w.banner, w.filters, w.people_btn, w.walk_box, w.warmup_box, w.lag_box, w.tabs, w.a_box, w.b_box, w.swap_btn, w.side, w.chooser,

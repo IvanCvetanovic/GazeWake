@@ -33,7 +33,7 @@ from typing import NamedTuple
 from PySide6.QtCore import QAbstractTableModel, QEvent, QMimeData, QModelIndex, QObject, QRect, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QPalette, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton,
-                               QRadioButton, QSizePolicy, QSpinBox, QStackedWidget, QTabBar, QTableView, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                               QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTabBar, QTableView, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
 from gazewake import urbanheat
@@ -44,7 +44,7 @@ from .study_model import SOURCE_NAMES, Column, StudyError, StudyTable
 from .study_timeline import LocalClock, day_text
 
 __all__ = ["CompareWindow", "PairModel", "PairRow", "screen_variables", "summary_texts", "pair_rows", "pair_export_table", "CAVEAT", "EXPLANATION",
-           "OUT_OF_DATE", "MIN_SIZE", "MAX_VALUES", "OVERVIEW", "TWO_VALUES", "OVER_TIME", "TABLE"]
+           "OUT_OF_DATE", "SHARED_NOTE", "MIN_SIZE", "SMALLEST", "MAX_VALUES", "OVERVIEW", "TWO_VALUES", "OVER_TIME", "TABLE"]
 
 CAVEAT = ("These numbers describe how values moved together in these walks. Minutes next to each other are alike, and moving together does not show that one "
           "thing causes another.")
@@ -61,9 +61,12 @@ WORKING = "Working out the numbers..."
 NO_PAIRS = "No minute has both values."
 TOGETHER_NOTE = ("Every minute of everyone in one picture, so its shape also shows how people differ from each other. The number above is worked out person "
                  "by person, never from this whole cloud of dots.")
+SHARED_NOTE = "People who walked on the same day have the same air sensor and weather values, so for these, their agreement says less than it seems."
+_SHARED_PREFIXES = ("atmo_", "ref_")                   # the air sensor's file belongs to a day, the weather station to everyone
 MAX_VALUES = 20                                        # in the overview
 DEFAULT_SIZE = (1200, 760)
-MIN_SIZE = (890, 560)
+MIN_SIZE = (870, 560)                                  # the window's content is never drawn smaller than this (870: a window of 890 with a
+SMALLEST = (640, 360)                                  # scroll bar) ... but the window may be, on a small screen: the rest is reached by scrolling
 DEBOUNCE_MS = 150                                      # the numbers are worked out this long after the last change of the filters
 CACHE_SIZE = 12                                        # overviews that are kept
 OVERVIEW, TWO_VALUES, OVER_TIME, TABLE = range(4)
@@ -377,6 +380,21 @@ def _page(*parts) -> QWidget:
 
 
 # ------------------------------------------------------------------------------------------------------------------ the window
+class _Sheet(QWidget):
+    """What the window scrolls over: `body` in the size of the window, and never smaller than MIN_SIZE. (A scroll area given the body itself would make it as
+    tall as its wrapped sentences and pictures would like to be, and scroll where the pictures can simply be a little smaller.)"""
+
+    def __init__(self, body: QWidget):
+        super().__init__()
+        self.body = body
+        body.setParent(self)
+        self.setMinimumSize(*MIN_SIZE)
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        self.body.setGeometry(self.rect())
+
+
 class CompareWindow(QWidget):
     """See the module's own text."""
 
@@ -413,7 +431,7 @@ class CompareWindow(QWidget):
         self._timer.setInterval(DEBOUNCE_MS)
         self._timer.timeout.connect(self._refresh)
         self._build()
-        self.setMinimumSize(*MIN_SIZE)
+        self.setMinimumSize(*SMALLEST)
         self._style()
         if thememgr is not None:
             thememgr.changed.connect(self._theme_changed)
@@ -422,9 +440,22 @@ class CompareWindow(QWidget):
 
     # ------------------------------------------------------------------------------------------------------------------------------ building
     def _build(self) -> None:
-        outer = QVBoxLayout(self)
+        self.body = QWidget()
+        outer = QVBoxLayout(self.body)
         outer.setContentsMargins(theme.SPACING[2], theme.SPACING[1], theme.SPACING[2], theme.SPACING[1])
         outer.setSpacing(theme.SPACING[1] - 2)
+        self.scroller = QScrollArea()
+        self.scroller.setObjectName("CompareScroller")
+        self.scroller.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroller.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scroller.setWidgetResizable(True)
+        self.sheet = _Sheet(self.body)
+        self.scroller.setWidget(self.sheet)
+        for part in (self.scroller.viewport(), self.sheet):
+            part.setAutoFillBackground(False)                    # the window's own background shows through
+        around = QVBoxLayout(self)
+        around.setContentsMargins(0, 0, 0, 0)
+        around.addWidget(self.scroller)
 
         self.banner = _label("", wrap=True)
         self.banner.setObjectName("CompareBanner")
@@ -647,6 +678,7 @@ class CompareWindow(QWidget):
     def _style(self) -> None:
         t = theme.current()
         self.setStyleSheet(
+            "QScrollArea#CompareScroller { background: transparent; }"
             f"QTreeWidget, QTableView {{ background: {t.panel}; border: 1px solid {t.border}; border-radius: 6px; gridline-color: {t.grid}; }}"
             f"QTreeWidget:focus, QTableView:focus {{ border: 1px solid {t.accent_text}; }}"
             f"QTreeWidget::item:selected, QTableView::item:selected {{ background: {t.selection}; color: {t.text}; }}"
@@ -850,6 +882,14 @@ class CompareWindow(QWidget):
     # ------------------------------------------------------------------------------------------------------------------------------ what is chosen
     def chosen_participants(self) -> list:
         return [pid for pid in self.people if pid not in self._left_out]
+
+    def shared_values(self) -> frozenset:
+        """The columns whose values several of the chosen people have in common: those of the air sensor and of the weather station, when two of them walked on
+        one day."""
+        days = [self._days[pid] for pid in self.chosen_participants() if pid in self._days]
+        if len(set(days)) == len(days):
+            return frozenset()
+        return frozenset(column for column in self.by_column if column.startswith(_SHARED_PREFIXES))
 
     def set_participants(self, pids) -> None:
         """Tick exactly these participants."""
@@ -1060,7 +1100,7 @@ class CompareWindow(QWidget):
     def _put_overview(self, key) -> None:
         _data, columns, _selection, lag = key
         self.working_label.hide()
-        self.matrix.set_data([self.by_column[c] for c in columns], self._cache[key], lag)
+        self.matrix.set_data([self.by_column[c] for c in columns], self._cache[key], lag, self.shared_values())
         self.matrix.set_dimmed(self._out_of_date)
         self.matrix_stack.setCurrentIndex(1)
 
@@ -1094,7 +1134,8 @@ class CompareWindow(QWidget):
         found = study_stats.pairs(self.table, a, b, selection, lag)
         head, left = summary_texts(summary)
         self.summary_label.setText(head)
-        notes = [f"The second value is taken {lag_words(lag)}." if lag else "", left, TOGETHER_NOTE if together else ""]
+        shared = SHARED_NOTE if self.shared_values().intersection((a, b)) else ""
+        notes = [f"The second value is taken {lag_words(lag)}." if lag else "", left, TOGETHER_NOTE if together else "", shared]
         self.note_label.setText(" ".join(n for n in notes if n))
         self.note_label.setVisible(any(notes))
         if not summary.per_person:
@@ -1270,6 +1311,11 @@ class CompareWindow(QWidget):
         self.moment_label.setText(text)
         self.moment_label.setToolTip("<qt>" + html.escape(text) + "</qt>")
         self.moment_bar.show()
+        self._bring_into_view(self.moment_btn)
+
+    def _bring_into_view(self, part) -> None:
+        """In a window too small for everything: scroll to what has just appeared (once the layout has placed it)."""
+        QTimer.singleShot(0, self, functools.partial(self.scroller.ensureWidgetVisible, part))
 
     def moment(self):
         """(participant, minute_s) that the bar offers, None while it is hidden."""
@@ -1293,6 +1339,8 @@ class CompareWindow(QWidget):
         self._own_news = False
         self.message.setText(text)
         self.message.setVisible(bool(text))
+        if text:
+            self._bring_into_view(self.message)
 
     def _tell(self, text: str) -> None:
         """News about what was done with the numbers shown now: it goes when they change."""

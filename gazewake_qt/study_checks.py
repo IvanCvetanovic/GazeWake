@@ -414,8 +414,8 @@ def check_air_clock(air, walks: list) -> list:
     best = max(fitting, key=lambda h: (len(fitting[h]), h == 0, sum(fitting[h]), -abs(h)), default=0)
     if best:
         shift = best * 3600
-        text = (f"The places the air sensor wrote down match the phone's GPS track only when the sensor's times are {_moved_text(shift)}. Its clock may be "
-                f"off by about {_hours_text(shift)}.")
+        text = (f"The air sensor's times may be shifted by about {_hours_text(shift)}: {_moved_text(shift)}, the places it wrote down match the phone's "
+                "GPS track.")
         text += (" If the GPS file has a wrong time instead, the sensor is right." if len(walks) == 1 else
                  f" This was judged from all {len(walks)} walks that share this file.")
         return [[Finding("check", "AIR_CLOCK", text, "air", shift)] for _ in walks]

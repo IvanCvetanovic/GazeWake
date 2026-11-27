@@ -730,6 +730,13 @@ class WindowOnFakeScreens(FakeScreensCase):
         self.assertGreater(again.width(), 640, "cut to the screen, not reduced to a stub")
         self.assertTrue(again.layout_fits(area))
 
+    def forget_what_was_used_last(self, ini):
+        """The settings file as the program left it before it remembered the arrangement used the last time by itself (which now comes before everything else)."""
+        from PySide6.QtCore import QSettings
+        q = QSettings(str(Path(STATE["tmp"].name) / ini), QSettings.Format.IniFormat)
+        q.remove("ui")
+        q.sync()
+
     def test_the_precedence_of_a_start_layout_then_window_place_then_defaults(self):
         provider = S.parse_screen_spec("2560x1440", taskbar=48)
         fresh = self.make(provider, "prec-none.ini", show=False)
@@ -740,6 +747,9 @@ class WindowOnFakeScreens(FakeScreensCase):
         win.setGeometry(300, 200, 1000, low)
         self.drain()
         win.close()                                                                    # the window place is saved when the window closes
+        used_last = self.make(provider, "prec.ini", show=False)
+        self.assertEqual(used_last.restore_startup(), "last", "the arrangement used the last time comes first")
+        self.forget_what_was_used_last("prec.ini")
         place_only = self.make(provider, "prec.ini", show=False)
         self.assertEqual(place_only.restore_startup(), "window")
         place_only.show()
@@ -751,6 +761,10 @@ class WindowOnFakeScreens(FakeScreensCase):
         both.setGeometry(50, 60, 900, low + 10)
         self.drain()
         both.close()                                                                   # (the place saved at close is the smaller one)
+        again = self.make(provider, "prec.ini", show=False)
+        self.assertEqual(again.restore_startup(), "last", "what was used last wins over the saved layout")
+        self.assertEqual((again.width(), again.height()), (900, low + 10))
+        self.forget_what_was_used_last("prec.ini")
         starter = self.make(provider, "prec.ini", show=False)
         self.assertEqual(starter.restore_startup(), "layout", "a saved layout wins over the place saved at close")
         starter.show()
@@ -859,6 +873,7 @@ class WindowOnFakeScreens(FakeScreensCase):
             self.assertFalse(newer.restore_layout())
             q.remove("layout/version")
             q.sync()
+            self.forget_what_was_used_last("versions.ini")                        # this is about the saved layout and the place saved at close
             nothing = self.make(provider, "versions.ini", show=False)
             self.assertIsNone(nothing.settings.load_layout(), "no version number: not trusted")
             self.assertEqual(nothing.restore_startup(), "window" if nothing.settings.load_place("window") else "")

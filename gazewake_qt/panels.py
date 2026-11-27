@@ -196,6 +196,8 @@ class SignalsPanel(PanelBody):
     """The list of everything the timeline can show, with check boxes: every signal track of the recording (grouped by source) and the fixation, saccade and
     blink lanes. Toggling a row shows or hides it in the timeline (through the controller, so every view agrees)."""
 
+    chosen = Signal(str, bool)                                 # the person ticked or unticked a row: the track or lane id, and whether it is ticked
+
     def __init__(self, controller, thememgr=None, parent: QWidget | None = None):
         super().__init__(parent)
         self.ctl = controller
@@ -265,6 +267,7 @@ class SignalsPanel(PanelBody):
     def _add(self, layout: QVBoxLayout, row: CheckRow, key: str) -> None:
         self.rows[key] = row
         row.toggled.connect(self.ctl.set_visible)
+        row.toggled.connect(self.chosen)                       # (a row says `toggled` only when the person flips it, never for setChecked)
         layout.addWidget(row)
 
     def sync(self) -> None:
@@ -313,6 +316,8 @@ class PlaybackBar(PanelBody):
     that (`wide_need`, about 700 logical pixels) the chips become ONE button with a menu of the speeds, and the frame number moves into the tooltip of the time (the
     labels keep their text, so nothing that reads them changes); play, the two steps, the time, the slider and the speed always stay. Its minimum width is that of the
     narrow form (`NARROW_MIN_W`, measured, about 480), so a window can be as narrow as the other panels allow (a 1280 x 720 screen at 200 % is 640 logical pixels)."""
+
+    speedChosen = Signal(float)                                # the person chose a speed here (a chip or the menu)
 
     def __init__(self, controller, thememgr=None, parent: QWidget | None = None):
         super().__init__(parent)
@@ -369,7 +374,7 @@ class PlaybackBar(PanelBody):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setToolTip(f"Play at {sp:g} times the speed")
-            b.clicked.connect(lambda _c=False, sp=sp: controller.set_speed(sp))
+            b.clicked.connect(lambda _c=False, sp=sp: self._choose_speed(sp))
             self.speed_group.addButton(b)
             self.speed_buttons[sp] = b
             sl.addWidget(b)
@@ -388,7 +393,7 @@ class PlaybackBar(PanelBody):
             a = self.speed_menu.addAction(f"{sp:g}\u00d7")
             a.setCheckable(True)
             a.setChecked(sp == controller.speed)
-            a.triggered.connect(lambda _c=False, sp=sp: controller.set_speed(sp))
+            a.triggered.connect(lambda _c=False, sp=sp: self._choose_speed(sp))
             self.speed_menu_group.addAction(a)
             self.speed_actions[sp] = a
         self.speed_menu_btn.setMenu(self.speed_menu)
@@ -410,6 +415,10 @@ class PlaybackBar(PanelBody):
         self._min_h = self._layout.minimumSize().height()
         self._set_narrow(False)
         self.on_position(controller.playhead_ms, controller.target_index)
+
+    def _choose_speed(self, speed: float) -> None:
+        self.ctl.set_speed(speed)
+        self.speedChosen.emit(speed)
 
     # ---- the bar shrinks: the speeds become one menu button, the frame number moves into a tooltip
     def _set_narrow(self, narrow: bool) -> None:

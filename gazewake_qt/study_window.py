@@ -33,6 +33,12 @@ shown counts as out of date, a comparison is marked so, and a viewer that still 
 first participant who got files is selected. When it added nothing, the study shown is as before. A chosen folder that holds no data yet is shown as such
 (`new_folder`), and "Add data..." can start a study in it.
 
+WHAT COMES BACK. What the person changes in this window is there the next time, with nothing to save by hand (ui_memory.py, in the settings file; nothing
+without one): the size and place of the window and whether it is maximised, the line between the list and the right side, the widths of the list's columns,
+"Show walk" or "Show whole day" (the choice holds for every participant that is then shown) and the selected participant, for the folder it was chosen in
+only; also where "Export table..." saved last and, while no study has been read yet, the folder chosen last. The dialogs and the "Compare values" window are
+given the same memory (`ui_memory`) for what they keep.
+
 KEYS AND THE VIEWER. The viewer's keys (Space, the arrows, Home, A, 1 to 9, Delete ...) act from every window of the program. The study window keeps every key that
 is pressed in it for itself (`StudyWindow.event`), so that typing here never moves a video or makes a mark.
 
@@ -65,6 +71,7 @@ from . import data, icons, screens, study_jobs, theme
 from .scale import format_time
 from .study_model import SEVERITIES, SOURCE_NAMES, SOURCES, StudyError, StudyTable
 from .study_timeline import LocalClock, StudyTimeline, day_text
+from .ui_memory import UiMemory, keep_columns, keep_splitter, keep_window
 
 __all__ = ["StudyWindow", "StudyScanner", "StudyJob", "ParticipantList", "STATUS_SYMBOLS", "STATUS_WORDS", "SEVERITY_SYMBOLS", "SEVERITY_WORDS", "SETTINGS_KEY",
            "findings_html", "ADJUSTED_ROLE", "ADJUSTED_WORD", "OPEN_AGAIN", "STOPPED_OPENING", "STALE_TEXT", "TOO_LATE", "EXPORT_CANCELLED", "COMPARE_CANCELLED",
@@ -73,6 +80,11 @@ __all__ = ["StudyWindow", "StudyScanner", "StudyJob", "ParticipantList", "STATUS
            "DROP_BUSY"]
 
 SETTINGS_KEY = "study/folder"                          # the folder that was read last, in the settings file of the program
+WINDOW_MEMORY, SPLIT_MEMORY, COLUMNS_MEMORY = "study/window", "study/split", "study/columns"      # what the person arranges (ui_memory.py)
+WHOLE_DAY_MEMORY, SELECTED_MEMORY = "study/whole_day", "study/selected"                           # ... and chooses
+STUDY_CHOOSER = "study"                                # the folder chosen last for "Open study folder...": where it starts when no study was ever read
+KIND_MEMORY, EXPORT_FOLDER = "export/kind", "export"   # of "Export table...": the kind of table, and the name of the folder of its save dialog
+EXPORT_KINDS = ("excel", "standard")
 DEFAULT_SIZE = (1280, 720)
 MIN_SIZE = (890, 430)                                   # everything can be seen at this size; it fits a 1366 x 768 screen, also at 150 % scaling (895 x 432 of room)
 STATUS_SYMBOLS = {"ok": "OK", "check": "?", "problem": "!", "missing": "-"}                # never colour alone: every mark has its own sign
@@ -137,6 +149,11 @@ def _status_colour(t: theme.Tokens, status: str) -> str:
 def _tip(lines) -> str:
     """A tool tip that is shown as the plain text it is (file names can hold '<')."""
     return "<qt>" + "<br>".join(html.escape(str(line)) for line in lines) + "</qt>"
+
+
+def _folder_key(folder: str) -> str:
+    """A folder as it is compared with another one (from its text only)."""
+    return os.path.normcase(os.path.normpath(folder))
 
 
 def _sorted_findings(findings) -> list:
@@ -397,6 +414,7 @@ class ParticipantList(QTreeWidget):
         header.setMinimumSectionSize(36)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)       # the day takes what is left, so the list has no empty column
         self._widths: list = []
+        self.keeper = None                                  # what keeps the widths that the person drags (ui_memory.ColumnKeeper), when there is one
         self.itemDoubleClicked.connect(self._double_clicked)
 
     def _double_clicked(self, _item, _column: int) -> None:
@@ -454,6 +472,8 @@ class ParticipantList(QTreeWidget):
         for column, width in enumerate(self._widths):
             if column != 1:
                 self.setColumnWidth(column, width)
+        if self.keeper is not None:
+            self.keeper.apply()                             # the widths that the person gave them (`wanted_width` stays that of the words and marks)
 
     def wanted_width(self) -> int:
         """The width at which no column is cut: the columns, the frame and a scroll bar."""
@@ -520,7 +540,7 @@ def _added_words(reports) -> str:
 
 def _ask_export_style(parent: QWidget, excel: bool):
     from .study_exportui import ask_style
-    return ask_style(parent, excel)
+    return ask_style(parent, excel, getattr(parent, "ui_memory", None))
 
 
 def _ask_export_file(parent: QWidget, start: str) -> str:
@@ -631,6 +651,10 @@ class StudyWindow(QWidget):
         self._notice = notice if notice is not None else _show_notice
         self._choose_folder = choose_folder if choose_folder is not None else _ask_for_folder
         self.settings = QSettings(str(settings_path), QSettings.Format.IniFormat) if settings_path else None
+        self.ui_memory = UiMemory(self.settings)            # what the person changes is there the next time; the dialogs take it from here
+        self.window_keeper = self.split_keeper = None       # what keeps the window's place and the splitter (None without a settings file)
+        self._whole_day = self.ui_memory.get_bool(WHOLE_DAY_MEMORY, False)          # "Show whole day" was chosen last, not "Show walk"
+        self._choosing = False                              # the program itself is selecting a participant: not a choice that is kept
         self.info = None                                    # the StudyInfo that is shown
         self.scanner: StudyScanner | None = None            # the reading that runs now
         self.launcher = None                                # the viewer opened last (kept so that its windows are not collected)
@@ -674,6 +698,7 @@ class StudyWindow(QWidget):
         if thememgr is not None:
             thememgr.changed.connect(self._theme_changed)
         self.fit_to_screen()
+        self._keep_arrangement()
         start = str(folder) if folder else self.saved_folder()
         if start:
             self.open_folder(start)
@@ -751,6 +776,7 @@ class StudyWindow(QWidget):
         left_lay.setSpacing(theme.SPACING[0])
         self.list = ParticipantList()
         self.list.currentItemChanged.connect(self._selection_changed)
+        self.list.currentItemChanged.connect(self._remember_selection)
         self.list.openRequested.connect(self.open_participant)
         left_lay.addWidget(self.list, 1)
         self.list_legend = QLabel("   ".join(f"{STATUS_SYMBOLS[s]} = {STATUS_WORDS[s]}" for s in ("ok", "check", "problem", "missing")))
@@ -796,6 +822,7 @@ class StudyWindow(QWidget):
         right_lay.addLayout(views)
         self.timeline = StudyTimeline(self.thememgr)
         self.timeline.setMinimumHeight(self.timeline.minimumSizeHint().height())     # a short window shortens the list of problems, never a lane
+        self.timeline.viewChosen.connect(self._view_chosen)                          # its keys W and Home choose as the two buttons do
         right_lay.addWidget(self.timeline, 3)
         self.timeline_legend = QLabel("Shaded: the walk.  Bar: data.  Thin line: wristband worn.  Striped: if shifted (a suggestion only).  "
                                       "Wheel or + and -: zoom.  Drag or arrow keys: move.")
@@ -859,6 +886,40 @@ class StudyWindow(QWidget):
         r = screens.default_window_rect(DEFAULT_SIZE, area)
         self.setGeometry(QRect(r.x, r.y, r.w, r.h))
 
+    # ------------------------------------------------------------------------------------------------------------------------------ what is remembered
+    def _keep_arrangement(self) -> None:
+        """The window's size and place, the splitter and the list's columns: as the person left them (fitted to the screens that exist now), and kept from now
+        on. Called before the window is shown."""
+        if not self.ui_memory.stores:
+            return
+        self.window_keeper = keep_window(self, self.ui_memory, WINDOW_MEMORY)
+        self.window_keeper.restore()
+        self.split_keeper = keep_splitter(self.splitter, self.ui_memory, SPLIT_MEMORY)
+        draggable = [c for c in range(self.list.columnCount()) if c != 1]            # the day takes what is left
+        self.list.keeper = keep_columns(self.list.header(), self.ui_memory, COLUMNS_MEMORY, draggable)
+
+    def _remember_selection(self, *_args) -> None:
+        """The participant that is selected now was chosen by the person (or by what the person asked for): it is the selected one the next time that this
+        folder is read."""
+        p = self.current_participant()
+        if p is not None and self.info is not None and not self._choosing:
+            self.ui_memory.put_data(SELECTED_MEMORY, {"folder": self.info.root, "pid": p.pid, "day": p.day})
+
+    def _remembered_participant(self, root: str):
+        """(number, day) of the participant chosen last in the folder `root`; None when none is remembered for it."""
+        kept = self.ui_memory.get_data(SELECTED_MEMORY, kind=dict) or {}
+        folder, pid, day = kept.get("folder"), kept.get("pid"), kept.get("day")
+        if not all(isinstance(v, str) and "\0" not in v for v in (folder, pid, day)) or _folder_key(folder) != _folder_key(root):
+            return None
+        return pid, day
+
+    def _view_chosen(self, whole_day: bool) -> None:
+        """"Show walk" (False) or "Show whole day" (True) was chosen, with the button or the key."""
+        if self.current_participant() is None:
+            return
+        self._whole_day = bool(whole_day)
+        self.ui_memory.put(WHOLE_DAY_MEMORY, self._whole_day)
+
     # ------------------------------------------------------------------------------------------------------------------------------ keys
     def event(self, ev) -> bool:
         if ev.type() == QEvent.Type.ShortcutOverride:
@@ -908,9 +969,10 @@ class StudyWindow(QWidget):
         if self.add_dialog is not None:
             self.say(ADD_OPEN)
             return
-        start = self.info.root if self.info is not None else self.new_folder or self.saved_folder()
+        start = self.info.root if self.info is not None else self.new_folder or self.saved_folder() or self.ui_memory.folder(STUDY_CHOOSER)
         chosen = self._choose_folder(self, start)
         if chosen:
+            self.ui_memory.remember_folder(STUDY_CHOOSER, chosen, is_folder=True)
             self.open_folder(chosen)
 
     def open_folder(self, folder) -> None:
@@ -1005,8 +1067,12 @@ class StudyWindow(QWidget):
         folder = self.scanner.folder if self.scanner is not None else info.root
         before = self.current_participant()
         keep = (before.pid, before.day, before.folder) if before is not None else None
+        if keep is None:                                    # none was shown: the one chosen the last time, if that was in this folder
+            kept = self._remembered_participant(info.root)
+            keep = (*kept, "") if kept is not None else None
         wanted, self._select_after = self._select_after, None
-        if wanted is not None and any((p.pid, p.day) == wanted for p in info.participants):
+        added = wanted is not None and any((p.pid, p.day) == wanted for p in info.participants)
+        if added:
             keep = (*wanted, "")                            # the first participant who got files
         self.info, self.new_folder = info, ""
         self.stale = False                                  # this reading began after the last saved change (a change stops a reading under way)
@@ -1014,6 +1080,8 @@ class StudyWindow(QWidget):
         self._save_folder(folder)
         self.setWindowTitle(f"GazeWake - study - {os.path.basename(os.path.normpath(info.root)) or info.root}")
         self._show_study(keep)
+        if added:
+            self._remember_selection()                      # selected because the person added files for it
         note, self._pending_note = self._pending_note, None
         if note is not None:
             self.say(note)
@@ -1054,14 +1122,22 @@ class StudyWindow(QWidget):
         self.stack.setCurrentWidget(self.splitter)
         left = self.list.wanted_width()
         self.splitter.widget(0).setMinimumWidth(left)                        # no column of the list is ever cut
+        if self.split_keeper is not None:
+            self.split_keeper.flush()                                        # a drag that still waits is kept before the program sets sizes
         self.splitter.setSizes([left, max(1, self.width() - left)])
+        if self.split_keeper is not None:
+            self.split_keeper.apply()                                        # ... and then those that the person chose
         if self.info.participants:
             everyone = list(enumerate(self.info.participants))
             chosen = next((i for i, p in everyone if (p.pid, p.day, p.folder) == keep), None)       # the same folder, else the same number on the same day
             if chosen is None:
                 chosen = next((i for i, p in everyone if keep is not None and (p.pid, p.day) == keep[:2]), 0)
-            self.list.setCurrentItem(self.list.topLevelItem(chosen))
-            self.list.setFocus()
+            self._choosing = True                           # (a participant shown for want of the remembered one must not replace it)
+            try:
+                self.list.setCurrentItem(self.list.topLevelItem(chosen))
+                self.list.setFocus()
+            finally:
+                self._choosing = False
         self._selection_changed()
 
     def current_participant(self):
@@ -1077,6 +1153,8 @@ class StudyWindow(QWidget):
         else:
             self.title.setText("No participants were found in this folder." if self.info is not None and not self.info.participants else "")
         self.timeline.set_participant(p, self.info.settings if self.info is not None else None)
+        if p is not None and self._whole_day:
+            self.timeline.show_whole_day()
         self._update_buttons()
         self.walk_btn.setEnabled(self.timeline.has_walk())
         self.walk_btn.setToolTip("The walk with a few minutes before and after (W, when the timeline has the focus)" if self.timeline.has_walk() else
@@ -1089,9 +1167,11 @@ class StudyWindow(QWidget):
 
     def _show_walk(self) -> None:
         self.timeline.show_walk()
+        self._view_chosen(False)
 
     def _show_day(self) -> None:
         self.timeline.show_whole_day()
+        self._view_chosen(True)
 
     # ------------------------------------------------------------------------------------------------------------------------------ what can be pressed
     def _blocked(self) -> str:
@@ -1432,7 +1512,7 @@ class StudyWindow(QWidget):
             if self.comparison is None:
                 from .study_compare import CompareWindow     # the pictures are loaded when they are first asked for
                 # made empty and filled afterwards: a Qt window whose making fails half-way can end the whole program when it quits
-                self.comparison = CompareWindow(StudyTable(), self.thememgr)
+                self.comparison = CompareWindow(StudyTable(), self.thememgr, ui_memory=self.ui_memory)
                 self.comparison.moment_requested.connect(self.show_moment)
             self.comparison.set_table(found.table, names=found.names, info=info)
         except Exception as e:                               # noqa: BLE001 - said, not lost
@@ -1626,12 +1706,16 @@ class StudyWindow(QWidget):
         self._asking = True
         self._update_buttons()
         try:
-            style = self._choose_style(self, study_exportui.excel_preferred())
+            last = self.ui_memory.get_choice(KIND_MEMORY, EXPORT_KINDS)
+            style = self._choose_style(self, study_exportui.excel_preferred() if last is None else last == "excel")
             if not style:
                 return False
-            path = self._choose_save(self, study_exportui.start_path(info.root))
+            if style in EXPORT_KINDS:
+                self.ui_memory.put(KIND_MEMORY, style)
+            path = self._choose_save(self, study_exportui.start_path(info.root, self.ui_memory.folder(EXPORT_FOLDER)))
             if not path:
                 return False
+            self.ui_memory.remember_folder(EXPORT_FOLDER, path)
         finally:
             self._asking = False
             self._update_buttons()

@@ -16,6 +16,13 @@ Tabs: "Overview" (a coloured square of the chosen values), "Two values" (each pa
 "Table" (the minutes behind the pair, to copy or save). One row of filters above the tabs applies to all of them; the picture over time shows every minute at
 its own time, so the delay of the second value does not move it.
 
+REMEMBERED for the next time (`ui_memory`, a ui_memory.UiMemory; nothing without one, or without a settings file): the window's size, place and maximised
+state, the tab, the first and the second value, the ticked values of the overview and its folded groups, "Each participant" or "All together", the highlighted
+participant and the one shown over time, the kind of table on the "Table" tab, how that table is sorted and its column widths, and where "Save as CSV..." saved
+last. The filters above the tabs (participants, walk minutes only, warm-up, delay) are NOT kept: they decide which minutes the numbers come from, so every new
+window starts with their defaults. The choices of the last time are given to the first table that can be compared; ticks of measurements that a table has none
+of are kept for a later one.
+
 KEYS. Tab moves between the controls, the arrow keys move inside a picture, Enter or Space picks there, Escape closes the bar "Show this moment". Every key
 pressed here stays here: it never moves a video or makes a mark in an open viewer.
 """
@@ -42,6 +49,7 @@ from . import icons, screens, study_exportui, study_jobs, study_stats, theme
 from .study_charts import LinesView, MatrixView, Panel, ScatterGrid, TogetherScatter, Variable, lag_words, minutes_words, no_number_words, number_text, rho_text
 from .study_model import SOURCE_NAMES, Column, StudyError, StudyTable
 from .study_timeline import LocalClock, day_text
+from .ui_memory import UiMemory, keep_columns, keep_window
 
 __all__ = ["CompareWindow", "PairModel", "PairRow", "screen_variables", "summary_texts", "pair_rows", "pair_export_table", "CAVEAT", "EXPLANATION",
            "OUT_OF_DATE", "SHARED_NOTE", "MIN_SIZE", "SMALLEST", "MAX_VALUES", "OVERVIEW", "TWO_VALUES", "OVER_TIME", "TABLE"]
@@ -69,6 +77,8 @@ MIN_SIZE = (870, 560)                                  # the window's content is
 SMALLEST = (640, 360)                                  # scroll bar) ... but the window may be, on a small screen: the rest is reached by scrolling
 DEBOUNCE_MS = 150                                      # the numbers are worked out this long after the last change of the filters
 CACHE_SIZE = 12                                        # overviews that are kept
+MAX_KEPT = 200                                         # at most this many ticks of measurements that a table has none of are remembered
+KINDS = ("excel", "standard")                          # of the table on the "Table" tab
 OVERVIEW, TWO_VALUES, OVER_TIME, TABLE = range(4)
 _TAB_NAMES = ("Overview", "Two values", "Over time", "Table")
 _GROUPS = (("emp_", "wrist"), ("gps_", "gps"), ("atmo_", "air"), ("ref_", "weather"), ("neon_", "eye"))     # the order of the lists
@@ -190,6 +200,10 @@ class PairModel(QAbstractTableModel):
         self.tips: list = []
         self._place: dict = {}                         # participant -> its place in the table
         self._sorted = (0, Qt.SortOrder.AscendingOrder)
+
+    def start_sorted(self, column: int, order) -> None:
+        """How rows that are still to come are to be sorted (as the person chose the last time)."""
+        self._sorted = (column, order)
 
     def set_rows(self, rows: list, headers: list, tips: list) -> None:
         self.beginResetModel()
@@ -401,8 +415,13 @@ class CompareWindow(QWidget):
     moment_requested = Signal(str, object)             # participant, start of the minute (whole seconds since 1970 UTC)
 
     def __init__(self, table: StudyTable, thememgr, parent: QWidget | None = None, *, names: dict | None = None, info=None, background: bool = True,
-                 choose_save=None):
+                 choose_save=None, ui_memory=None):
         super().__init__(parent, Qt.WindowType.Window)
+        self.ui_memory = ui_memory if ui_memory is not None else getattr(parent, "ui_memory", None) or UiMemory()
+        self.window_keeper = self.column_keeper = None  # what keeps the window's place and the table's column widths (None without a settings file)
+        self._restoring = False                        # the choices of the last time are being set: not choices that are made now
+        self._restored = False                         # a table has been given what was chosen the last time
+        self._closed_groups = {g for g in self.ui_memory.get_data("compare/closed_groups", [], list) if isinstance(g, str)}
         self.thememgr, self._background = thememgr, background
         self._choose_save = choose_save if choose_save is not None else study_exportui.choose_save
         self.table, self.info = StudyTable(), None
@@ -436,6 +455,7 @@ class CompareWindow(QWidget):
         if thememgr is not None:
             thememgr.changed.connect(self._theme_changed)
         self.fit_to_screen()
+        self._keep_arrangement()
         self.set_table(table, names=names, info=info)
 
     # ------------------------------------------------------------------------------------------------------------------------------ building
@@ -561,6 +581,8 @@ class CompareWindow(QWidget):
         self.chooser.setAccessibleName("Values in the overview")
         self.chooser.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.chooser.itemChanged.connect(self._value_ticked)
+        self.chooser.itemCollapsed.connect(functools.partial(self._group_folded, True))
+        self.chooser.itemExpanded.connect(functools.partial(self._group_folded, False))
         self.count_label = _label("", "caption", True)
         self.usual_btn = QPushButton("Usual values")
         self.usual_btn.clicked.connect(self._usual_values)
@@ -644,7 +666,9 @@ class CompareWindow(QWidget):
         self.kind_box = QComboBox()
         self.kind_box.addItem(study_exportui.EXCEL_CHOICE, "excel")
         self.kind_box.addItem(study_exportui.STANDARD_CHOICE, "standard")
-        self.kind_box.setCurrentIndex(0 if study_exportui.excel_preferred() else 1)
+        kind = self.ui_memory.get_choice("compare/kind", KINDS)
+        self.kind_box.setCurrentIndex(0 if (study_exportui.excel_preferred() if kind is None else kind == "excel") else 1)
+        self.kind_box.activated.connect(self._kind_chosen)
         self.kind_box.setAccessibleName("Kind of table for Copy and Save")
         self.kind_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.copy_btn = QPushButton("Copy")
@@ -666,6 +690,7 @@ class CompareWindow(QWidget):
         self.view.horizontalHeader().setHighlightSections(False)
         self.view.horizontalHeader().setSortIndicator(0, Qt.SortOrder.AscendingOrder)
         self.view.setSortingEnabled(True)
+        self.view.horizontalHeader().sectionClicked.connect(self._sort_chosen)      # (after the rows are sorted: the person's click)
         self.view.clicked.connect(self._row_picked)
         self.view.activated.connect(self._row_picked)
         self.table_sentence = _sentence()
@@ -729,6 +754,72 @@ class CompareWindow(QWidget):
         super().resizeEvent(ev)
         self.side.setFixedWidth(max(196, min(320, 196 + (self.width() - MIN_SIZE[0]) // 4)))
 
+    # ------------------------------------------------------------------------------------------------------------------------------ what is remembered
+    def _keep_arrangement(self) -> None:
+        """What the person arranged and chose the last time that does not depend on the table: the window's place (fitted to the screens that exist now), the
+        table's column widths and sorting, "All together" and the tab. Kept from now on. Called before the window is shown."""
+        if not self.ui_memory.stores:
+            return
+        self.window_keeper = keep_window(self, self.ui_memory, "compare/window")
+        self.window_keeper.restore()
+        self.column_keeper = keep_columns(self.view.horizontalHeader(), self.ui_memory, "compare/columns", (0, 1, 4))    # the two values stretch
+        self._restoring = True
+        try:
+            kept = self.ui_memory.get_data("compare/sort", kind=list)
+            if kept is not None and len(kept) == 2 and all(type(v) is int for v in kept) and 0 <= kept[0] <= 4 and kept[1] in (0, 1):
+                order = Qt.SortOrder(kept[1])
+                self.model.start_sorted(kept[0], order)
+                self.view.horizontalHeader().setSortIndicator(kept[0], order)
+            if self.ui_memory.get_bool("compare/together", False):
+                self.together_btn.setChecked(True)
+            self.tabs.setCurrentIndex(self.ui_memory.get_int("compare/tab", OVERVIEW, OVERVIEW, TABLE))
+        finally:
+            self._restoring = False
+
+    def _remembered_values(self):
+        """The columns that were ticked for the overview the last time, as far as this table has them; None when the usual ones are to be shown."""
+        kept = self.ui_memory.get_data("compare/overview", kind=list)
+        if kept is None or not all(isinstance(c, str) for c in kept):
+            return None
+        ticked = set(kept)
+        found = [v.column for v in self.variables if v.column in ticked][:MAX_VALUES]
+        return None if len(found) < 2 <= len(ticked) else set(found)          # fewer than two of them are here: the usual ones
+
+    def _remembered_pair(self):
+        """(first, second) of the last time when this table has both of them, else None."""
+        kept = self.ui_memory.get_data("compare/pair", kind=list)
+        if kept is None or len(kept) != 2 or not all(isinstance(c, str) and c in self.by_column for c in kept):
+            return None
+        return tuple(kept)
+
+    def _restore_people(self) -> None:
+        """The highlighted participant and the one shown over time, as the last time, where this table has them."""
+        for box, name in ((self.highlight_box, "compare/highlight"), (self.person_box, "compare/person")):
+            found = box.findData(self.ui_memory.get_text(name))
+            if found >= 0:
+                box.setCurrentIndex(found)
+
+    def _keep_values(self) -> None:
+        """Keep the ticked values of the overview. Ticks of measurements that this table has none of stay as they were, unless everything was unticked."""
+        before = self.ui_memory.get_data("compare/overview", [], list)
+        absent = [c for c in before if isinstance(c, str) and c not in self.by_column]
+        self.ui_memory.put_data("compare/overview", absent[:MAX_KEPT] + self._values if self._values else [])
+
+    def _group_folded(self, folded: bool, item) -> None:
+        if self._filling:                                      # (building the list opens its groups)
+            return
+        self._closed_groups.add(item.text(0)) if folded else self._closed_groups.discard(item.text(0))
+        self.ui_memory.put_data("compare/closed_groups", sorted(self._closed_groups))
+
+    def _kind_chosen(self, index: int) -> None:
+        kind = self.kind_box.itemData(index)
+        if kind in KINDS:
+            self.ui_memory.put("compare/kind", kind)
+
+    def _sort_chosen(self, *_args) -> None:
+        column, order = self.model.sorted_by
+        self.ui_memory.put_data("compare/sort", [int(column), 0 if order == Qt.SortOrder.AscendingOrder else 1])
+
     # ------------------------------------------------------------------------------------------------------------------------------ the data
     def set_table(self, table: StudyTable, names: dict | None = None, info=None) -> None:
         """Show this table (study_db.load_table), with the viewer's names (study_db.track_names) and the study it came from. The filters, the chosen values
@@ -758,17 +849,24 @@ class CompareWindow(QWidget):
         self.content.setCurrentIndex(0 if self._problem else 1)
         self.explanation.setVisible(not self._problem)
 
+        restore = not self._restored and not self._problem                          # the first table that can be compared
+        self._restored = self._restored or restore
+        remembered = self._remembered_values() if restore else None
         kept = set(self._values) & set(self.by_column)
-        if not had_values or (self._values and not kept):
+        if remembered is not None:
+            kept = remembered
+        elif not had_values or (self._values and not kept):
             kept = set(self._usual())
         self._values = [v.column for v in self.variables if v.column in kept]       # in the order of the list
         self._filling = True
         try:
             self._fill_people()
             self._fill_chooser()
-            first, second = self._first_pair(keep_pair)
+            first, second = self._first_pair((self._remembered_pair() if restore else None) or keep_pair)
             self._fill_values(self.a_box, first)
             self._fill_values(self.b_box, second)
+            if restore:
+                self._restore_people()
         finally:
             self._filling = False
         self.model.set_rows([], [], [])
@@ -850,6 +948,9 @@ class CompareWindow(QWidget):
             item.setCheckState(0, Qt.CheckState.Checked if v.column in self._values else Qt.CheckState.Unchecked)
             item.setToolTip(0, "<qt>" + "<br>".join(html.escape(line) for line in (v.title, v.description) if line) + "</qt>")
         self.chooser.expandAll()
+        for name, group in groups.items():
+            if name in self._closed_groups:                    # folded by the person
+                group.setExpanded(False)
         self._count_words()
 
     def value_items(self) -> dict:
@@ -949,6 +1050,7 @@ class CompareWindow(QWidget):
 
     def _usual_values(self) -> None:
         self.set_overview_values(self._usual())
+        self.ui_memory.forget("compare/overview")             # not a choice of its own: every table has its usual values
 
     def _count_words(self, too_many: bool = False) -> None:
         words = f"Ticked: {len(self._values)} (at least 2, at most {MAX_VALUES})"
@@ -988,11 +1090,15 @@ class CompareWindow(QWidget):
         self._changed({OVERVIEW, TWO_VALUES, OVER_TIME, TABLE})
 
     def _overview_changed(self) -> None:
+        self._keep_values()
         self._changed({OVERVIEW})
 
     def _pair_changed(self, *_args) -> None:
         if self._filling:
             return
+        a, b = self.pair()
+        if a is not None and b is not None:
+            self.ui_memory.put_data("compare/pair", [a, b])
         self._hide_moment()
         self._forget_own_news()
         self._dirty |= {TWO_VALUES, OVER_TIME, TABLE}
@@ -1000,20 +1106,26 @@ class CompareWindow(QWidget):
 
     def _person_changed(self, *_args) -> None:
         if not self._filling:
+            self.ui_memory.put("compare/person", self.person_box.currentData() or "")
             self._hide_moment()
             self._dirty.add(OVER_TIME)
             self._refresh()
 
     def _highlight_changed(self, *_args) -> None:
         if not self._filling:
+            self.ui_memory.put("compare/highlight", self.highlight_box.currentData() or "")
             self.cloud.set_highlight(self.highlight_box.currentData())
 
     def _mode_changed(self, *_args) -> None:
+        if not self._restoring:
+            self.ui_memory.put("compare/together", self.together_btn.isChecked())
         self._hide_moment()
         self._dirty.add(TWO_VALUES)
         self._refresh()
 
     def _tab_changed(self, index: int) -> None:
+        if not self._restoring:
+            self.ui_memory.put("compare/tab", index)
         self.pages.setCurrentIndex(index)
         self.pair_bar.setVisible(index != OVERVIEW)
         self._refresh()
@@ -1210,6 +1322,8 @@ class CompareWindow(QWidget):
                 header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
                 header.resizeSection(column, max(fm.horizontalAdvance("Participant"), fm.horizontalAdvance("Time of the"),
                                                  fm.horizontalAdvance("2031-03-04 00:00")) + 40)
+        if self.column_keeper is not None:
+            self.column_keeper.apply()                         # the widths that the person gave them
 
     def _table_buttons(self) -> None:
         ready = bool(self.model.rows) and not self._out_of_date
@@ -1269,10 +1383,12 @@ class CompareWindow(QWidget):
         data, info, style = self._data, self.info, self.kind_box.currentData()
         table = self._shown_export()
         base = study_jobs.default_export_name(info.root).removesuffix(" per minute.csv")
-        start = os.path.join(study_exportui.documents_folder(), f"{base} {table.columns[2].name} and {table.columns[3].name}.csv")
+        folder = self.ui_memory.folder("compare_csv", study_exportui.documents_folder())
+        start = os.path.join(folder, f"{base} {table.columns[2].name} and {table.columns[3].name}.csv")
         path = self._choose_save(self, start)
         if not path:
             return False
+        self.ui_memory.remember_folder("compare_csv", path)
         if data != self._data or not self._still_current():
             self._tell("Nothing was saved, because the numbers changed while the name was chosen. Please press \"Save as CSV...\" again.")
             return False

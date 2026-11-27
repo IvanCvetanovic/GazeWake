@@ -17,10 +17,11 @@ import sys
 import tempfile
 
 
-def ask_for_zip() -> str:
-    """The recording the person picks in a file dialog ("" when the dialog is closed). Needs a running QApplication. A separate function so a test can replace it."""
+def ask_for_zip(folder: str = "") -> str:
+    """The recording the person picks in a file dialog ("" when the dialog is closed), which starts in `folder`. Needs a running QApplication. A separate function so a
+    test can replace it."""
     from PySide6.QtWidgets import QFileDialog
-    path, _ = QFileDialog.getOpenFileName(None, "Open an eye-tracker export (the .zip file, not unpacked)", "", "Exports (*.zip);;All files (*)")
+    path, _ = QFileDialog.getOpenFileName(None, "Open an eye-tracker export (the .zip file, not unpacked)", folder, "Exports (*.zip);;All files (*)")
     return path
 
 
@@ -96,7 +97,14 @@ def main(argv=None, *, on_started=None) -> int:
     tm = appearance.ThemeManager(app, choice)
     if args.study is not None:
         return open_study(app, tm, args, settings_path, on_started)
-    zip_path = args.zip or ask_for_zip()
+    zip_path = args.zip
+    if not zip_path:
+        from .ui_memory import UiMemory
+        memory = UiMemory.for_path(settings_path)
+        folder = memory.folder("recording")                         # where a recording was picked the last time
+        zip_path = ask_for_zip(folder) if folder else ask_for_zip()
+        if zip_path:
+            memory.remember_folder("recording", zip_path)
     if not zip_path:
         return 0                                                    # the person closed the file dialog: nothing to open
     try:

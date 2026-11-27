@@ -25,6 +25,7 @@ from . import theme
 from .marks import DEFAULT_LANE, DEFAULT_SPAN_MS, NO_LABEL, is_generated, parse_time
 from .panels import PanelBody
 from .scale import format_time
+from .ui_memory import UiMemory, keep_columns, keep_splitter, keep_window
 
 __all__ = ["MarksActions", "MarksPanel", "MarksTableModel", "LabelsDialog", "NoteEdit", "time_text", "zone_sentence", "READ_ONLY_TEXT", "CSV_NAME"]
 
@@ -54,6 +55,7 @@ class MarksActions(QObject):
         self.store, self.ctl, self.window = store, ctl, window
         self.save_dialog = self._ask_for_path                  # (parent, suggested file name) -> path or ""; a test replaces it
         self.labels_dialog = None                              # set by the panel
+        self.memory = UiMemory()                               # where the size of the labels dialog and the folder of the export are kept (the window gives its own)
         self.close_prompt = self._ask_close                    # (parent, sentence) -> True to close anyway; a test replaces it
         self.add_point = self._action("Add a mark at the playhead", self._on_add_point, "A", "Mark this moment (a point) at the playhead")
         self.add_span = self._action("Add a 3-second stretch at the playhead", self._on_add_span, "Shift+A", "Mark a stretch of 3 seconds from the playhead on")
@@ -124,6 +126,8 @@ class MarksActions(QObject):
     def _on_edit_labels(self) -> None:
         dlg = LabelsDialog(self.store, self.window)
         self.labels_dialog = dlg
+        if self.memory.stores:
+            keep_window(dlg, self.memory, "dialogs/labels", place=False).restore()
         dlg.exec()
 
     def save_now(self, timeout: float = 3.0) -> bool:
@@ -153,7 +157,7 @@ class MarksActions(QObject):
         return box.clickedButton() is close
 
     def _ask_for_path(self, parent, name: str) -> str:
-        start = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or ""
+        start = self.memory.folder("marks_csv", QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or "")
         path, _ = QFileDialog.getSaveFileName(parent, "Save the marks as a CSV file", f"{start}/{name}" if start else name, "CSV files (*.csv);;All files (*)")
         return path
 
@@ -163,6 +167,7 @@ class MarksActions(QObject):
         path = self.save_dialog(self.window, CSV_NAME)
         if not path:
             return ""
+        self.memory.remember_folder("marks_csv", path)
         panel = getattr(self.window, "marks_panel", None)
         if panel is not None:
             panel.apply_form()                                 # a label typed and not yet confirmed is in the file too
@@ -339,6 +344,7 @@ class MarksPanel(PanelBody):
         self._form_item: dict | None = None
         self._tied: list = []                                    # (action, button): the button is enabled as its action is
         self._refresh_due = False
+        self._keepers: list = []                                 # what keeps the sizes that the person drags (`remember`)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.timeout.connect(self.refresh)
@@ -483,6 +489,17 @@ class MarksPanel(PanelBody):
             app.applicationStateChanged.connect(self._app_state)
         self.refresh_presets()
         self.refresh()
+
+    # ---- the sizes that the person can drag
+    def remember(self, memory: UiMemory) -> None:
+        """The height of the list against the form and the widths of the list's columns (the last one takes what is left): as the person left them, and kept."""
+        self._keepers = [keep_splitter(self.split, memory, "viewer/marks_split"),
+                         keep_columns(self.table.horizontalHeader(), memory, "viewer/marks_columns", (0, 1, 2))]
+
+    def flush_memory(self) -> None:
+        """Write what waits to be written (the window is closing)."""
+        for keeper in self._keepers:
+            keeper.flush()
 
     # ---- small helpers
     def _button(self, text: str, slot, tip: str, action: QAction | None = None) -> QPushButton:

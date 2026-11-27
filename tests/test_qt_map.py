@@ -2433,7 +2433,7 @@ class MapInTheWindow(unittest.TestCase):
 
     def test_a_second_route_replaces_the_speed_signal_and_keeps_it_ticked_and_a_route_without_speed_takes_it_away(self):
         folder = tmp_path("win-speed-two")
-        win = self.window(with_route=True, folder=folder)
+        win = self.window("map-speed-two.ini", with_route=True, folder=folder)       # its own settings file: what a person ticked in another test is remembered
         self.assertIn("gps_speed_1hz", win.signals_panel.rows, "given to load: the signal is there from the start")
         win.ctl.set_visible("gps_speed_1hz", True)
         old, version = next(t for t in win.ctl.tracks if t.id == "gps_speed_1hz"), win.ctl.tracks_version

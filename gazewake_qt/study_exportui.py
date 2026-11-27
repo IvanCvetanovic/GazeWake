@@ -1,8 +1,11 @@
 """The two questions before the table of a study is exported: for which program (the dialog `ExportDialog`) and under which name (the save dialog of Qt).
 Nothing is written here; the study window does the export on a worker thread (study_jobs.export_table).
 
-    style = ask_style(parent, excel_preferred())                 -> "excel", "standard" or None (cancelled)
-    path = choose_save(parent, start_path(study_root))           -> a file name, or "" (cancelled)
+    style = ask_style(parent, excel_preferred(), memory)         -> "excel", "standard" or None (cancelled)
+    path = choose_save(parent, start_path(study_root, folder))   -> a file name, or "" (cancelled)
+
+With a `memory` (ui_memory.UiMemory) the dialog comes with the size that the person gave it the last time. Which kind was chosen and where the table was
+saved is remembered by the study window.
 """
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ from PySide6.QtWidgets import QButtonGroup, QDialog, QFileDialog, QHBoxLayout, Q
 
 from . import icons, theme
 from .study_jobs import default_export_name
+from .ui_memory import keep_window
 
 __all__ = ["ExportDialog", "ask_style", "choose_save", "excel_preferred", "start_path", "documents_folder", "EXCEL_CHOICE", "STANDARD_CHOICE", "EXPORT_INTRO"]
 
@@ -32,9 +36,10 @@ def documents_folder() -> str:
     return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or os.path.expanduser("~")
 
 
-def start_path(root) -> str:
-    """The name that the save dialog starts with: "<study folder name> per minute.csv" in the Documents folder."""
-    return os.path.join(documents_folder(), default_export_name(root))
+def start_path(root, folder: str = "") -> str:
+    """The name that the save dialog starts with: "<study folder name> per minute.csv" in `folder` (where a table was saved the last time), without one in the
+    Documents folder."""
+    return os.path.join(folder or documents_folder(), default_export_name(root))
 
 
 class ExportDialog(QDialog):
@@ -98,9 +103,11 @@ class ExportDialog(QDialog):
             (self.excel_btn if self.excel_btn.isChecked() else self.standard_btn).setFocus(Qt.FocusReason.TabFocusReason)
 
 
-def ask_style(parent: QWidget | None, excel: bool) -> str | None:
-    """The question for which program the table is; None when the person closed it."""
+def ask_style(parent: QWidget | None, excel: bool, memory=None) -> str | None:
+    """The question for which program the table is; None when the person closed it. `memory` keeps the size of the dialog."""
     dialog = ExportDialog(excel, parent)
+    if memory is not None and memory.stores:
+        keep_window(dialog, memory, "dialogs/export", place=False).restore()
     try:
         return dialog.style_chosen() if dialog.exec() == QDialog.DialogCode.Accepted else None
     finally:

@@ -372,6 +372,37 @@ shiboken6==6.12.0 and av==19.0.2. The meta package "PySide6" is left out on purp
 player, the benchmarks and the tests; a program that plays with Qt Multimedia does not need it. numpy and Pillow are not used. (The venv that all the tests of 2026-11-23 ran in also
 contains the PySide6 meta package, PySide6_Pdf and PySide6_WebEngine; none of them is imported, checked by grep, but this recipe itself was not run to build a clean venv.)
 
+## What the viewer remembers
+
+What the person changes in the viewer window is there at the next start, with nothing to save by hand (`viewer_memory.py`, `ui_memory.py`; the study windows: see the next
+section). It is kept only in the settings file of the user (`--settings`), in names that begin with `ui/`; without a settings file nothing is stored.
+
+- The arrangement used the last time: which panels are shown, where and how large they are, tabs and the front tab, floating panels, the second scene video, extra video windows, the tool
+  bar, the window's place, size, maximised state and screen. It is written a moment after a change and when the window closes, never by a start alone. At a start the program takes it, else the
+  layout saved with "Save layout" (the person's own favourite, never written by itself), else the window place of the last close, else the default of the screen. "Reset layout" is
+  remembered as "the default". Whatever is restored is fitted to the screens that exist now; what a small screen only had to cut or replace by the compact layout is not written back.
+  When everything is closed at once (Windows ends the sign-in), the floating panels and video windows that closed with the window are still part of what is remembered.
+- Gaze ring and gaze trail, playing speed, the ticked signal tracks and event lanes (by id; a track never ticked or unticked keeps its default), the map's colouring, follow, accuracy circle and
+  grid (the street map switch as before), the sizes in the Marks panel, the size of the labels dialog, and the folder where each file chooser was used last (a folder
+  that is gone gives way to the usual one).
+- Not remembered: the playhead, the zoom and place of the timeline and of the map, full screen, the selected mark, anything typed and not confirmed.
+
+## What the study windows remember
+
+The same holds for the study window, "Compare values" and the study dialogs (`ui_memory.py`; the same settings file, never anything in the study folder).
+
+- Study window: size, place, screen and maximised state; the line between the list and the right side; the widths of the list's columns (all but "Day", which takes what is left);
+  "Show walk" or "Show whole day" (it holds for every participant shown); the selected participant (number and day), for the folder it was chosen in only. The study folder is
+  remembered as before; while no study has been read, the folder chooser starts at the folder chosen last.
+- "Compare values": size, place and maximised state, the tab, the first and the second value, the ticked values of the overview and its folded groups, "Each participant" or "All
+  together", the highlighted participant, the participant shown over time, the kind of table on the "Table" tab, its sorting and column widths, and the folder of "Save as CSV...".
+  The first table that can be compared gets these; ticks of measurements it has none of are kept for a later one.
+- "Export table...": the kind of table, the size of that question and the folder of the save dialog. "Fix time...": the size of the dialog. "Add data...": the size of the dialog,
+  the widths of its columns (all but "File") and where "Choose files..." and "Choose folder..." were used last.
+- Not remembered, on purpose: the filters that decide which minutes the numbers come from (participants, walk minutes only, warm-up, delay) start at their defaults, so that nobody
+  reads numbers of a part of the data without having chosen it; the zoom and place of a timeline; anything typed or chosen but not confirmed (the reason, device and shift in "Fix
+  time", the ticks and choices in "Add data").
+
 ## Run
 
 Window (a made-up export zip, or any export), from the repository folder; `-B` keeps `__pycache__` folders out of the repository:
@@ -380,7 +411,7 @@ Window (a made-up export zip, or any export), from the repository folder; `-B` k
     <venv>\Scripts\python.exe -B -m gazewake_qt                      (asks for the export in a file dialog; closing the dialog ends the program)
 
 Options: `--theme light|dark|system` (default: the saved choice, else system), `--player auto|pyav|qtmm` (auto: see "Two ways to decode the video"; the environment variable
-GAZEWAKE_PLAYER replaces "auto"), `--settings FILE` (the .ini file for the saved layout and theme; default: one in the user's config folder). The exit code is 0 after a normal run
+GAZEWAKE_PLAYER replaces "auto"), `--settings FILE` (the .ini file for what the program remembers: see above; default: one in the user's config folder). The exit code is 0 after a normal run
 and 2 when the file cannot be used (the window that says why stays open until it is closed) or no player can be made.
 
 Headless self test of the window (offscreen; needs `--zip`; writes pictures and a report into the folder; exit code 0 when every check passed, 1 when one failed, 2 when the file cannot be
@@ -411,6 +442,9 @@ into the repository; each file skips what it cannot run when PySide6, PyAV or th
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_mp4_info.py        the index reader, where the pictures lie, what a cut file loses, sound that lies apart, a lying or huge index, 10 bit, the layout probe (132 tests; stdlib only, runs on the default Python too, 23 skip there)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_spike.py        data, both players, the window (144 tests)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_long.py         long recordings, loading, the timeline, the player factory (46 tests)
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_ui_memory.py       what the viewer remembers, the shared helpers, damaged and read-only settings files, today's key layout, two participants through the study window (53 tests)
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_ui_memory_study.py  what the study window, "Compare values" and the study dialogs remember, and what they do not (57 tests)
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_ui_memory_review.py  maximised starts on smaller screens, closing every window at once, windows taken apart, places and folders (16 tests)
 
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_player_failures.py    videos Qt cannot open or read to the end, cut-short videos, the open timeout: every request is answered, close() returns (85 tests, offscreen; 7 of them are skipped here and run in a child process)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_close_real.py         close() and the exit of the process on the REAL platform plugin, in child processes (14 tests; needs

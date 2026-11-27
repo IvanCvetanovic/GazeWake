@@ -30,6 +30,9 @@ choices is thrown away, and "Add N files" can only be pressed when the places of
 box is given to study_add.plan as a choice; unticked rows are left out so that they take no place from the others. The list of a box that is open never
 changes under the pointer: what a plan brings for it is filled in when it closes.
 
+REMEMBERED the next time (`ui_memory`, taken from the parent; nothing without a settings file): the size of the dialog, the widths of the columns that can be
+dragged, and where the two file dialogs were used last. Ticks and choices in the table are decisions about this one copy and are not kept.
+
 Keyboard: Tab and Shift+Tab move, Space ticks the selected row, Enter presses the button that has the focus (it never adds anything by itself), Escape stops
 the work that runs and otherwise closes. Keys pressed here never reach the viewer.
 
@@ -55,6 +58,7 @@ from . import icons, screens, theme
 from .study_jobs import NO_MEMORY
 from .study_model import StudyError
 from .study_timeline import day_text
+from .ui_memory import UiMemory, keep_columns, keep_window
 
 __all__ = ["AddDataDialog", "accept_as_copy", "dropped_paths", "carry_over", "when_text", "add_text", "INTRO", "EMPTY_TEXT", "NOTHING_FOUND",
            "STATUS_TEXT", "LEFT_OUT", "ADDED", "COLUMNS", "DEFAULT_SIZE", "MIN_SIZE", "COL_ADD", "COL_WHAT", "COL_FILE", "COL_WHEN", "COL_PERSON", "COL_DAY",
@@ -466,16 +470,17 @@ class AddDataDialog(QDialog):
     added = Signal(object)
 
     def __init__(self, folder, info=None, parent: QWidget | None = None, paths=(), *, thememgr=None, settings_for=None, recognise=None, plan=None, copy=None,
-                 choose_files=None, choose_folder=None):
+                 choose_files=None, choose_folder=None, ui_memory=None):
         super().__init__(parent)
+        self.ui_memory = ui_memory if ui_memory is not None else getattr(parent, "ui_memory", None) or UiMemory()
         self.folder = os.fsdecode(os.fspath(folder))
         self.info = info
         self.thememgr = thememgr if thememgr is not None else getattr(parent, "thememgr", None)
         self._settings_for, self._recognise, self._plan, self._copy = settings_for, recognise, plan, copy
         self._choose_files = choose_files if choose_files is not None else _ask_files
         self._choose_folder = choose_folder if choose_folder is not None else _ask_folder
-        self.files_folder = ""                              # where "Choose files..." was last used
-        self.folder_folder = ""                             # ... and "Choose folder..."
+        self.files_folder = self.ui_memory.folder("add_files")                # where "Choose files..." was last used
+        self.folder_folder = self.ui_memory.folder("add_folder")              # ... and "Choose folder..."
         self.report = None
         self.changed_files = False
         self._paths: list = []                              # what the items on the screen were found in
@@ -511,6 +516,7 @@ class AddDataDialog(QDialog):
             self.thememgr.changed.connect(self._theme_changed)
         self._render()
         self._fit_to_screen()
+        self._keep_sizes()
         if paths:
             self.add_paths(paths)
 
@@ -654,6 +660,14 @@ class AddDataDialog(QDialog):
         r = screens.default_window_rect(DEFAULT_SIZE, area)
         self.resize(r.w, r.h)
 
+    def _keep_sizes(self) -> None:
+        """The size of the dialog and the widths of the columns that can be dragged: as the person left them, and kept from now on."""
+        if not self.ui_memory.stores:
+            return
+        keep_window(self, self.ui_memory, "dialogs/add", place=False).restore()
+        draggable = [column for column, width in enumerate(WIDTHS) if width]          # "File" takes what is left
+        keep_columns(self.table.horizontalHeader(), self.ui_memory, "dialogs/add_columns", draggable)
+
     def _set_tab_order(self) -> None:
         boxes = [box for pair in self._boxes for box in pair if box is not None]
         order = [self.files_btn, self.folder_btn, self.cancel_btn, self.table, *boxes, self.details, self.add_btn, self.close_btn]
@@ -676,6 +690,7 @@ class AddDataDialog(QDialog):
         if self._closed or not chosen:
             return False
         self.files_folder = os.path.dirname(os.path.abspath(chosen[0]))
+        self.ui_memory.remember_folder("add_files", self.files_folder, is_folder=True)
         return self.add_paths(chosen)
 
     def choose_folder(self, _checked: bool = False) -> bool:
@@ -686,6 +701,7 @@ class AddDataDialog(QDialog):
         if self._closed or not chosen:
             return False
         self.folder_folder = os.path.dirname(os.path.abspath(chosen))
+        self.ui_memory.remember_folder("add_folder", self.folder_folder, is_folder=True)
         return self.add_paths([chosen])
 
     def add_paths(self, paths) -> bool:

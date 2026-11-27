@@ -33,6 +33,7 @@ from . import route_geometry as rg
 from . import tile_math
 from .panels import PanelBody
 from .scale import format_time
+from .ui_memory import UiMemory
 
 __all__ = ["MapView", "MapPanel", "ask_for_gpx", "MODES", "WHEEL_STEP"]
 
@@ -143,6 +144,7 @@ class MapView(QWidget):
     hoverChanged = Signal(int)                       # the fix under the pointer, -1 when none
     viewChanged = Signal()                           # zoomed, panned or fitted
     followChanged = Signal(bool)                     # "keep the position in view" was switched on or off (by the person, or by a drag, a key pan or a fit)
+    followDropped = Signal()                         # the person ended the following by taking the map into their own hands (a drag, a key pan, a fit)
 
     def __init__(self, thememgr=None, parent: QWidget | None = None):
         super().__init__(parent)
@@ -158,6 +160,7 @@ class MapView(QWidget):
         self.show_circle = False
         self.show_grid = True
         self.follow = False
+        self._follow_waits = False                    # following that came back from the last time: nothing to move while the whole route is shown
         self.marker_shown = False                     # False for a route that is only for reference (one fix, or no overlap in time with the recording): no marker, no seeking
         self.now_ms = 0.0
         self.duration_ms: float | None = None
@@ -264,6 +267,7 @@ class MapView(QWidget):
             self.show_grid = bool(grid)
             self._layer = None
         if follow is not None:
+            self._follow_waits = False
             changed = bool(follow) != self.follow
             self.follow = bool(follow)
             if self.follow:
@@ -277,6 +281,14 @@ class MapView(QWidget):
         does the same at the start of a drag (map.js: dragstart); without it the view is pulled back to the marker at the next tick of the clock."""
         if self.follow:
             self.set_option(follow=False)
+            self.followDropped.emit()
+
+    def restore_follow(self) -> None:
+        """Follow again, as the person left it the last time. The whole route stays in view (the position is in it) until the map is zoomed: a view that was moved to
+        the marker before it has its size would keep a wrong scale."""
+        self.follow = True
+        self._follow_waits = True
+        self.update()
 
     def recentre(self) -> None:
         """Show the position now in the middle and keep following it (the person asked for it: the "Recentre" action)."""
@@ -351,7 +363,7 @@ class MapView(QWidget):
         return self.view.to_px(*self.proj.project(pos.lat, pos.lon))
 
     def _keep_marker_in_view(self, force: bool = False) -> None:
-        if self.view is None or self.clean is None or not self.marker_shown:
+        if self.view is None or self.clean is None or not self.marker_shown or (self._follow_waits and self.auto_fit and not force):
             return
         x, y = self.marker_px()
         w, h = self.view.width, self.view.height
@@ -992,6 +1004,7 @@ class MapPanel(PanelBody):
     """The dock's content: a toolbar (colouring, fit, options), the canvas or the empty page, and the one-line status."""
 
     message = Signal(str)                             # a plain sentence for the window's status bar
+    choiceMade = Signal(str, object)                  # the person chose: "mode" (a colouring), "follow", "circle" or "grid" (True or False)
     routeChanged = Signal()                           # a route was shown or cleared
     finished = Signal()                               # the GPS file that was being read has been dealt with (route shown or sentence given)
 
@@ -1003,6 +1016,8 @@ class MapPanel(PanelBody):
         self._tile_loader = None                                                        # made when the street map is first switched on: nothing touches the network before
         self._tile_problem = ""
         self.suggestion: str | None = None
+        self.memory = UiMemory()                                                        # where the folder of the file chooser is kept (the window gives its own)
+        self._wanted: dict = {}                                                         # "mode" and "follow" as the person last chose them, for routes that come
         self._busy = False
         self._token = 0
         self._tried: set[str] = set()                                                   # the files that were read already: never offered again
@@ -1034,7 +1049,7 @@ class MapPanel(PanelBody):
             b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setToolTip(MODE_TIP[mode])
-            b.clicked.connect(lambda _c=False, m=mode: self.set_mode(m))
+            b.clicked.connect(lambda _c=False, m=mode: self._choose_mode(m))
             self.mode_group.addButton(b)
             self.mode_buttons[mode] = b
             sl.addWidget(b)
@@ -1151,8 +1166,9 @@ class MapPanel(PanelBody):
         self.shift_apply.clicked.connect(lambda _c=False: self.apply_field())
         self.shift_reset.clicked.connect(lambda _c=False: self.set_shift(0.0))
         self.shift_spin.lineEdit().returnPressed.connect(self.apply_field)
-        self.act_recentre.triggered.connect(lambda _c=False: self.view.recentre())
+        self.act_recentre.triggered.connect(lambda _c=False: self._recentre_chosen())
         self.view.followChanged.connect(self._on_follow_changed)
+        self.view.followDropped.connect(lambda: self._chose("follow", False))
         app = QGuiApplication.instance()
         if app is not None:
             app.applicationStateChanged.connect(self._on_app_state)
@@ -1161,6 +1177,8 @@ class MapPanel(PanelBody):
         self.act_tiles.toggled.connect(self.set_tiles)
         self.act_circle.toggled.connect(lambda on: self.view.set_option(circle=on))
         self.act_grid.toggled.connect(lambda on: self.view.set_option(grid=on))
+        for name, action in (("follow", self.act_follow), ("circle", self.act_circle), ("grid", self.act_grid)):
+            action.triggered.connect(lambda _c=False, n=name, a=action: self._chose(n, a.isChecked()))    # (`triggered`: the person, never the program)
         self.act_open.triggered.connect(lambda _c=False: self.choose_and_load())
         self.empty.open_btn.clicked.connect(lambda _c=False: self.choose_and_load())
         self.empty.use_btn.clicked.connect(lambda _c=False: self.accept_suggestion())
@@ -1215,10 +1233,50 @@ class MapPanel(PanelBody):
             w.setEnabled(route is not None and self.view.marker_shown)
         if not self.view.marker_shown and self.act_follow.isChecked():
             self.act_follow.setChecked(False)                                            # (nothing to follow: the chip does not stay on)
+        self._apply_wanted()
         if route is not None:
             self._set_shift_field(data.route_shift_s(self.rec))
         self.routeChanged.emit()
         return route is not None
+
+    # ---- the person's choices (the window keeps them: viewer_memory.py)
+    def restore_choices(self, mode: str | None = None, follow: bool | None = None, circle: bool | None = None, grid: bool | None = None) -> None:
+        """The choices of the last time; None leaves a choice as it is. A colouring or a following that this route cannot have waits for one that can."""
+        if circle is not None:
+            self.act_circle.setChecked(circle)
+        if grid is not None:
+            self.act_grid.setChecked(grid)
+        if mode is not None:
+            self._wanted["mode"] = mode
+        if follow is not None:
+            self._wanted["follow"] = follow
+        self._apply_wanted()
+
+    def _apply_wanted(self) -> None:
+        """Colour and follow the route that is shown as the person chose, as far as it can be."""
+        if self.view.clean is None:
+            return
+        mode = self._wanted.get("mode")
+        if mode in self.view.available_modes():
+            self.set_mode(mode)
+        if self._wanted.get("follow") and self.view.marker_shown and not self.act_follow.isChecked():
+            self.act_follow.blockSignals(True)                                           # (not as a click does it: the view takes it up when it is ready)
+            self.act_follow.setChecked(True)
+            self.act_follow.blockSignals(False)
+            self.view.restore_follow()
+
+    def _chose(self, name: str, value) -> None:
+        if name in ("mode", "follow"):
+            self._wanted[name] = value
+        self.choiceMade.emit(name, value)
+
+    def _choose_mode(self, mode: str) -> None:
+        self.set_mode(mode)
+        self._chose("mode", self.view.mode)
+
+    def _recentre_chosen(self) -> None:
+        self.view.recentre()
+        self._chose("follow", self.view.follow)
 
     def set_tiles(self, on: bool) -> None:
         """Switch the street map on or off (and remember it). Switched off, the program asks nothing from the network and the plain route is drawn."""
@@ -1240,7 +1298,7 @@ class MapPanel(PanelBody):
                 self._tile_loader.deleteLater()
                 self._tile_loader = None
             self._tile_problem = ""
-        if self.settings is not None:
+        if self.settings is not None and self.settings.map_tiles_on() != on:      # (a switch that comes back at the start writes nothing)
             self.settings.set_map_tiles_on(on)
         self._refresh_status()
 
@@ -1399,10 +1457,14 @@ class MapPanel(PanelBody):
         self.finished.emit()
 
     def choose_and_load(self) -> bool:
-        """Ask for a GPS file and read it ("" from the dialog: nothing happens)."""
+        """Ask for a GPS file and read it ("" from the dialog: nothing happens). The dialog starts in the folder where it was used last, else next to the
+        recording."""
         folder = os.path.dirname(self.suggestion) if self.suggestion else (os.path.dirname(self.rec.path) if self.rec.path else "")
-        path = ask_for_gpx(self, folder)
-        return self.load_gpx(path) if path else False
+        path = ask_for_gpx(self, self.memory.folder("gpx", folder))
+        if not path:
+            return False
+        self.memory.remember_folder("gpx", path)
+        return self.load_gpx(path)
 
     def accept_suggestion(self) -> bool:
         """The person said yes to the offered file: read it now (never before)."""

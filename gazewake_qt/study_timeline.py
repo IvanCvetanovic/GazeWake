@@ -242,9 +242,11 @@ def _tip(text: str) -> str:
 
 
 class StudyTimeline(QWidget):
-    """See the module's own text. `viewChanged(start, end)` after the shown window changed."""
+    """See the module's own text. `viewChanged(start, end)` after the shown window changed. `viewChosen(whole day)` when the person chose with a key which of
+    the two views to see: the whole day (True) or the walk (False)."""
 
     viewChanged = Signal(float, float)
+    viewChosen = Signal(bool)
 
     def __init__(self, thememgr=None, parent: QWidget | None = None):
         super().__init__(parent)
@@ -750,8 +752,10 @@ class StudyTimeline(QWidget):
             self.zoom(1.25)
         elif key == Qt.Key.Key_Home:
             self.show_whole_day()
+            self.viewChosen.emit(True)
         elif key == Qt.Key.Key_W:
             self.show_walk()
+            self.viewChosen.emit(False)
         else:
             super().keyPressEvent(ev)
             return

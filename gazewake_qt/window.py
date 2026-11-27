@@ -10,22 +10,28 @@ Keys (application wide, so they also work in a floating panel and in a second wi
     Home           show the whole recording in the timeline
 
 `LoadWindow` and `Launcher` open a recording without freezing anything: the tables are read on a worker thread (loader.py) while a small window shows the progress;
-when they are read the main window is made from the result. The layout, the place and the size of the window are kept in the settings file (layout: when the person
-saves it; place and size: when the window closes) and come back at the next start.
+when they are read the main window is made from the result.
+
+WHAT COMES BACK at the next start (all of it in the settings file, `LayoutSettings`; nothing without one): what the person changes is remembered by itself
+(viewer_memory.py: the arrangement of the panels and windows used the last time, the gaze ring and trail, the speed, the ticked tracks, the map's choices, the sizes in
+the Marks panel, the folders of the file choosers). "Save layout" keeps a favourite arrangement apart from that, which "Restore layout" brings back at any time.
 
 SCREENS (screens.py holds the rules as pure functions; this module only turns QScreens into `screens.ScreenInfo` and moves windows). A window is always put inside the
 usable area of a screen that exists NOW: the size is kept when it fits, else cut; a saved place on a screen that was unplugged comes back on the primary screen; a layout that
 needs more room than the screen has is replaced by the compact layout (the video and the timeline side by side, no tool bar, slim title bars; `apply_default_layout`,
-`ensure_fits`). `fit_to_screen` is what the start path does for the default layout and size, `restore_startup` the precedence saved layout, then saved place, then
-defaults. A second monitor: a new video window and a floating panel open on the other screen, "View > Move video window to screen" lists the screens (only when there is
+`ensure_fits`). `fit_to_screen` is what the start path does for the default layout and size, `restore_startup` the precedence arrangement used the last time, then saved
+layout, then saved place, then defaults. A second monitor: a new video window and a floating panel open on the other screen, "View > Move video window to screen" lists the screens (only when there is
 more than one), F11 makes a window fill its screen, and the screens that come and go (`QGuiApplication.screenAdded / screenRemoved / primaryScreenChanged`, a screen whose
 size or scale changes) move the windows at once. Only one screen was ever tried (fake screen lists and the offscreen platform's JSON screens in the tests).
 """
 from __future__ import annotations
 
-import os
+import base64
+import binascii
+import functools
+import hashlib
 
-from PySide6.QtCore import QByteArray, QElapsedTimer, QEvent, QObject, QPoint, QRect, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QElapsedTimer, QEvent, QObject, QPoint, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QDockWidget, QHBoxLayout, QLabel, QLayout, QMainWindow, QMenu, QProgressBar, QPushButton, QSizePolicy, QTabBar, QTabWidget, QToolBar,
                                QToolButton, QVBoxLayout, QWidget)
@@ -40,7 +46,11 @@ from .marks_panel import MarksActions, MarksPanel
 from .panels import DockTitleBar, PanelBody, PlaybackBar, SignalsPanel
 from .scale import format_time
 from .timeline import MIN_TRACK_H, TimelineView
+from .ui_memory import UiMemory, margins_of, place_from_data, place_to_data, real_screen_infos, screen_infos
+from .ui_memory import from_qrect as _rect
+from .ui_memory import to_qrect as _qrect
 from .video_view import VideoView
+from .viewer_memory import ViewerMemory
 
 __all__ = ["MainWindow", "VideoWindow", "LoadWindow", "Launcher", "LayoutSettings", "STATE_VERSION", "DOCK_TITLES", "DEFAULT_WINDOW_SIZE", "screen_infos", "resolve_theme_choice", "margins_of"]
 
@@ -59,46 +69,13 @@ TIMELINE_DEFAULT_H = 346                                  # the height asked for
 PLAYBACK_DEFAULT_H = 96                                   # the height asked for the playback dock of the standard layout
 CHROME_ALLOWANCE = 150                                    # what the standard layout leaves out of the window's height when it asks for the video: menu, tool bar, status bar and the separators
 LAYOUT_CHOICES = ("auto", "standard", "compact")           # the View menu's choice of default layout: by the screen (the default), or this one on any screen (remembered in the settings file)
-
-
-def _rect(q: QRect) -> screens.Rect:
-    return screens.Rect(q.x(), q.y(), q.width(), q.height())
-
-
-def _qrect(r: screens.Rect) -> QRect:
-    return QRect(r.x, r.y, r.w, r.h)
+STATE_KEPT_MS = 1000                                       # well after Qt has dropped a state that it kept for a window about to be maximised (0.15 s after the window got its size)
+ARRANGEMENT = "viewer/arrangement"                         # the arrangement used the last time (under ui_memory's "ui/"): one value, so that it is always whole
+MAX_STATE_TEXT = 350_000                                   # the longest saved state of the panels that is read back
 
 
 def _truthy(v) -> bool:
     return str(v).strip().lower() in ("true", "1", "yes")
-
-
-def margins_of(widget: QWidget, fallback: bool = True) -> screens.Margins:
-    """The frame around a top-level window's client area (title bar and borders), measured from its frame geometry. With `fallback` (windows with a native frame) it is
-    never smaller than screens.FRAME_FALLBACK: before a window has been shown its frame is unknown (the frame geometry equals the geometry), and on a real desktop a
-    window has a title bar of about 31 pixels whatever the offscreen platform says."""
-    fg, g = widget.frameGeometry(), widget.geometry()
-    m = screens.Margins(g.x() - fg.x(), g.y() - fg.y(), fg.right() - g.right(), fg.bottom() - g.bottom())
-    if not fallback:
-        return m
-    f = screens.FRAME_FALLBACK
-    return screens.Margins(max(m.left, f.left), max(m.top, f.top), max(m.right, f.right), max(m.bottom, f.bottom))
-
-
-def real_screen_infos() -> list:
-    """The screens of the platform as `screens.ScreenInfo` objects in logical pixels; empty when the program has no screen."""
-    primary = QGuiApplication.primaryScreen()
-    return [screens.ScreenInfo(s.name(), _rect(s.geometry()), _rect(s.availableGeometry()), float(s.devicePixelRatio()), s == primary) for s in QGuiApplication.screens()]
-
-
-def screen_infos() -> list:
-    """The screens the windows are fitted to (what the pure functions of screens.py are given): the platform's screens, unless the environment variable
-    GAZEWAKE_QT_SCREEN holds a virtual one ("2560x1440" or "1366x768@1.5", see screens.parse_screen_spec). The headless platform's own screen is a fixed 800 x 800 and says
-    nothing about a laptop, so a headless run that opens windows of 1480 x 940 names a screen itself (`appearance.prepare_offscreen(screen=...)`, `--screen` of the self test;
-    `appearance.prepare_offscreen()` alone leaves the variable as it is). A test that wants other screens gives the window another provider (`window.screens_provider =
-    lambda: [...]`)."""
-    virtual = screens.parse_screen_spec(os.environ.get("GAZEWAKE_QT_SCREEN", ""))
-    return virtual if virtual else real_screen_infos()
 
 
 def resolve_theme_choice(cli_theme, settings) -> tuple:
@@ -109,11 +86,13 @@ def resolve_theme_choice(cli_theme, settings) -> tuple:
 
 
 class LayoutSettings:
-    """The local settings file (INI) with the saved layout, the place of the window and the theme choice."""
+    """The local settings file (INI) with the saved layout, the place of the window, the theme choice and what the program remembers by itself (`memory`,
+    ui_memory.py; the arrangement used the last time)."""
 
     def __init__(self, path):
         self.path = str(path)
         self.q = QSettings(self.path, QSettings.Format.IniFormat)
+        self.memory = UiMemory(self.q)
 
     def save_layout(self, state: QByteArray, geometry: QByteArray, place: dict | None = None, windows: list | None = None, mode: str = "standard") -> None:
         self.q.setValue("layout/state", state)
@@ -128,24 +107,24 @@ class LayoutSettings:
     def load_layout(self):
         """(state, geometry) of the saved layout, or None. A layout saved by an OLDER version of the program (a smaller layout version number) is still returned: Qt
         restores the panels it knows and leaves the others where they are; a layout of a NEWER version, or no number at all, is not."""
-        state = self.q.value("layout/state")
+        state = self.memory.raw("layout/state")
         if not isinstance(state, QByteArray) or state.isEmpty() or not 1 <= self.layout_version() <= STATE_VERSION:
             return None
-        geo = self.q.value("layout/geometry")
+        geo = self.memory.raw("layout/geometry")
         return state, geo if isinstance(geo, QByteArray) else QByteArray()
 
     def layout_version(self) -> int:
         try:
-            return int(self.q.value("layout/version", 0) or 0)
-        except (TypeError, ValueError):
+            return int(self.memory.raw("layout/version", 0) or 0)
+        except (TypeError, ValueError, OverflowError):
             return 0
 
     def layout_mode(self) -> str:
-        return "compact" if str(self.q.value("layout/mode", "standard")) == "compact" else "standard"
+        return "compact" if str(self.memory.raw("layout/mode", "standard")) == "compact" else "standard"
 
     def layout_choice(self) -> str:
         """The View menu's choice of default layout: "auto" (by the screen; also what a missing or damaged value means), "standard" or "compact"."""
-        v = str(self.q.value("layout/choice", "auto"))
+        v = str(self.memory.raw("layout/choice", "auto"))
         return v if v in LAYOUT_CHOICES else "auto"
 
     def set_layout_choice(self, choice: str) -> None:
@@ -154,7 +133,7 @@ class LayoutSettings:
 
     def map_tiles_on(self) -> bool:
         """Whether the person switched the street map (OpenStreetMap behind the route) on; off unless they did."""
-        return str(self.q.value("map/street_map", "false")).lower() in ("true", "1")
+        return str(self.memory.raw("map/street_map", "false")).lower() in ("true", "1")
 
     def set_map_tiles_on(self, on: bool) -> None:
         self.q.setValue("map/street_map", bool(on))
@@ -167,7 +146,7 @@ class LayoutSettings:
         self.q.sync()
 
     def load_window(self):
-        geo = self.q.value("window/geometry")
+        geo = self.memory.raw("window/geometry")
         return geo if isinstance(geo, QByteArray) and not geo.isEmpty() else None
 
     def load_place(self, prefix: str = "window") -> dict | None:
@@ -186,16 +165,16 @@ class LayoutSettings:
         q.setValue(f"{prefix}/dpr", float(place.get("dpr") or 1.0))
 
     def _read_place(self, prefix: str) -> dict | None:
-        q = self.q
-        rect = screens.rect_from_text(q.value(f"{prefix}/rect", ""))
+        q = self.memory.raw
+        rect = screens.rect_from_text(q(f"{prefix}/rect", ""))
         if rect is None:
             return None
         try:
-            dpr = float(q.value(f"{prefix}/dpr", 1.0) or 1.0)
-        except (TypeError, ValueError):
+            dpr = float(q(f"{prefix}/dpr", 1.0) or 1.0)
+        except (TypeError, ValueError, OverflowError):
             dpr = 1.0
-        return {"rect": rect, "screen": str(q.value(f"{prefix}/screen", "") or ""), "screen_geometry": screens.rect_from_text(q.value(f"{prefix}/screen_geometry", "")),
-                "maximized": _truthy(q.value(f"{prefix}/maximized", False)), "dpr": dpr}
+        return {"rect": rect, "screen": str(q(f"{prefix}/screen", "") or ""), "screen_geometry": screens.rect_from_text(q(f"{prefix}/screen_geometry", "")),
+                "maximized": _truthy(q(f"{prefix}/maximized", False)), "dpr": dpr}
 
     def save_windows(self, places: list) -> None:
         """The extra video windows (their places) that the saved layout remembers."""
@@ -208,18 +187,58 @@ class LayoutSettings:
 
     def load_windows(self) -> list:
         try:
-            n = min(MAX_SAVED_WINDOWS, max(0, int(self.q.value("windows/size", 0) or 0)))
-        except (TypeError, ValueError):
+            n = min(MAX_SAVED_WINDOWS, max(0, int(self.memory.raw("windows/size", 0) or 0)))
+        except (TypeError, ValueError, OverflowError):
             n = 0
         return [p for p in (self._read_place(f"windows/{i}") for i in range(1, n + 1)) if p is not None]
 
+    def save_last(self, record: dict) -> None:
+        """The arrangement used the last time (viewer_memory.py), apart from the saved layout: {"kind": "saved" or "default", "mode", "state" (the bytes of saveState;
+        "state_version" when it is not this program's), "place", "windows" (the places of the extra video windows)}."""
+        state = bytes(record.get("state") or b"")
+        self.memory.put_data(ARRANGEMENT, {
+            "kind": record["kind"], "mode": record["mode"], "state": base64.b64encode(state).decode("ascii"), "sum": hashlib.sha256(state).hexdigest(),
+            "state_version": int(record.get("state_version") or STATE_VERSION), "place": place_to_data(record["place"]),
+            "windows": [place_to_data(p) for p in record.get("windows") or [] if p and p.get("rect") is not None][:MAX_SAVED_WINDOWS]})
+
+    def newer_last(self) -> bool:
+        """Was the arrangement used the last time written by a program with a NEWER version of the panels? (It is ignored here.)"""
+        data = self.memory.get_data(ARRANGEMENT, kind=dict)
+        version = data.get("state_version") if data is not None else None
+        return type(version) is int and version > STATE_VERSION
+
+    def load_last(self) -> dict | None:
+        """The arrangement used the last time as `save_last` takes it, None when there is none or it cannot be trusted: damaged, or of a NEWER version of the panels.
+        One of an older version is returned, like a saved layout (`load_layout`)."""
+        data = self.memory.get_data(ARRANGEMENT, kind=dict)
+        if data is None:
+            return None
+        kind, mode, place, windows = data.get("kind"), data.get("mode"), place_from_data(data.get("place")), data.get("windows")
+        if kind not in ("saved", "default") or mode not in ("standard", "compact") or place is None or not isinstance(windows, list):
+            return None
+        record = {"kind": kind, "mode": mode, "place": place, "state": b"", "state_version": STATE_VERSION,
+                  "windows": [p for p in (place_from_data(w) for w in windows[:MAX_SAVED_WINDOWS]) if p is not None]}
+        if kind == "default":
+            return record
+        version, text = data.get("state_version"), data.get("state")
+        if type(version) is not int or not 1 <= version <= STATE_VERSION or not isinstance(text, str) or not 0 < len(text) <= MAX_STATE_TEXT:
+            return None
+        try:
+            state = base64.b64decode(text.encode("ascii"), validate=True)
+        except (UnicodeEncodeError, binascii.Error, ValueError):
+            return None
+        if hashlib.sha256(state).hexdigest() != data.get("sum"):      # Qt is never given bytes that were changed in the file
+            return None
+        record["state"], record["state_version"] = state, version
+        return record
+
     def saved_theme(self):
         """The theme choice in the file, or None when there is none or it is not a theme."""
-        v = self.q.value("appearance/theme")
+        v = self.memory.raw("appearance/theme")
         return str(v) if v is not None and str(v) in theme.THEME_CHOICES else None
 
     def theme_choice(self, default: str = "system") -> str:
-        v = str(self.q.value("appearance/theme", default))
+        v = str(self.memory.raw("appearance/theme", default))
         return v if v in theme.THEME_CHOICES else default
 
     def set_theme_choice(self, choice: str) -> None:
@@ -344,6 +363,10 @@ class MainWindow(QMainWindow):
         self.rec, self.thememgr = rec, thememgr
         self.ctl = controller or Controller(rec, tracks=tracks, kind=player_kind)
         self.settings = LayoutSettings(settings_path) if settings_path else None
+        self.keeping = ViewerMemory(self)                        # what the person changes is there at the next start (viewer_memory.py)
+        self._substituted = False                                # the compact layout took the place of one that does not fit the screen (`ensure_fits`)
+        self._qt_keeps_state = False                             # Qt still holds the panels of a start for the maximised window: they must not be re-arranged
+        self._fit_again = False                                  # ... and `ensure_fits` found meanwhile that they do not fit the screen
         self.docks: dict[str, QDockWidget] = {}
         self.extra_windows: list[VideoWindow] = []
         self._sized = False
@@ -361,6 +384,7 @@ class MainWindow(QMainWindow):
         self.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
         self.setCentralWidget(EmptyCentral())
         self.resize(DEFAULT_WINDOW_SIZE)
+        self.keeping.apply_playback(self.ctl)                    # gaze ring and trail, speed, ticked tracks: before the panels and menus are made from them
 
         self.video_view = VideoView(self.ctl, thememgr, title="")
         self.video2_view = VideoView(self.ctl, thememgr, title="View 2")
@@ -393,6 +417,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(text, 20000)
         if self.ctl.warning:
             self.statusBar().showMessage(self.ctl.warning, 15000)
+        self.keeping.wire()                                      # the map's and the Marks panel's remembered choices; from here on the person's choices are kept
         self.ctl.seek_frame(0)
 
     # ---- docks
@@ -404,7 +429,9 @@ class MainWindow(QMainWindow):
         d.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable | QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
         d.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         d.dockLocationChanged.connect(lambda *_: QTimer.singleShot(0, self.fix_tab_bars))      # a panel moved: it may have joined a tab group
+        d.visibilityChanged.connect(lambda shown, d=d: shown and QTimer.singleShot(0, self, functools.partial(self._rescue_floating_dock, d)))
         self.docks[key] = d
+        self.keeping.watch(d)
         return d
 
     def apply_default_layout(self, compact: bool | None = None) -> None:
@@ -561,6 +588,9 @@ class MainWindow(QMainWindow):
             self.fix_tab_bars()
         elif ev.type() in (QEvent.Type.DevicePixelRatioChange, QEvent.Type.ScreenChangeInternal):
             self._schedule_screen_check()                      # the window moved to a screen with another scale: it keeps its logical size and stays inside the new screen
+        keeping = getattr(self, "keeping", None)               # (events come during construction too)
+        if keeping is not None:
+            keeping.window_event(ev)
         return done
 
     def showEvent(self, ev) -> None:
@@ -572,10 +602,20 @@ class MainWindow(QMainWindow):
         if not self._sized:
             self._sized = True
             QTimer.singleShot(0, self._default_sizes_unless_restored)
+        if self._qt_keeps_state:
+            QTimer.singleShot(STATE_KEPT_MS, self, self._state_dropped)
+        self.keeping.shown()                                   # (after that: only from then on is a change of the arrangement written)
 
     def _default_sizes_unless_restored(self) -> None:
         if not self._restored:
             self._apply_default_sizes()
+
+    def _state_dropped(self) -> None:
+        """Qt holds nothing of the start any more: the panels may be re-arranged again, and what had to wait for that is done now."""
+        self._qt_keeps_state = False
+        if self._fit_again:
+            self._fit_again = False
+            self._schedule_screen_check()
 
     def show_second_video_dock(self) -> QDockWidget:
         """The second scene video as a floating panel next to the main window (it is fed by the same controller)."""
@@ -594,9 +634,10 @@ class MainWindow(QMainWindow):
         w = VideoWindow(self.ctl, self.thememgr, f"Scene video {n}")
         w.screens_provider = self._screens
         w.view.title = f"Window {n}"
-        w.closed.connect(lambda win: self.extra_windows.remove(win) if win in self.extra_windows else None)
+        w.closed.connect(self._video_window_closed)
         index = len(self.extra_windows)
         self.extra_windows.append(w)
+        self.keeping.watch(w)
         m = margins_of(w)
         size = (w.width() + m.width, w.height() + m.height)
         if screen is not None:
@@ -609,6 +650,11 @@ class MainWindow(QMainWindow):
         w.show()
         return w
 
+    def _video_window_closed(self, window) -> None:
+        if window in self.extra_windows:
+            self.extra_windows.remove(window)
+            self.keeping.touch()
+
     def video_views(self) -> list[VideoView]:
         """Every scene video view that exists: in its dock, in the second dock and in separate windows."""
         return [self.video_view, self.video2_view] + [w.view for w in self.extra_windows]
@@ -620,8 +666,9 @@ class MainWindow(QMainWindow):
         return self.map_panel.choose_and_load()
 
     def open_gpx(self, path) -> bool:
-        """Read this GPS route file and show it on the map (`--gpx FILE`). False when a file is being read already."""
-        self.docks["map"].show()
+        """Read this GPS route file and show it on the map (`--gpx FILE`, and the study window). False when a file is being read already."""
+        with self.keeping.program_change():                      # a map that the person had hidden is shown for this route, and stays hidden for the next start
+            self.docks["map"].show()
         return self.map_panel.load_gpx(path)
 
     # ---- layout save, restore, reset
@@ -661,7 +708,9 @@ class MainWindow(QMainWindow):
             return False
         state, geometry = loaded
         self._restored = True                                     # before anything is applied: the default sizes that a first show() schedules must not follow
+        self._substituted = False
         placed = False
+        place = None
         try:
             place = self.settings.load_place("layout")
             if place is not None:
@@ -671,7 +720,7 @@ class MainWindow(QMainWindow):
                 self.restoreGeometry(geometry)
                 placed = True
             self._set_layout_mode(self.settings.layout_mode())
-            ok = bool(self.restoreState(state, self.settings.layout_version()))
+            ok = self._restore_state(state, self.settings.layout_version())
             if ok:
                 self.fix_tab_bars()
                 self._clamp_floating_docks()
@@ -683,7 +732,79 @@ class MainWindow(QMainWindow):
             self._restored = placed
         self.statusBar().showMessage("Layout restored." if ok else "The saved layout could not be restored.", 4000)
         self.ensure_fits()
+        if ok:
+            self._keep_panel_sizes(state, self.settings.layout_version())
+            self.keeping.layout_restored(self._substituted or self._cut_smaller_than(place))
         return bool(ok)
+
+    # A MAXIMISED OR FULL SCREEN WINDOW THAT IS STILL HIDDEN: what restoreState is given then, Qt (6.12) keeps, to size the panels once more when the window has its
+    # full size, and re-arranging the panels meanwhile ends the whole program (an access violation). So a start gives the panels without that flag, lets `ensure_fits`
+    # replace them if they do not fit the screen, and only panels that stay are given once more with the flag.
+    def _full_when_shown(self):
+        """The maximised and full screen flags of a window that is not shown yet (none for a window that is shown)."""
+        if self.isVisible():
+            return Qt.WindowState.WindowNoState
+        return self.windowState() & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen)
+
+    def _restore_state(self, state: QByteArray, version: int) -> bool:
+        """`restoreState` such that the panels may still be re-arranged afterwards (see above)."""
+        full = self._full_when_shown()
+        if not full:
+            return bool(self.restoreState(state, version))
+        self.setWindowState(self.windowState() & ~full)
+        try:
+            return bool(self.restoreState(state, version))
+        finally:
+            self.setWindowState(self.windowState() | full)
+
+    def _keep_panel_sizes(self, state: QByteArray, version: int) -> None:
+        """The last step of putting panels back: when the window is about to be shown maximised and these panels stay, Qt gets them again, so that they have the sizes
+        of the full window and not those of the smaller one behind it."""
+        if self._full_when_shown() and not self._substituted:
+            self.restoreState(state, version)
+            self._qt_keeps_state = True
+            self.fix_tab_bars()
+            self._clamp_floating_docks()
+
+    def _cut_smaller_than(self, place: dict | None) -> bool:
+        """Was the window made smaller than `place` (the saved rectangle) says, to fit the screen?"""
+        if place is None:
+            return False
+        now, was = self.capture_place()["rect"], place["rect"]
+        return now.w < was.w or now.h < was.h
+
+    def _restore_last(self, record: dict) -> bool:
+        """The arrangement used the last time (`LayoutSettings.load_last`): the window where it was, the panels as they were (or, when the default was used, the
+        default of this screen), the extra video windows; all fitted to the screens that exist now, like a saved layout. False when it cannot be restored: the caller
+        goes on with the saved layout."""
+        place, saved = record["place"], record["kind"] == "saved"
+        self._restored, self._substituted = True, False           # (`_restored` before anything: the default sizes that a first show() schedules must not follow)
+        try:
+            self.apply_place(place)
+            if saved:
+                self._set_layout_mode(record["mode"])
+                if not self._restore_state(QByteArray(record["state"]), record["state_version"]):
+                    raise ValueError("the state of the panels cannot be read")
+                self.fix_tab_bars()
+                self._clamp_floating_docks()
+                self._activate_layout()                           # (the window's minimum size must be that of these panels before it is fitted to the screen)
+            else:
+                self.apply_default_layout()                       # (which sizes the panels again when the window is shown)
+            self._restore_windows(record["windows"])
+        except Exception:                                         # noqa: BLE001 - a settings file from anywhere must never end the program
+            self.apply_default_layout()
+            return False
+        self.ensure_fits()
+        info = self._screen_here()
+        if saved and self._layout_mode == "compact" and self._layout_choice != "standard" and info is not None and not self.layout_fits(info.available):
+            self.apply_default_layout(compact=True)               # a compact arrangement of a larger screen: the compact layout of this one
+            self._substituted = True
+            self.ensure_fits()
+        if saved:
+            self._keep_panel_sizes(QByteArray(record["state"]), record["state_version"])
+        self.keeping.is_default = not saved
+        self.keeping.differs = saved and (self._substituted or self._cut_smaller_than(place))
+        return True
 
     # ---- screens: where the window goes, and what happens when the screens change
     def _screens(self) -> list:
@@ -717,8 +838,9 @@ class MainWindow(QMainWindow):
     def ensure_fits(self) -> bool:
         """Make sure the window is on a screen that exists, inside its usable area, and that its layout can be that small: a window bigger than the area is cut, one that
         hangs out or sits on a screen that is gone is moved (screens.restore_rect); when the panels' minimum sizes do not fit the area the compact layout replaces the
-        standard one (the status bar says so). A maximised or full screen window is left to the system. Returns True when something was changed."""
-        if self.isFullScreen() or self.isMaximized():
+        standard one (the status bar says so). A full screen window is left to the system, and so is the place and size of a maximised one (its panels still have to fit).
+        Returns True when something was changed."""
+        if self.isFullScreen():
             return False
         infos = self._screens()
         if not screens.usable_screens(infos):
@@ -727,9 +849,15 @@ class MainWindow(QMainWindow):
         outer = self._outer_rect()
         info = screens.screen_for_rect(outer, infos)
         if self._layout_mode != "compact" and self._layout_choice != "standard" and not self.layout_fits(info.available):          # (the person who chose "Standard layout" keeps it)
-            self.apply_default_layout(compact=True)
-            self.statusBar().showMessage("This screen is too small for the saved layout: the compact layout is shown. 'Reset layout' re-arranges the panels for this screen.", 15000)
-            changed = True
+            if self._qt_keeps_state:                                  # re-arranging now would end the program (see `_restore_state`): done in a moment
+                self._fit_again = True
+            else:
+                self.apply_default_layout(compact=True)
+                self.statusBar().showMessage("This screen is too small for the saved layout: the compact layout is shown. 'Reset layout' re-arranges the panels for this screen.", 15000)
+                self._substituted = True
+                changed = True
+        if self.isMaximized():
+            return changed
         new, _info = screens.restore_rect(outer, infos, min_size=self._min_outer())
         if new != outer:
             self.setGeometry(_qrect(screens.deflate(new, margins_of(self))))
@@ -785,6 +913,7 @@ class MainWindow(QMainWindow):
             act.blockSignals(False)
         self.apply_default_layout()
         self.ensure_fits()
+        self.keeping.keep_default()
         self.statusBar().showMessage({"auto": "Layout chosen by the screen.", "standard": "Standard layout.", "compact": "Compact layout."}[choice], 4000)
 
     def restore_window(self) -> bool:
@@ -818,13 +947,16 @@ class MainWindow(QMainWindow):
             self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
 
     def restore_startup(self) -> str:
-        """What a start does, in this order of precedence: (1) the saved layout, with the place it was saved at; (2) when there is none (or it cannot be restored), the
-        place the window had when it was closed the last time; (3) when there is none either, the default for this screen (`fit_to_screen`: default layout, default size,
-        centred). Whichever it was, the result is fitted to the screens that exist NOW (a saved size that no longer fits is clamped, not ignored). Never raises. Returns
-        "layout", "window" or ""."""
+        """What a start does, in this order of precedence: (1) the arrangement used the last time (viewer_memory.py); (2) when there is none (or it cannot be
+        restored), the saved layout, with the place it was saved at; (3) else the place the window had when it was closed the last time; (4) else the default for this
+        screen (`fit_to_screen`: default layout, default size, centred). Whichever it was, the result is fitted to the screens that exist NOW (a saved size that no
+        longer fits is clamped, not ignored). Nothing of it is written back: only what changes afterwards is. Never raises. Returns "last", "layout", "window" or ""."""
         what = ""
         try:
-            if self.settings is not None and self.settings.load_layout() is not None and self.restore_layout():
+            last = self.settings.load_last() if self.settings is not None else None
+            if last is not None and self._restore_last(last):
+                what = "last"
+            elif self.settings is not None and self.settings.load_layout() is not None and self.restore_layout():
                 what = "layout"
             elif self.restore_window():
                 what = "window"
@@ -832,6 +964,8 @@ class MainWindow(QMainWindow):
             what = ""
         if not what:
             self.fit_to_screen()
+        if self.settings is not None and self.settings.newer_last():
+            self.keeping.differs = True                           # a newer program's arrangement stays until the person changes the panels here
         return what
 
     def _clamp_floating_docks(self) -> int:
@@ -848,6 +982,20 @@ class MainWindow(QMainWindow):
                 d.setGeometry(_qrect(screens.deflate(new, m)))
                 moved += 1
         return moved
+
+    def _rescue_floating_dock(self, d: QDockWidget) -> None:
+        """A floating panel that is shown where its title bar cannot be reached (it was last on a screen that is gone) comes onto a screen."""
+        try:
+            if not (d.isFloating() and d.isVisible()):
+                return
+            infos, outer = self._screens(), _rect(d.frameGeometry())
+            if not screens.usable_screens(infos) or screens.title_bar_usable(outer, infos, title_h=DockTitleBar.COMPACT_H):
+                return
+            new, info = screens.restore_rect(outer, infos)
+            if info is not None and new != outer:
+                d.setGeometry(_qrect(screens.deflate(new, margins_of(d, fallback=False))))
+        except RuntimeError:                                      # the panel is gone
+            pass
 
     def _restore_windows(self, places: list) -> None:
         """The extra video windows of a saved layout: the ones that exist are put at the saved places in order, the missing ones are made."""
@@ -907,7 +1055,11 @@ class MainWindow(QMainWindow):
         self._screen_check_pending = False
         self._refresh_screen_menu()
         if self.isVisible():
+            self._substituted = False
             self.ensure_on_screens()
+            if self._substituted:
+                self.keeping.substituted()
+            self.keeping.screens_changed()
 
     def toggle_full_screen(self) -> None:
         """F11: the window fills the screen it is on; F11 again brings it back to the size and place it had."""
@@ -955,6 +1107,7 @@ class MainWindow(QMainWindow):
         """The default arrangement for the screen the window is on (the compact one on a small screen), and the window made to fit that screen."""
         self.apply_default_layout()
         self.ensure_fits()
+        self.keeping.keep_default()
         self.statusBar().showMessage("Layout reset.", 4000)
 
     # ---- actions
@@ -1147,13 +1300,16 @@ class MainWindow(QMainWindow):
 
     # ---- closing
     def closeEvent(self, ev) -> None:
+        self.keeping.about_to_close()                          # (a question below runs the program's events: what closed together with this window stays as it was)
         self.marks_panel.apply_form()                                                                        # a label typed and not yet confirmed goes into the marks first (its focus-out comes too late)
         if not self.marks.flush() and self.isVisible() and not self.marks_actions.confirm_close(self):       # what waits is written now (bounded)
+            self.keeping.stays()
             ev.ignore()                                                                                      # the person chose to stay: marks that could not be saved are not lost
             return
         self.marks.close()
         if self.settings is not None and self.isVisible():
             self.settings.save_window(self.saveGeometry(), self.capture_place())
+        self.keeping.closing()                                   # before the video windows and floating panels are closed: that is not how the person left them
         for w in list(self.extra_windows):
             w.close()
         for d in self.docks.values():

@@ -13,6 +13,8 @@ THE PREVIEW. Shortly after the boxes stop changing, the whole study is read once
 (study_scan.scan_study); an older reading is given up. "Save change" can only be pressed when the reading of exactly the values on screen has arrived: every
 change of a value takes that away at once.
 
+The size of the dialog is there the next time (`ui_memory`, taken from the parent). What is typed or chosen in it and not saved is not kept: it starts afresh.
+
 Keyboard: Tab and Shift+Tab move, the arrow keys choose a device or "later" / "earlier", Space or Enter presses the button that has the focus, Escape closes.
 Enter in a box never saves anything. Keys pressed here never reach the viewer.
 
@@ -37,6 +39,7 @@ from PySide6.QtWidgets import (QButtonGroup, QDialog, QFrame, QGridLayout, QHBox
 from . import icons, screens, study_corrections, theme
 from .study_model import CORRECTABLE, SEVERITIES, SOURCE_NAMES, Correction, StudyError
 from .study_timeline import LocalClock, StudyTimeline, day_text, shift_text
+from .ui_memory import keep_window
 
 __all__ = ["FixTimeDialog", "devices_of", "preferred_device", "suggested_shift", "changes_of", "day_people", "common_view", "check_html", "DEBOUNCE_MS",
            "INTRO", "EYE_SENTENCE", "REASON_EXAMPLE", "NO_PROBLEM"]
@@ -240,8 +243,9 @@ class FixTimeDialog(QDialog):
     changed = Signal()
 
     def __init__(self, info, participant, parent: QWidget | None = None, *, thememgr=None, scan=None, add=None, remove=None, confirm=None,
-                 debounce_ms: int | None = None):
+                 debounce_ms: int | None = None, ui_memory=None):
         super().__init__(parent)
+        self.ui_memory = ui_memory if ui_memory is not None else getattr(parent, "ui_memory", None)
         self.info, self.participant = info, participant
         self.pid, self.day = participant.pid, participant.day
         self._folder = participant.folder
@@ -278,6 +282,8 @@ class FixTimeDialog(QDialog):
             self.thememgr.changed.connect(self._theme_changed)
         self._load()
         self._fit_to_screen()
+        if self.ui_memory is not None and self.ui_memory.stores:       # the size that the person gave it the last time, fitted to this screen
+            keep_window(self, self.ui_memory, "dialogs/fix", place=False).restore()
 
     # ------------------------------------------------------------------------------------------------------------------------------ building
     def _build(self) -> None:

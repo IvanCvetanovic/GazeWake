@@ -1516,7 +1516,7 @@ if HAVE_QT:
             w.activateWindow()
             pump()
             w.open_btn.setFocus()
-            for widget in (w.compare_btn, w.list, w.participant_btn, w.walk_btn, w.day_btn, w.fix_btn, w.export_btn, w.timeline, w.findings):
+            for widget in (w.add_btn, w.compare_btn, w.list, w.participant_btn, w.walk_btn, w.day_btn, w.fix_btn, w.export_btn, w.timeline, w.findings):
                 QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Tab)
                 self.focus_is(widget)
 

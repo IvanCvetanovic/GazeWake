@@ -1,7 +1,8 @@
 """The study window: a study folder opened in the desktop app. A list of every participant with one status mark per data source, and for the selected participant the
 data-check timeline (study_timeline.py), the problems in plain words and the buttons that open the participant in the viewer, fix the clock of a device, compare
-the values of all participants and export their table. The data files of a study are never changed: the only things written into the study folder are GazeWake's
-own notes in its folder _gazewake (the saved time changes and the prepared data of all participants); an exported table goes where the person chooses.
+the values of all participants and export their table; and "Add data...", which copies new downloads into the study folder. Nothing that exists in a study is
+ever changed or replaced: what is written into the study folder are GazeWake's own notes in its folder _gazewake (the saved time changes and the prepared data
+of all participants, added weather tables) and the new files that the person adds; an exported table goes where the person chooses.
 
     window = StudyWindow(thememgr, settings_path="settings.ini", folder="D:/walk-study")     # a separate top-level window; the folder is read on a worker thread
     window.show()
@@ -25,6 +26,12 @@ pressing the button again brings it up to date. It is marked "Out of date" at on
 the study turn out to be other ones, and it is closed when another study folder has been read or the study window is closed. "Show this moment in the video" there
 goes the way of "Open participant" (a viewer that is open for this participant with the same data is used as it is) and then moves the video to the start of
 that minute; what the video shows, or why nothing was opened, is said in both windows.
+
+ADD DATA opens study_adddialog.AddDataDialog for the study that is shown, also with files and folders that were dropped on the window (a drop is only ever
+taken as a copy, and never chooses the study folder). While it is open nothing else runs and no folder is read. From the moment it begins to copy, the study
+shown counts as out of date, a comparison is marked so, and a viewer that still loads is stopped; when the dialog is closed the folder is read again and the
+first participant who got files is selected. When it added nothing, the study shown is as before. A chosen folder that holds no data yet is shown as such
+(`new_folder`), and "Add data..." can start a study in it.
 
 KEYS AND THE VIEWER. The viewer's keys (Space, the arrows, Home, A, 1 to 9, Delete ...) act from every window of the program. The study window keeps every key that
 is pressed in it for itself (`StudyWindow.event`), so that typing here never moves a video or makes a mark.
@@ -52,6 +59,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog, QHBoxLay
                                QStackedWidget, QMessageBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
+from gazewake import localpath
+
 from . import data, icons, screens, study_jobs, theme
 from .scale import format_time
 from .study_model import SEVERITIES, SOURCE_NAMES, SOURCES, StudyError, StudyTable
@@ -59,7 +68,9 @@ from .study_timeline import LocalClock, StudyTimeline, day_text
 
 __all__ = ["StudyWindow", "StudyScanner", "StudyJob", "ParticipantList", "STATUS_SYMBOLS", "STATUS_WORDS", "SEVERITY_SYMBOLS", "SEVERITY_WORDS", "SETTINGS_KEY",
            "findings_html", "ADJUSTED_ROLE", "ADJUSTED_WORD", "OPEN_AGAIN", "STOPPED_OPENING", "STALE_TEXT", "TOO_LATE", "EXPORT_CANCELLED", "COMPARE_CANCELLED",
-           "NOT_SHOWN", "NOT_COMPARED", "OUTDATED_OUTSIDE", "OUTDATED_DATA"]
+           "NOT_SHOWN", "NOT_COMPARED", "OUTDATED_OUTSIDE", "OUTDATED_DATA", "ADD_OPEN", "STALE_ADDED", "STOPPED_ADDING", "OUTDATED_ADDING", "OUTDATED_ADDED",
+           "ADD_BROKE_OFF", "ADD_LEFT_BEHIND", "NEW_FOLDER_TEXT", "NEW_FOLDER_SAID", "UNREAD_TEXT", "STILL_EMPTY", "DROP_REFUSED", "DROP_NEEDS_FOLDER",
+           "DROP_BUSY"]
 
 SETTINGS_KEY = "study/folder"                          # the folder that was read last, in the settings file of the program
 DEFAULT_SIZE = (1280, 720)
@@ -77,8 +88,15 @@ FIRST_SOURCE_COLUMN = 2
 BADGE_W, BADGE_H = 24, 18
 LEGEND_FROM_H = 430                                    # the explanation under the timeline is shown when the window, less the line of news, is at least this high
 EMPTY_TEXT = ("No study is open.\n\nChoose \"Open study folder...\" and pick the folder that holds the study: it has one folder for each day (named with six digits: "
-              "year, month, day), with one folder for each participant (P01, P02, ...) in it.\n\nThe data files in it are never changed. GazeWake keeps its own "
-              "notes (saved time changes and prepared data) in a folder named _gazewake inside the study folder.")
+              "year, month, day), with one folder for each participant (P01, P02, ...) in it. For a new study, pick an empty folder.\n\nThe data files in it "
+              "are never changed. GazeWake keeps its own notes (saved time changes and prepared data) in a folder named _gazewake inside the study folder.")
+NEW_FOLDER_TEXT = ("This folder holds no walk data yet.\n\nTo start a new study in it, choose \"Add data...\" and pick the files that you downloaded, or "
+                   "drop them on this window. They are copied into the folders that a study needs; your downloads are not changed.\n\nIf you meant a study "
+                   "that exists, choose \"Open study folder...\" and pick its folder.")
+NEW_FOLDER_SAID = "No walk data were found in this folder. \"Add data...\" can start a new study in it."
+UNREAD_TEXT = ("Files were added to this folder, and it has not been read since, so nothing of it can be shown yet.\n\nChoose \"Open study folder...\" and "
+               "pick the folder again.")
+STILL_EMPTY = "The folder holds no walk data yet: add the eye-tracker exports, GPS tracks or wristband tables too."
 READING_TEXT = "Reading the study folder.\n\nA large study takes a while. Nothing in the folder is changed."
 CLOSE_WAIT_S = 30.0                                    # closing the window waits at most this long for the work that runs to stop
 OPEN_AGAIN = "Open the participant again to see the change."
@@ -94,6 +112,21 @@ OUTDATED_OUTSIDE = ("[!] Out of date: after these numbers were worked out, the s
                     "second GazeWake window), or their file can no longer be read. Press \"Compare values...\" in the study window to work them out again.")
 OUTDATED_DATA = ("[!] Out of date: the data of the study are no longer the ones that these numbers were worked out from. Press \"Compare values...\" in the study "
                  "window to work them out again.")
+OUTDATED_ADDING = ("[!] Out of date: adding files to the study was begun after these numbers were worked out. Press \"Compare values...\" in the study window "
+                   "to work them out again.")
+OUTDATED_ADDED = ("[!] Out of date: files were added to the study after these numbers were worked out. Press \"Compare values...\" in the study window to work "
+                  "them out again.")
+ADD_OPEN = "Close the \"Add data\" window first."
+STALE_ADDED = ("Files were added to the study folder, and it has not been read again since. Until it has, nothing can be opened, fixed, added, compared or "
+               "exported: choose \"Open study folder...\" and pick the study folder again.")
+STOPPED_ADDING = "The participant that was being opened was stopped, because adding files to the study had begun. Open it again."
+ADD_BROKE_OFF = "[!] Adding the files broke off, and some of them may have been added."
+ADD_LEFT_BEHIND = "Some files of what could not be added completely could not be removed again: they are still in the study folder."
+DROP_REFUSED = ("[!] Nothing was added. Web addresses and files on a network cannot be added: download or copy them to this PC first, then drop those "
+                "files.")
+DROP_BUSY = "[!] Nothing was added: files are being copied just now. Drop them again when that is finished."
+DROP_NEEDS_FOLDER = ("Nothing was added: first choose the study folder with \"Open study folder...\" (for a new study, an empty folder), then drop the files "
+                     "again. A dropped folder does not choose the study folder.")
 _RUNNING: set = set()                                  # scanners and jobs whose worker has not ended yet (kept alive on purpose)
 
 
@@ -141,10 +174,21 @@ def _default_scan(folder, progress=None, cancelled=None):
     return scan_study(folder, progress=progress, cancelled=cancelled)
 
 
+def _can_start_study(folder, error) -> bool:
+    """Of a folder that the reading refused with `error`: was it refused for having no study data, and does it hold nothing yet, so that "Add data..." can
+    start a study in it? (Asked on the worker thread.)"""
+    try:
+        from . import study_add, study_scan
+        return isinstance(error, study_scan.NoStudyData) and study_add.can_start_study(folder)
+    except Exception:                                        # noqa: BLE001 - not known counts as no; the reason why the folder cannot be read is said
+        return False
+
+
 class StudyScanner(QObject):
     """Reads one study folder on a worker thread. `progress(fraction, sentence)`, then `finished(StudyInfo)` or `failed(sentence)`, all in the thread of this object
     (the GUI thread). `cancel()` never waits: after it returns nothing is emitted any more, not even what the worker had already sent; the worker is asked to stop
-    (`cancelled()` of the scan function) and a daemon thread that is in the middle of a file is left to end by itself."""
+    (`cancelled()` of the scan function) and a daemon thread that is in the middle of a file is left to end by itself. `startable(folder, error)`: asked on the
+    worker after a folder was refused (StudyError); its answer is `can_start` when `failed` arrives."""
 
     progress = Signal(float, str)
     finished = Signal(object)
@@ -154,10 +198,12 @@ class StudyScanner(QObject):
     memory_sentence = "There is not enough free memory on this PC to read this study folder. Close other programs and try again."
     unexpected_sentence = "The study folder could not be read because of an unexpected error ({kind})."
 
-    def __init__(self, folder, scan=None, parent: QObject | None = None):
+    def __init__(self, folder, scan=None, parent: QObject | None = None, startable=None):
         super().__init__(parent)
         self.folder = str(folder)
         self._scan = scan if scan is not None else _default_scan
+        self._startable = startable
+        self.can_start = False
         self._lock = threading.RLock()
         self._cancel = False
         self._done = threading.Event()
@@ -207,6 +253,8 @@ class StudyScanner(QObject):
             info = self._scan(self.folder, progress=self._on_progress, cancelled=lambda: self._cancel)
             self._send(self._sent_end, True, info)
         except StudyError as e:
+            if self._startable is not None and not self._cancel:
+                self.can_start = bool(self._startable(self.folder, e))
             self._send(self._sent_end, False, str(e))
         except MemoryError:
             self._send(self._sent_end, False, self.memory_sentence)
@@ -452,6 +500,24 @@ def _default_fix_dialog(info, participant, parent: QWidget):
     return FixTimeDialog(info, participant, parent)                            # it takes the look (thememgr) from the study window
 
 
+def _default_add_dialog(folder: str, info, parent: QWidget, paths):
+    from .study_adddialog import AddDataDialog
+    return AddDataDialog(folder, info, parent, paths)                          # it takes the look (thememgr) from the study window
+
+
+def _added_words(reports) -> str:
+    """What the copies of one "Add data" dialog did, from what its `added` brought (study_add.Report, or None for a copy that broke off)."""
+    if not reports or any(r is None for r in reports):
+        return ADD_BROKE_OFF
+    parts = ["Adding was stopped."] if any(r.cancelled for r in reports) else []
+    n = sum(r.files_added for r in reports)
+    if n:
+        parts.append(f"{n} {'file was' if n == 1 else 'files were'} added to the study.")
+    if any(r.left_behind for r in reports):
+        parts = ["[!]", *parts, ADD_LEFT_BEHIND]
+    return " ".join(parts)
+
+
 def _ask_export_style(parent: QWidget, excel: bool):
     from .study_exportui import ask_style
     return ask_style(parent, excel)
@@ -546,8 +612,8 @@ class StudyWindow(QWidget):
     `choose_folder(parent, start) -> path or ""` replaces the folder dialog, `prepare(info, participant, progress=, cancelled=) -> study_jobs.Prepared`,
     `export(info, path, style, progress=, cancelled=, gate=) -> (table file, notes file)` and `compare(info, progress=, cancelled=) -> study_jobs.Comparison`
     replace the three jobs of study_jobs,
-    `fix_dialog(info, participant, parent)` makes the "Fix time" dialog, and `choose_style(parent, excel) -> "excel", "standard" or None` and
-    `choose_save(parent, start) -> path or ""` replace the two questions of the export.
+    `fix_dialog(info, participant, parent)` makes the "Fix time" dialog, `add_dialog(folder, info or None, parent, paths)` the "Add data" dialog, and
+    `choose_style(parent, excel) -> "excel", "standard" or None` and `choose_save(parent, start) -> path or ""` replace the two questions of the export.
     `notice(viewer window, sentence)` replaces the box on the viewer that repeats a sentence marked "[?]" or "[!]" after opening.
     `annotations_dir` is the program's `--annotations-dir` (the folder of the marks and saved time shifts) for the viewers that this window opens."""
 
@@ -556,7 +622,7 @@ class StudyWindow(QWidget):
 
     def __init__(self, thememgr, settings_path=None, player_kind: str = "auto", folder=None, parent: QWidget | None = None, *, scan=None, launcher_factory=None,
                  choose_folder=None, annotations_dir=None, prepare=None, export=None, fix_dialog=None, choose_style=None, choose_save=None, notice=None,
-                 compare=None):
+                 compare=None, add_dialog=None):
         super().__init__(parent, Qt.WindowType.Window)
         self.thememgr, self.settings_path, self.player_kind = thememgr, settings_path, player_kind
         self.annotations_dir = annotations_dir
@@ -587,7 +653,15 @@ class StudyWindow(QWidget):
         self._loading_moment = None                         # the moment that the viewer that still loads is to show
         self.fix_dialog = None                              # the "Fix time" dialog that is open
         self._fix_changed_something = self._stopped_viewer = False
-        self.stale = False                                  # a time change was saved or taken back and the folder has not been read since
+        self.stale = False                                  # the study was changed and the folder has not been read since
+        self._stale_why = STALE_TEXT                        # ... and what is said about that
+        self._add_factory = add_dialog if add_dialog is not None else _default_add_dialog
+        self.add_dialog = None                              # the "Add data" dialog that is open ...
+        self._add_folder = ""                               # ... its study folder
+        self._add_reports: list = []                        # ... what its `added` brought
+        self._add_began = self._add_marked = self._add_stopped_viewer = False       # ... and what its first copy did to this window
+        self.new_folder = ""                                # the chosen folder that holds no data yet (`info` is then None)
+        self._select_after = None                           # of a reading after adding: the (participant, day) that is selected when it has arrived
         self._pending_note = None                           # of a reading after a change: what is said when it has arrived ("" clears the line)
         self._asking = False                                # a question of the export is on the screen
         self._closing = False
@@ -622,6 +696,9 @@ class StudyWindow(QWidget):
         self.folder_label.setTextFormat(Qt.TextFormat.PlainText)
         self.folder_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)      # a long path never widens the window
         top.addWidget(self.folder_label, 1)
+        self.add_btn = _Button("Add data...")                       # about the study folder too
+        self.add_btn.clicked.connect(self._add_pressed)
+        top.addWidget(self.add_btn)
         self.compare_btn = _Button("Compare values...")             # about everyone, so it stands with the study folder (and the row below has no room left)
         self.compare_btn.clicked.connect(self.compare_values)
         top.addWidget(self.compare_btn)
@@ -736,8 +813,8 @@ class StudyWindow(QWidget):
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
 
-        order = (self.open_btn, self.compare_btn, self.cancel_btn, self.list, self.participant_btn, self.walk_btn, self.day_btn, self.fix_btn, self.export_btn,
-                 self.timeline, self.findings)
+        order = (self.open_btn, self.add_btn, self.compare_btn, self.cancel_btn, self.list, self.participant_btn, self.walk_btn, self.day_btn, self.fix_btn,
+                 self.export_btn, self.timeline, self.findings)
         for a, b in zip(order, order[1:]):
             QWidget.setTabOrder(a, b)
         self.open_shortcut = QShortcut(QKeySequence("Ctrl+O"), self)
@@ -745,6 +822,9 @@ class StudyWindow(QWidget):
         self.cancel_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         self.cancel_shortcut.activated.connect(self.cancel)
         self.cancel_shortcut.setEnabled(False)
+        self.setAcceptDrops(True)
+        for part in self.findChildren(QWidget):                  # a part that takes drops itself (the list of problems) would swallow them: all go to
+            part.setAcceptDrops(False)                           # the window
         self._update_buttons()
 
     def _style(self) -> None:
@@ -825,22 +905,29 @@ class StudyWindow(QWidget):
             self.settings.sync()
 
     def open_dialog(self) -> None:
-        start = self.info.root if self.info is not None else self.saved_folder()
+        if self.add_dialog is not None:
+            self.say(ADD_OPEN)
+            return
+        start = self.info.root if self.info is not None else self.new_folder or self.saved_folder()
         chosen = self._choose_folder(self, start)
         if chosen:
             self.open_folder(chosen)
 
     def open_folder(self, folder) -> None:
         """Read `folder` on a worker thread (a reading or a job that runs already is given up; an export that is saving its files at this moment is let finish,
-        and then nothing is read). What is shown stays until the new folder has been read."""
+        and then nothing is read). What is shown stays until the new folder has been read. Nothing is read while the "Add data" dialog is open: files may be
+        on their way into the folder."""
+        if self.add_dialog is not None:
+            self.say(ADD_OPEN)
+            return
         stopped = self._job_stopped_words if self.job is not None else ""
         if not self.cancel_job():
             return
         if self.scanner is not None:
             self.scanner.cancel()
-        self._pending_note = None
+        self._pending_note = self._select_after = None
         folder = os.path.abspath(str(folder))
-        self.scanner = StudyScanner(folder, scan=self._scan, parent=self)
+        self.scanner = StudyScanner(folder, scan=self._scan, parent=self, startable=_can_start_study)
         self.scanner.progress.connect(self._scan_progress)
         self.scanner.finished.connect(self._scan_finished)
         self.scanner.failed.connect(self._scan_failed)
@@ -861,7 +948,8 @@ class StudyWindow(QWidget):
         scanning = self.scanner is not None
         busy = scanning or self.job is not None
         had_focus = self.cancel_btn.hasFocus()
-        self.empty.setText(READING_TEXT if scanning else EMPTY_TEXT)
+        chosen = (UNREAD_TEXT if self.stale else NEW_FOLDER_TEXT) if self.new_folder else EMPTY_TEXT    # a folder that got files is not called empty
+        self.empty.setText(READING_TEXT if scanning else chosen)
         self.scan_row.setVisible(busy)
         self.cancel_shortcut.setEnabled(busy)
         working = self.job is not None and not scanning
@@ -875,7 +963,7 @@ class StudyWindow(QWidget):
     def _scan_done(self) -> None:
         self.scanner = None
         self._update_busy()
-        root = self.info.root if self.info is not None else ""
+        root = self.info.root if self.info is not None else self.new_folder
         self.folder_label.setText(root)
         self.folder_label.setToolTip(_tip([root]) if root else "")
 
@@ -892,9 +980,21 @@ class StudyWindow(QWidget):
             return
         self.scanner.cancel()
         self._scan_done()
-        self._pending_note = None
-        kept = " The study shown is the one read before." if self.info is not None else ""
-        self.say("Reading the folder was cancelled." + kept + (f"\n{STALE_TEXT}" if self.stale else ""))
+        added = self._said_of_added(self._pending_note)
+        self._pending_note = self._select_after = None
+        self.say("Reading the folder was cancelled." + self._kept_words() + added + (f"\n{self._stale_why}" if self.stale else ""))
+
+    def _said_of_added(self, note) -> str:
+        """Of a reading after adding that gave nothing: what was added must not be lost with it."""
+        return f"\n{note}" if note and self.stale and self._stale_why == STALE_ADDED else ""
+
+    def _kept_words(self) -> str:
+        """Of a reading that gave nothing new: what is still on the screen."""
+        if self.info is not None:
+            return " The study shown is the one read before."
+        if self.new_folder and not self.stale:               # one that got files since: the sentence about that follows instead
+            return " The folder chosen before, which holds no data yet, is still open."
+        return ""
 
     def _scan_progress(self, fraction: float, text: str) -> None:
         self.progress.setValue(int(round(max(0.0, min(1.0, fraction)) * 1000)))
@@ -904,12 +1004,16 @@ class StudyWindow(QWidget):
     def _scan_finished(self, info) -> None:
         folder = self.scanner.folder if self.scanner is not None else info.root
         before = self.current_participant()
-        self.info = info
+        keep = (before.pid, before.day, before.folder) if before is not None else None
+        wanted, self._select_after = self._select_after, None
+        if wanted is not None and any((p.pid, p.day) == wanted for p in info.participants):
+            keep = (*wanted, "")                            # the first participant who got files
+        self.info, self.new_folder = info, ""
         self.stale = False                                  # this reading began after the last saved change (a change stops a reading under way)
         self._scan_done()
         self._save_folder(folder)
         self.setWindowTitle(f"GazeWake - study - {os.path.basename(os.path.normpath(info.root)) or info.root}")
-        self._show_study((before.pid, before.day, before.folder) if before is not None else None)
+        self._show_study(keep)
         note, self._pending_note = self._pending_note, None
         if note is not None:
             self.say(note)
@@ -917,13 +1021,30 @@ class StudyWindow(QWidget):
         self.studyLoaded.emit(info)
 
     def _scan_failed(self, message: str) -> None:
-        folder = self.scanner.folder if self.scanner is not None else ""
+        scanner = self.scanner
+        folder = scanner.folder if scanner is not None else ""
         self.scanner = None
-        self._scan_done()
-        kept = " The study shown is the one read before." if self.info is not None else ""
-        self._pending_note = None
-        self.say(f"[!] This folder cannot be used: {folder}\n{message}{kept}" + (f"\n{STALE_TEXT}" if self.stale else ""))
+        note, self._pending_note, self._select_after = self._pending_note, None, None
+        if scanner is not None and scanner.can_start:       # it holds nothing yet: not a mistake, but the start of a study
+            self._show_new_folder(folder)
+            self.say(f"{note} {STILL_EMPTY}" if note else NEW_FOLDER_SAID)
+        else:
+            self._scan_done()
+            self.say(f"[!] This folder cannot be used: {folder}\n{message}{self._kept_words()}{self._said_of_added(note)}"
+                     + (f"\n{self._stale_why}" if self.stale else ""))
         self.studyFailed.emit(message)
+
+    def _show_new_folder(self, folder: str) -> None:
+        """The chosen folder holds no data yet: it is shown as it is, and "Add data..." can fill it. What was shown before is put away."""
+        self.close_comparison()                              # it belonged to the study shown before
+        self.info, self.new_folder, self.stale = None, folder, False
+        self.list.blockSignals(True)
+        self.list.clear()
+        self.list.blockSignals(False)
+        self.stack.setCurrentWidget(self.empty)
+        self.setWindowTitle(f"GazeWake - study - {os.path.basename(os.path.normpath(folder)) or folder}")
+        self._scan_done()
+        self._selection_changed()
 
     # ------------------------------------------------------------------------------------------------------------------------------ the study on screen
     def _show_study(self, keep=None) -> None:
@@ -979,12 +1100,25 @@ class StudyWindow(QWidget):
             return "The window is closed."
         if self.info is None:
             return "Open a study folder first."
+        return self._occupied()
+
+    def _add_blocked(self) -> str:
+        """Why no files can be added now; "" when they can. Unlike the rest, adding needs no study that was read: an empty folder that was chosen will do."""
+        if self._closing:
+            return "The window is closed."
+        if self.info is None and not self.new_folder:
+            return "Wait until the folder has been read." if self.scanner is not None else "Open a study folder first (for a new study, an empty folder)."
+        return self._occupied()
+
+    def _occupied(self) -> str:
         if self.scanner is not None:
             return "Wait until the folder has been read."
         if self.job is not None:
             return "Wait until the work that runs is finished, or cancel it."
+        if self.add_dialog is not None:
+            return ADD_OPEN
         if self.stale:
-            return STALE_TEXT
+            return self._stale_why
         if self.fix_dialog is not None:
             return "Close the \"Fix time\" window first."
         if self._asking:
@@ -1008,6 +1142,11 @@ class StudyWindow(QWidget):
         self.compare_btn.setEnabled(not why and anyone)
         self.compare_btn.setToolTip(_tip([why or ("See which values of all participants went together in the walks, in a window of its own. The study's files "
                                                    "are never changed." if anyone else "There are no participants whose values could be compared.")]))
+        cannot = self._add_blocked()
+        self.add_btn.setEnabled(not cannot)
+        self.add_btn.setToolTip(_tip([cannot or ("Start a new study in this folder: copy downloaded files into it. Your downloads are not changed."
+                                                 if self.info is None else "Copy new downloads into the study folder. Your downloads are not changed, and "
+                                                 "nothing in the study is replaced.")]))
 
     # ------------------------------------------------------------------------------------------------------------------------------ the jobs
     def _start_job(self, work, done, failed, words: str, stopped: str, gate=None, moment: int | None = None) -> None:
@@ -1091,8 +1230,8 @@ class StudyWindow(QWidget):
             self._news(f"[!] {label} cannot be opened: there is no single eye-tracker export (.zip file) for this participant.", moment)
             return False
         if self._blocked():
-            if self.stale and self.scanner is None:
-                self._news(STALE_TEXT, moment)
+            if self.stale and self.scanner is None and self.add_dialog is None:
+                self._news(self._stale_why, moment)
             return False
         info = self.info
         try:
@@ -1428,25 +1567,33 @@ class StudyWindow(QWidget):
 
     def _fix_changed(self) -> None:
         """A change was saved or taken back: what was read before is out of date from this moment."""
-        self.stale = True
+        self.stale, self._stale_why = True, STALE_TEXT
         self._fix_changed_something = True
         if self.comparison is not None:
             self.comparison.mark_out_of_date()
         if self.scanner is not None:                         # a reading under way may not know the change
             self.scanner.cancel()
             self._scan_done()
-        if self._loading is not None:                        # a viewer that still loads was prepared without the change
-            self._serial += 1                                # whatever it reports from now on is not meant any more
-            if self.close_viewer():
-                self._stopped_viewer = True
-                if self._loading_moment is not None:
-                    self._tell_comparison(STOPPED_OPENING)
+        if self._stop_loading_viewer(STOPPED_OPENING):       # a viewer that still loads was prepared without the change
+            self._stopped_viewer = True
         self._update_buttons()
+
+    def _stop_loading_viewer(self, why: str) -> bool:
+        """Stop a viewer that still loads, because it would show what is out of date now; `why` is said where a moment was asked for. True when one was
+        stopped."""
+        if self._loading is None:
+            return False
+        self._serial += 1                                    # whatever it reports from now on is not meant any more
+        if not self.close_viewer():
+            return False
+        if self._loading_moment is not None:
+            self._tell_comparison(why)
+        return True
 
     def _read_after_outside_change(self, what: str) -> None:
         """The saved changes are not those of the study shown (study_jobs.CHANGED_ELSEWHERE): nothing is opened, fixed, compared or exported until the folder has
         been read again, which starts now. `what` says what was therefore not done."""
-        self.stale = True
+        self.stale, self._stale_why = True, STALE_TEXT
         if self.comparison is not None:
             self.comparison.mark_out_of_date(OUTDATED_OUTSIDE)
         again = f" {OPEN_AGAIN}" if self.viewer_is_open() else ""
@@ -1508,15 +1655,140 @@ class StudyWindow(QWidget):
             return
         self.say(f"[!] The table could not be exported. {message}")
 
+    # ------------------------------------------------------------------------------------------------------------------------------ add data
+    def _add_pressed(self, _checked: bool = False) -> None:
+        self.add_data()
+
+    def add_data(self, paths=()) -> bool:
+        """The button "Add data...", and files dropped on the window (`paths`, looked at straight away): open the "Add data" dialog for the study folder that is
+        shown, or for the chosen folder that holds no data yet. False when it was not opened."""
+        paths = list(paths)
+        why = self._add_blocked()
+        if why:
+            if paths:
+                self.say(f"[!] Nothing was added. {why}")
+            return False
+        info = self.info
+        if info is not None and not study_jobs.changes_are_current(info):
+            self._read_after_outside_change("\"Add data\" was not opened.")
+            return False
+        folder = info.root if info is not None else self.new_folder
+        try:
+            dialog = self._add_factory(folder, info, self, paths)
+        except Exception as e:                               # noqa: BLE001 - said, not lost
+            traceback.print_exc()
+            self.say(f"[!] The \"Add data\" window could not be opened ({type(e).__name__}).")
+            return False
+        self.add_dialog, self._add_folder, self._add_reports = dialog, folder, []
+        self._add_began = self._add_marked = self._add_stopped_viewer = False
+        dialog.adding.connect(functools.partial(self._add_begins, dialog))
+        dialog.added.connect(functools.partial(self._add_added, dialog))
+        dialog.finished.connect(functools.partial(self._add_finished, dialog))
+        self._update_buttons()
+        dialog.open()
+        return True
+
+    def _add_begins(self, dialog) -> None:
+        """Files are about to be copied into the study folder: from this moment what was read before counts as out of date."""
+        if dialog is not self.add_dialog or self._add_began:
+            return
+        self._add_began = True
+        self.stale, self._stale_why = True, STALE_ADDED
+        view = self.comparison
+        if view is not None and not view.is_out_of_date:     # one that is marked already keeps its reason
+            view.mark_out_of_date(OUTDATED_ADDING)
+            self._add_marked = True
+        self._add_stopped_viewer = self._stop_loading_viewer(STOPPED_ADDING)
+        self._update_buttons()
+
+    def _add_added(self, dialog, report) -> None:
+        """A copy added files (`report`), or broke off, so that it is not known what it added (None)."""
+        if dialog is not self.add_dialog:
+            return
+        self._add_begins(dialog)
+        self._add_reports.append(report)
+        if self._add_marked and self.comparison is not None:
+            self.comparison.mark_out_of_date(OUTDATED_ADDED)
+
+    def _add_finished(self, dialog, _result: int = 0) -> None:
+        """The dialog was closed. When it changed the study folder, the folder is read again: only now, because until now the dialog may read it itself."""
+        if dialog is not self.add_dialog:
+            return
+        self.add_dialog = None
+        dialog.deleteLater()
+        reports = self._add_reports
+        if not reports and not getattr(dialog, "changed_files", False):
+            if self._add_began:                              # a copy began and added nothing: the study is as it was (a comparison stays marked)
+                self.stale = False
+                if self._add_stopped_viewer:
+                    self.say(STOPPED_ADDING)
+            self._update_buttons()
+            return
+        self.stale, self._stale_why = True, STALE_ADDED
+        if self._closing:                                    # nothing is read now: should the window be shown again, it says why everything waits
+            self._update_busy()
+            self.say(STALE_ADDED)
+            return
+        said = _added_words(reports)
+        note = STOPPED_ADDING if self._add_stopped_viewer else OPEN_AGAIN if self.viewer_is_open() else ""
+        wanted = next((r.participants[0] for r in reports if r is not None and r.participants), None)
+        self.open_folder(self._add_folder)
+        self._pending_note = f"{said} {note}".strip()
+        self._select_after = wanted
+        self.say(f"{said} Reading the study folder again, so that this is shown. {note}".rstrip())
+
+    # ------------------------------------------------------------------------------------------------------------------------------ dropped files
+    def _take_drag(self, ev) -> bool:
+        """Files that are dragged onto the window are taken as a copy only (study_adddialog.accept_as_copy). Also when nothing can be added now: the drop
+        then says why."""
+        if self._closing:
+            ev.ignore()
+            return False
+        from .study_adddialog import accept_as_copy
+        return accept_as_copy(ev)
+
+    def dragEnterEvent(self, ev) -> None:
+        self._take_drag(ev)
+
+    def dragMoveEvent(self, ev) -> None:
+        self._take_drag(ev)
+
+    def dropEvent(self, ev) -> None:
+        if self._take_drag(ev):
+            from .study_adddialog import dropped_paths
+            self.drop_files(dropped_paths(ev.mimeData()))
+
+    def drop_files(self, paths) -> bool:
+        """Files and folders dropped on the window (their paths, or the addresses of what is not a file of this PC) go to the "Add data" dialog; what cannot be
+        done is said. A dropped folder never chooses the study. True when they went to the dialog."""
+        paths = [str(p) for p in paths]
+        if not paths:
+            return False
+        if self.add_dialog is not None:
+            taken = bool(self.add_dialog.add_paths(paths))
+            if not taken:
+                self.say(DROP_BUSY)
+            return taken
+        if all("://" in p or localpath.is_network_path(p) for p in paths):       # judged from the text: a network is never asked
+            self.say(DROP_REFUSED)
+            return False
+        if self.info is None and not self.new_folder and self.scanner is None:
+            self.say(DROP_NEEDS_FOLDER)
+            return False
+        return self.add_data(paths)
+
     # ------------------------------------------------------------------------------------------------------------------------------ closing
     def showEvent(self, ev) -> None:
         self._closing = False
+        self._update_buttons()                               # a dialog that was closed with the window left them as of a closed window
         super().showEvent(ev)
 
     def closeEvent(self, ev) -> None:
-        """Closes the "Fix time" dialog and the "Compare values" window, stops a job and a reading, and waits for the job. An open viewer is left as it is: the
-        program ends when its last window is closed."""
+        """Closes the "Add data" and "Fix time" dialogs and the "Compare values" window, stops a job and a reading, and waits for the job and for a copy. An
+        open viewer is left as it is: the program ends when its last window is closed."""
         self._closing = True
+        if self.add_dialog is not None:
+            self.add_dialog.reject()                         # it stops its work and waits for it; an unfinished file is removed
         if self.fix_dialog is not None:
             self.fix_dialog.reject()
         self.end_jobs()

@@ -68,6 +68,10 @@ _NO_ZONE = ("The times in this GPS file carry no time zone, so they were read as
             "a few hours.")
 
 
+class NoStudyData(StudyError):
+    """The folder has no day folder at all. It may hold nothing yet: then a study can be started in it (study_add.can_start_study)."""
+
+
 class StudyCancelled(Exception):
     """The person stopped the reading of a study folder."""
 
@@ -219,7 +223,7 @@ def find_data_folder(chosen, check=None) -> str:
     if candidates:
         names = ", ".join(f'"{os.path.relpath(c, root)}"' for c in candidates)
         raise StudyError(f"More than one folder here holds day folders: {names}. Choose the one you mean as the study folder.")
-    raise StudyError(_NO_DATA_FOLDER)
+    raise NoStudyData(_NO_DATA_FOLDER)
 
 
 # ------------------------------------------------------------------------------------------------------------------ the settings

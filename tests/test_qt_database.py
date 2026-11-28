@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -25,6 +26,14 @@ if HAVE_QT:
     import synthetic
     from gazewake_qt import data
     from gazewake_qt.controller import DEFAULT_VISIBLE_TRACKS, Controller
+
+
+def setUpModule():
+    home = tempfile.TemporaryDirectory(prefix="gw_qtdb_home_")
+    unittest.addModuleCleanup(home.cleanup)
+    env = mock.patch.dict(os.environ, {"GAZEWAKE_HOME": home.name})             # nothing of these tests reaches the person's own folder (marks, time shifts, features.txt)
+    env.start()
+    unittest.addModuleCleanup(env.stop)
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 is needed")

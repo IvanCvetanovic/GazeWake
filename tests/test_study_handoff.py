@@ -5,7 +5,9 @@ also to the times that a change saved with "Fix time" has already moved. So the 
 and the helpers are those of tests/test_study_window.py; everything is made up, and Qt runs offscreen only (the folder of the saved shifts is a temporary one).
 Run (the virtual environment of the desktop app):   <venv>/Scripts/python.exe -I -B -X utf8 tests/test_study_handoff.py
 """
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -69,7 +71,8 @@ if base.HAVE_QT:
 
 if base.HAVE_QT and base.HAVE_AV:
     from gazewake import alignment, annotations
-    from gazewake.server import store_key_source
+    with tempfile.TemporaryDirectory(prefix="gw_handoff_import_") as _home, mock.patch.dict(os.environ, {"GAZEWAKE_HOME": _home}):
+        from gazewake.server import store_key_source          # importing the web server reads features.txt in the program's own folder: an empty one
     from gazewake.session import Session
     from gazewake_qt import data
 

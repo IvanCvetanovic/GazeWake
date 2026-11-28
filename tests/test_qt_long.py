@@ -26,6 +26,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -50,6 +51,11 @@ STATE: dict = {}
 
 
 def setUpModule():
+    home = tempfile.TemporaryDirectory(prefix="gw_qt_long_home_")
+    unittest.addModuleCleanup(home.cleanup)
+    env = mock.patch.dict(os.environ, {"GAZEWAKE_HOME": home.name})             # nothing of these tests reaches the person's own folder (marks, time shifts, features.txt)
+    env.start()
+    unittest.addModuleCleanup(env.stop)
     STATE["tmp"] = tempfile.TemporaryDirectory(prefix="gw_qt_long_")
     if not HAVE_QT:                                                # the long exports (minutes of work) are made only where the window can be tested too
         return

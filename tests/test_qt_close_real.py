@@ -27,6 +27,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -86,6 +87,11 @@ def kill_tree(child) -> None:
 
 
 def setUpModule():
+    home = tempfile.TemporaryDirectory(prefix="gw_closereal_home_")
+    unittest.addModuleCleanup(home.cleanup)
+    env = mock.patch.dict(os.environ, {"GAZEWAKE_HOME": home.name})       # the children inherit it: nothing of these tests reaches the person's own folder
+    env.start()
+    unittest.addModuleCleanup(env.stop)
     if not (HAVE_QT and HAVE_AV):
         STATE["skip"] = "needs PySide6 with QtMultimedia and PyAV (the made-up export is encoded with PyAV)"
         print(f"\ntest_qt_close_real: SKIPPED - {STATE['skip']}", file=sys.stderr, flush=True)

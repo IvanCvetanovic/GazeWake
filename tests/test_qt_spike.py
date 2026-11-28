@@ -23,6 +23,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -49,6 +50,11 @@ STATE: dict = {}
 
 
 def setUpModule():
+    home = tempfile.TemporaryDirectory(prefix="gw_qt_home_")
+    unittest.addModuleCleanup(home.cleanup)
+    env = mock.patch.dict(os.environ, {"GAZEWAKE_HOME": home.name})             # nothing of these tests reaches the person's own folder (marks, time shifts, features.txt)
+    env.start()
+    unittest.addModuleCleanup(env.stop)
     tmp = tempfile.TemporaryDirectory(prefix="gw_qt_")
     STATE["tmp"] = tmp
     root = Path(tmp.name)

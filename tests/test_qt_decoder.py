@@ -66,6 +66,11 @@ def qt_app():
 
 
 def setUpModule():
+    home = tempfile.TemporaryDirectory(prefix="gw_qtdec_home_")
+    unittest.addModuleCleanup(home.cleanup)
+    env = mock.patch.dict(os.environ, {"GAZEWAKE_HOME": home.name})             # nothing of these tests reaches the person's own folder (marks, time shifts, features.txt)
+    env.start()
+    unittest.addModuleCleanup(env.stop)
     if not (HAVE_AV and HAVE_QT):
         return
     from gazewake_qt import qt_bench

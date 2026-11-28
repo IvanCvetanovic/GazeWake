@@ -2,6 +2,8 @@
 
 A native desktop front end for GazeWake (PySide6). It is a prototype kept apart from the shipped program: nothing under `gazewake/` imports it and it is not part of the release zip.
 It reads an eye-tracker export (a zip) through the existing `gazewake` code (`data.py`), plays the scene video frame by frame and shows the gaze on it in one window with dockable panels.
+To use it with the folder of a whole study (`--study`), see the section "Study folders" further down, after "Make the environment".
+The dated "Status" sections below were written before the study window existed, so what they list as missing does not cover it (it reads the raw wristband tables and has "Compare values").
 
 ## Status 2026-11-24 (read this first)
 
@@ -372,6 +374,208 @@ shiboken6==6.12.0 and av==19.0.2. The meta package "PySide6" is left out on purp
 player, the benchmarks and the tests; a program that plays with Qt Multimedia does not need it. numpy and Pillow are not used. (The venv that all the tests of 2026-11-23 ran in also
 contains the PySide6 meta package, PySide6_Pdf and PySide6_WebEngine; none of them is imported, checked by grep, but this recipe itself was not run to build a clean venv.)
 
+## Study folders
+
+The study window shows a whole study (several days, several participants): a check of the data, time corrections, adding new downloads, a comparison of values and one combined table. What it
+remembers is listed under "What the study windows remember" below.
+
+### Starting with a study folder
+
+From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
+
+    <venv>\Scripts\python.exe -B -m gazewake_qt --study FOLDER
+
+- `--study` is the way into the study window (without it the program asks for one export). It cannot be combined with `--zip`, `--gpx`, `--db` or `--selftest`; `--theme`, `--player`,
+  `--settings` and `--annotations-dir` apply. `--tz` does not change the study's clock times, which are those of its settings (below); an unknown zone name given to `--tz` still ends the
+  program (exit code 2). For `<venv>` see "Make the environment".
+- The folder is read in the background ("Cancel" or Escape stops that). "Open study folder..." (Ctrl+O) picks another one, or the same one to read it again.
+- For a new study give an empty folder (no files and no day folder; a `_gazewake` folder may be there) and fill it with "Add data...".
+- A folder given by a network path (`\\server\share`, or a link to one) is refused; a drive letter that you connected to a network share yourself is accepted.
+- No existing data file is changed or replaced. In the study folder the program writes only into `_gazewake` (saved time changes, prepared data, added weather tables) and the files (with
+  their folders) that "Add data" copies. An exported table goes where you choose. Marks and time shifts made in a viewer opened from here are saved in the annotations folder
+  (`--annotations-dir`, else the program's own folder).
+- "Open participant" (double click or Enter; it needs exactly one eye-tracker export) first brings the prepared data of all participants up to date, then opens that participant in the viewer,
+  one participant at a time. When the data cannot be prepared, a participant with saved time changes is not opened; any other one is opened with the GPS file and the older study database,
+  as far as there are any.
+
+### Folder layout and files
+
+    study folder\                  the folder given to --study
+        _gazewake\                 the program's own notes and optional extras
+            settings.json          optional, written by you
+            weather\*.csv          weather-station tables
+            corrections.json       saved time changes ("Fix time")
+            study.sqlite           prepared data of all participants
+        Data\                      the data folder (the day folders may also lie directly in the study folder)
+            310304\                one day: year, month, day (4 March 2031)
+                P01\
+                    eyetracker\    one export (.zip)
+                    gps\           one track (.gpx)
+                    empatica\      wristband tables (..._2031-03-04_pulse-rate.csv and so on)
+                atmotube\          one air-sensor table (.csv) for the day
+
+- Data folder: the study folder itself if it holds day folders, else a folder up to two levels below it that does. Of several, the only one whose name ends in "data" is taken; without exactly
+  one such name the program asks you to choose the one you mean as the study folder.
+- Day folder: six digits (year, month, day), years 2020 to 2035. Participant folder: P or p and a number (`p5` is read as P05). Each number belongs to one folder in the whole study; a number
+  used twice or on two days is a problem.
+- Device folders in a participant folder are found by how their names begin: `gps`; `empatica` or `embrace`; `eyetracker`, `eye` or `neon` (capitals, spaces, `_` and `-` do not matter). With
+  two folders for one device, neither is used.
+- Eye tracker: one `.zip` per participant, in its device folder, one folder deeper, or directly in the participant folder; the export as downloaded, one recording, no password. It needs
+  `info.json` (start time; a length, else `world_timestamps.csv`) and, for the eye columns, `gaze.csv` (`timestamp [ns]`, `worn`). Optional: `3d_eye_states.csv` (pupil sizes),
+  `fixations.csv`, `blinks.csv`, `saccades.csv`, `events.csv`. The viewer also needs `world_timestamps.csv` and the video.
+- Phone GPS: one `.gpx` per participant, in the same places: GPX 1.1, a time on every track point, at most 50 MB. A time without a time zone is read as UTC; latitude 0 with longitude 0
+  counts as no position; `speed`, `course`, `hAcc` and `vAcc` are read from a point's `extensions` when they are in the GPX namespace. The walk runs from the first position to the last and
+  needs at least 10 positions over at least 1 minute.
+- Wristband: files whose names end in `_YYYY-MM-DD_<data name>.csv`, the data name made of letters and hyphens only (`pulse-rate`, not `pulse_rate`), at any depth in its device folder or
+  directly in the participant folder, one file for each data name. Columns `timestamp_unix` (milliseconds; read as the END of its minute, see `wrist_label_offset_s`) and
+  `participant_full_id` (one wristband id per participant). Values are read from columns such as `pulse_rate_bpm`, `temperature_celsius`, `step_counts` and
+  `wearing_detection_percentage` (100 = worn); the full list is `_WRIST_COLUMNS` in `study_readers.py`.
+- Air sensor: one `.csv` per day, in a folder of the day whose name begins with `atmo` (or one folder deeper), or directly in the day folder with a first heading that begins with `Date`.
+  Needed: a date heading that states the offset, like `Date (UTC+02:00)`, and `AQS`, `PM2.5`, `Temperature`, `CO2`, `Charging`, `Status Flags`. A heading that the reader does not know
+  (`_AIR_COLUMNS` in `study_readers.py` lists the others) makes it refuse the file. Times like `2031-03-04 14:05` (seconds optional) on the clock of the zone `air_tz`, oldest first, each
+  moment only once. The offset in the heading must be the one that `air_tz` has at the first or the last row; the file is also refused for a clock time that the zone skips in spring, and for the
+  hour that happens twice in autumn when its two runs cannot be told apart. Everyone of the day gets the values of this one file, whether or not the sensor went with them.
+- Weather: `.csv` files directly in `_gazewake\weather`, with `time` (`2031-03-04T14:10+00:00`; the `Z` or `+hh:mm` is needed), `station` (a number) and `tl` (air temperature);
+  optional `tl_flag`, `rf`, `cglo`, `so`, `ffam`, `ff`, `p`; each time stands for ten minutes. Files `klima_*.csv` in `database\work\reference` of an older database program are read too
+  (looked for in the study folder, the data folder and up to three folders above the latter).
+- Wristband, air-sensor and weather tables: comma separated, UTF-8, at most 100 MB each (a file saved again with semicolons is refused).
+- Never taken as data (apart from the `_gazewake` folder itself): files and folders whose names begin with `_`, `.` or `~$`, `Thumbs.db`, `desktop.ini`, `.DS_Store`, and links
+  (symbolic links, junctions).
+- Not looked at, without a message: other folders in a participant folder; other files directly in a day folder or in the data folder; and, when the data folder lies below the study folder,
+  whatever lies outside it (also a second set of day folders), except `_gazewake` and the older program's files named here. A folder directly in the data folder or in a day folder that
+  holds `.zip`, `.gpx` or `.csv` files but is neither a day, participant nor air-sensor folder where one is expected is reported as not used.
+- `_gazewake\settings.json` (optional, one JSON object): `local_tz` (clock of the day folders and the screens, default "Europe/Vienna"), `air_tz` (clock of the air sensor, the same default),
+  `pad_min` (minutes shown and exported before and after the walk, 5), `wrist_label_offset_s` (-60), `air_warmup_min` (90), `weather_stations` (list of station numbers, order of preference),
+  `weather_primary` (the preferred station). Other names in it are ignored without a message. Without this file, an older database program's `database\config\settings.json` (other names:
+  `_LEGACY_KEYS` in `study_scan.py`) is used if found in the study folder, the data folder or up to three folders above the latter. A settings file that cannot be used stops the reading.
+  For a study recorded in another zone than the default, set both `local_tz` and `air_tz`.
+- An older program's database (`database\build\urban_heat.sqlite`; looked for near the exports and in folders above them, also above the study folder) is only read: for the descriptions
+  of columns, and for the viewer when the data cannot be prepared.
+
+### The data check
+
+- One row for each participant folder, with a mark for Eye, GPS, Wrist, Air and Weather: `OK` fine, `?` please check, `!` problem, `-` not found. The mark before the participant number is
+  the worst one of the row and of its findings ("not found" counts as "please check" there). "adjusted" under the day: saved time changes are in force.
+- A source is a "problem" when a file cannot be read, when it is not clear which file counts, or when a finding about it says so.
+- For the selected participant: a timeline with the walk shaded ("Show walk", "Show whole day"; wheel zooms, dragging moves; with the timeline focused also W, Home, + and -, Left and Right)
+  and the findings in words, `[!]` problem, `[?]` please check, `[i]` note (a note changes no mark), then the findings about the whole study.
+- Looked for, among other things: missing files (a missing GPS file is a problem); a track that is too short; gaps in it over 2 minutes (note) or 10 minutes (problem); GPS times without a zone;
+  an eye recording that shares less than 1 minute (problem) or less than half of the shorter one (check) with the walk; wristband heart rate or air-sensor values for less than half of the
+  walk minutes; places in the air-sensor file that fit the walk only after whole hours, or lie far from it; one recording id or wristband id with two participants; time changes that fit no one.
+- A suggested shift (whole hours, drawn striped, "if shifted") is only a suggestion. Nothing is moved until you save a change in "Fix time".
+
+### Fix time
+
+- "Fix time..." (for the selected participant): choose Phone GPS, Wristband or Air sensor file (offered when it has data or a change in force), "later" or "earlier", hours, minutes and
+  seconds (up to 23:59:59), and give a reason (needed, one line, at most 500 characters). "Use the suggested shift" only fills in the boxes.
+- Preview: shortly after the boxes stop changing, the study is read again as if the change were saved. You see the timeline now, the timeline with the change and what the data check then
+  says. "Save change" works only when the preview of exactly these values is there and a reason is written. Enter in a box saves nothing (it presses a button only while that button has
+  the focus).
+- Saved in `_gazewake\corrections.json` in the study folder. A change belongs to a participant number and a day; one of the air sensor belongs to the day and moves the values of everyone on
+  it. Several changes of one device add up.
+- "Take back" (at a change in force) asks first; the record stays in the file, with the time it was taken back.
+- What changes: the data check, the timelines and the prepared data (viewer, "Compare values", exported table) use the moved times. After the dialog is closed the folder is read again, and a
+  participant that is open in the viewer has to be opened again.
+- Never changed: the data files, the eye tracker's times (video and gaze are the reference), an older database, and time shifts that the viewer saved itself (see "Known limits").
+- A `corrections.json` that cannot be read in full stops the study from being read; the file is left as it is, to be repaired or moved away.
+
+### Add data
+
+- "Add data..." ("Choose files..." or "Choose folder..."), or drop files and folders on the study window or on the "Add data" window; a drop is only ever a copy and never chooses the study.
+- Recognised by content, not by folder names, in files ending `.zip`, `.gpx` or `.csv`: the eye-tracker export, a GPS track with at least one position, wristband tables named as above (also
+  inside a zip without `gaze.csv`; one row for each wristband id and date), an air-sensor table, a weather table. Everything else is "Not recognised". An unpacked eye export is passed over:
+  add the zip. Web addresses, network paths and links are refused. One look takes at most 20,000 files and folders and unpacks at most 1 GB of tables from zips.
+- The list shows what each item is, when it was recorded, participant, day and status; the selected row says where it would go and why. Statuses: "Ready"; "Needs a participant" (choose one
+  or untick the row); "Already there" (the same size and SHA-256 in the study or in an earlier row, so it is not copied again; but once you choose participant or day yourself, only that
+  place is compared, and data held elsewhere in the study can be added a second time); "Blocked" (for example: the place holds other content, two rows want one place, the number is used on
+  another day, a second wristband id, a file name that cannot be used, a download that changed since it was looked at); "Cannot be added" (not recognised or not readable); "Left out"
+  (unticked); "Added".
+- The day comes from the times in the file, on the study's clock (a file over two days: the day it starts; weather tables have none). A participant is suggested only when one answer fits:
+  the one who holds the same recording id or wristband id (or whose number ends the wristband id), else the one of that day who lacks such a file and whose other data share at least a
+  minute with its times (all of the shorter stretch if that is less). Files of the same time that fit nobody can share a new number. Check the suggestions; participant and day can be changed.
+- Places: `<data folder>\<yymmdd>\<Pxx>\` + `eyetracker`, `gps` or `empatica`; `<data folder>\<yymmdd>\atmotube`; `_gazewake\weather`. An existing folder for the same thing is used instead.
+  File names are kept.
+- Nothing is copied into the study until you press "Add N files" (not possible while a ticked row needs a participant). Each file is copied to a temporary file beside its place, read back
+  and compared, and then given its name, never over an existing file. To replace a file, first move the old one out of the study yourself. An item is added completely or not at all (what
+  cannot be taken back is reported); "Cancel" removes the unfinished item, finished ones stay. The drive needs room for the files and 100 MB more. Your downloads are only read.
+- A saved time change of that device and day also moves a new file (the row says so). After files were added, closing the window reads the study again.
+
+### Compare values
+
+- "Compare values..." prepares the data of all participants and opens a window. It holds the participants that are in the combined table (see "Export table").
+- Descriptive only: no significance tests and no p-values. The numbers say how values moved together in these walks, not that one caused another.
+- How: for each participant alone, the first value of a minute is paired with the second value of the same minute (or of a later or earlier one), both are ranked (equal values share the
+  average rank) and the ranks are correlated (Spearman rank correlation, -1 to +1). A participant needs at least 10 such minutes and two values that both change. Shown: the median of the
+  participants' numbers, how many people it rests on and how many point the same way. Minutes of different people are never pooled into one number. Missing values are not filled in.
+- Offered: the number columns that have values, except `walk_min`, latitude and longitude, the air sensor's place, battery, status, motion and warm-up columns, the weather quality code
+  and some counts of data (`LEFT_OUT` and the `atmo_f_` columns, see `study_stats.py`). Running totals such as `gps_cum_dist_m` and `emp_min_worn` are offered, although they mostly
+  follow the time.
+- "Overview": a coloured square of 2 to 20 chosen values (a dash: no number; click a cell to look closer). "Two values": a picture for each participant, or all together. "Over time": one
+  participant, both values as lines with the walk shaded (the delay does not move them). "Table": the minutes behind the pair, with "Copy" and "Save as CSV...".
+- Filters: participants (all); "Walk minutes only" (on; on "Over time" the other minutes stay, drawn grey); "Leave out air-sensor warm-up" (off; drops air-sensor values of the first
+  `air_warmup_min` minutes of each unbroken stretch of valid readings); second value from 30 minutes earlier to 30 later (0). A new window starts with these defaults.
+- Participants of one day get the same air-sensor values for the same minute, and the weather values come from one station for everybody. When two chosen participants share a day, the window
+  says that their agreement on air and weather values says less than it seems.
+- Into the video: click a dot, a minute of "Over time" or a table row, then "Show this moment in the video". The participant is opened (or the viewer that already shows the same data is used)
+  and the video stops at the start of that minute (with a delay: the minute of the first value; from "Over time": the clicked one). A minute outside the recording shows its first or last picture
+  and says so.
+- A banner "Out of date" appears when the program notices a changed time correction, added files or other data: press "Compare values..." again.
+- "Save as CSV..." writes the columns participant, time_local, the two values and, with a delay, time_local_second, and a notes file with the choices; the two kinds and the rules about places
+  are those of "Export table".
+
+### Export table
+
+- "Export table..." asks for the kind, then for the file name (proposed: "<study folder name> per minute.csv"). Kinds: "For Excel on this computer" (semicolons, decimal comma, UTF-8 with byte
+  order mark, CR LF) and "For R, Python and others" (commas, decimal point, UTF-8, LF). Preselected: the last choice, else by the computer's decimal sign.
+- Rows: one for each participant and minute, from `pad_min` minutes before the first minute of the walk to as many after its last (column `phase`: pre, walk, post). In the table: participants
+  with a usable GPS walk of at most 2 days; of a number used twice only the first folder.
+- Columns: always the same 90: `participant`, `date`, `time_local`, `time_utc`, `phase`, `walk_min`, then values named `gps_` (phone), `emp_` (wristband), `atmo_` (air sensor), `ref_`
+  (weather station) and `neon_` (eye tracker). Units and descriptions: `COLUMNS` in `study_table.py`, and the table `data_dictionary` in `_gazewake\study.sqlite` (an older database's own
+  descriptions replace them there).
+- A missing value is an empty cell and is not filled in (some columns say what is missing: `gps_n_fix` is 0, `emp_hr_flag` names a missing wristband row). Eye values exist only for minutes
+  with gaze. One weather station fills all rows (`weather_primary`, else the first of `weather_stations` that has values, else the lowest number); temperature, humidity and pressure are those
+  stamped at the start of the ten minutes, radiation, sunshine and wind those stamped at their end, so each of the ten minutes shows the same station values.
+- `<name>_notes.txt` beside the table: study folder name, export time, time zone, station, number of rows, participants, who or what is missing and why, and the time changes applied.
+- Refused places: the data folder, the study's database and weather folders, and any file that the study is read from (with day folders directly in the study folder: save outside it). When
+  the table or the notes cannot be saved, neither is changed: a table already put in place is put back. If that fails too, or the program is killed while saving, only one of the two may be
+  new. "Cancel" works until the saving starts.
+
+### Personal data
+
+- `_gazewake\study.sqlite` holds, for each participant of the table, the number, the GPS positions (one a second), the wristband and recording ids and the per-minute table. An exported
+  table holds for each minute the position, wristband values such as heart rate, eye values such as pupil size and the air and weather values; it has no column for those ids, but its
+  notes can name data files, and a file name can hold an id.
+- The reasons typed in "Fix time" are kept in `corrections.json`; those of applied changes also go into the database and the notes files. The program encrypts none of these files and
+  does not make them anonymous.
+- To look into a zip of wristband tables, "Add data" unpacks them into the PC's folder for temporary files and removes them after the look (a file that another program holds just then
+  can stay).
+- The study screens use no network of their own. A viewer opened from them has the map panel's "Street map" switch. While it is on, the viewer asks openstreetmap.org for the pictures of
+  the area on the map, so that server learns where a walk was and the PC's IP address. The switch is remembered: left on, later viewers ask from the start (see "Street map" under "Status").
+
+### Known limits
+
+- Time shifts that the viewer saved itself for a recording (the map panel's route shift, the browser viewer's "Alignment" tab) are still added in the viewer on top of the study's times, also
+  of corrected ones. The program says so on opening and does not remove them by itself (set the route shift to 0 in the viewer; remove others in the browser viewer). The data check, "Compare
+  values" and the exported table do not use them.
+- The folder is not watched. New files and changed settings count after the folder is read again ("Open study folder..." and the same folder; it also happens after changes through "Fix time"
+  or "Add data"). "Open participant", "Compare values", "Export table" and "Show this moment" notice another size or time of change of a file found at the last reading and prepare the data
+  again, but do not search for new files.
+- A participant without a usable GPS walk is not in the prepared data: not in "Compare values" or the table, and the viewer shows no wristband, air-sensor or weather values for them.
+- The data check reads only `info.json` of an eye export (and the frame times if it gives no length). The tables are read when the data are prepared: a missing `gaze.csv`, one row without a
+  readable time, or a text where a number belongs passes the check and leaves that participant's eye columns empty (the viewer only skips or blanks such a row or value). Such reasons are
+  written in an export's notes file.
+- An eye export without a recording id cannot be linked to its participant in the viewer (no wristband, air-sensor or weather values there); the table still holds its eye values.
+- One wristband file for each data name in a participant folder, even when the dates differ: with two, no wristband table of that participant is used.
+- A GPS track without a time zone is read as UTC. If the phone wrote local time, its times are off, and near midnight "Add data" can suggest the wrong day (choose it in the row).
+- An existing `<name>_notes.txt` is replaced without asking, also when the table's name is new.
+- In CSV files a text that starts with `=`, `+`, `@`, a tab or a carriage return gets an apostrophe, so that a spreadsheet does not run it; a leading minus sign is not covered.
+- Closing the study window, "Add data" or "Fix time" while it works waits for the work to stop and does not respond meanwhile: at most about 30 s, about 180 s while "Add data" copies.
+- A program that is killed while it works can leave `~$gazewake-add-*.part` files, empty folders (an empty participant folder shows in the list) or part of an item in the study (check it, add it
+  again), unpacked wristband tables in the PC's folder for temporary files (`gazewake-add-*`), and `.tmp` files beside `study.sqlite`, `corrections.json` or an export. Delete leftovers
+  yourself.
+- Time zones other than UTC come from the Windows library `icu.dll`; the study window is untested on other systems.
+- The tests of the study screens and of the maximised start use made-up data and run offscreen (no real screen). No test copies several gigabytes or drags from the file manager.
+
 ## What the viewer remembers
 
 What the person changes in the viewer window is there at the next start, with nothing to save by hand (`viewer_memory.py`, `ui_memory.py`; the study windows: see the next
@@ -409,6 +613,7 @@ Window (a made-up export zip, or any export), from the repository folder; `-B` k
 
     <venv>\Scripts\python.exe -B -m gazewake_qt --zip FILE.zip
     <venv>\Scripts\python.exe -B -m gazewake_qt                      (asks for the export in a file dialog; closing the dialog ends the program)
+    <venv>\Scripts\python.exe -B -m gazewake_qt --study FOLDER       (the study window, see "Study folders")
 
 Options: `--theme light|dark|system` (default: the saved choice, else system), `--player auto|pyav|qtmm` (auto: see "Two ways to decode the video"; the environment variable
 GAZEWAKE_PLAYER replaces "auto"), `--settings FILE` (the .ini file for what the program remembers: see above; default: one in the user's config folder). The exit code is 0 after a normal run
@@ -445,6 +650,22 @@ into the repository; each file skips what it cannot run when PySide6, PyAV or th
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_ui_memory.py       what the viewer remembers, the shared helpers, damaged and read-only settings files, today's key layout, two participants through the study window (53 tests)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_ui_memory_study.py  what the study window, "Compare values" and the study dialogs remember, and what they do not (57 tests)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_ui_memory_review.py  maximised starts on smaller screens, closing every window at once, windows taken apart, places and folders (16 tests)
+
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_readers.py     the reading rules for the eye-tracker export (info.json), GPX, wristband, air-sensor and weather files
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_scan.py        the folder layout, settings, corrections and previews in the scan, the findings of the data check, nothing written, cancelling
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_table.py       the eye tables second by second and the combined per-minute table
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_store.py       saved time changes, the study database, the CSV export, and the way from a wrong clock to the viewer
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_stats.py       the rank correlations behind "Compare values" and the names taken over from the viewer
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_add.py         adding data without the dialog: recognising, suggestions, blocked and already there, copying that changes nothing
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_adddialog.py   the "Add data" dialog
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_addwindow.py   "Add data..." in the study window: drops, what is locked or out of date, a new study, reading again
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_fix.py         the "Fix time" dialog
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_window.py      the study window, its timeline and the --study option
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_compare.py     the "Compare values" window and its pictures
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_moment.py      "Compare values..." from the study window and "Show this moment in the video"
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_handoff.py     what is said after "Open participant", and the time shifts that the viewer saved itself
+
+The study tests make up their data while they run; those of the screens use Qt offscreen only.
 
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_player_failures.py    videos Qt cannot open or read to the end, cut-short videos, the open timeout: every request is answered, close() returns (85 tests, offscreen; 7 of them are skipped here and run in a child process)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_close_real.py         close() and the exit of the process on the REAL platform plugin, in child processes (14 tests; needs

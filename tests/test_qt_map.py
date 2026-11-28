@@ -47,7 +47,8 @@ except ImportError:
     HAVE_AV = False
 
 import synthetic  # noqa: E402
-from gazewake import alignment, annotations, library, metrics, server  # noqa: E402
+with tempfile.TemporaryDirectory(prefix="gw_map_import_") as _home, mock.patch.dict(os.environ, {"GAZEWAKE_HOME": _home}):       # importing the web server reads features.txt in the program's own folder: an empty one
+    from gazewake import alignment, annotations, library, metrics, server  # noqa: E402
 from gazewake_qt import data, theme  # noqa: E402
 from gazewake_qt import route_geometry as rg  # noqa: E402
 

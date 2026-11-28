@@ -28,7 +28,7 @@ Real eye-tracker exports were used only to read the file layout, the timing and 
 
 ## What GazeWake does not do
 
-- It uploads nothing and changes, copies and unpacks no recording.
+- It uploads nothing and changes, copies and unpacks no recording. This sentence, and this page, are about the browser viewer. The desktop app `gazewake_qt`, which is in the repository only, is different: for example, it copies the files that a person adds into a study folder (`docs/DATA_POLICY.md`).
 - It includes no program that analyses faces. The scene video is not an input to the Face part: a byte-identical copy of it is refused, but a re-encoded copy is not recognised, and a program that the owner installs for the Face part is handed a face-camera video file and can read any file the user can read. It writes down no words and tells no people apart (no transcript, no speaker recognition) and makes no statement about how anybody feels.
 - It is not a replacement for a commercial platform or for the manufacturer's own software, and it does not claim the same numbers.
 - It runs on Windows 11 only. Nothing is done for macOS or Linux. The Windows installer is not signed with a certificate (see `docs/WINDOWS_APP.md`).

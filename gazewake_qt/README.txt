@@ -58,7 +58,8 @@ Known problems (the independent re-check of the decoder on 2026-11-23 found the 
   window for a long time, and Qt's own refusal of a video before its first picture is still final. There are no analysis panels yet (areas of interest, stimulus, face, voice, survey,
   comparison, live, statistics): the vertical slice is the video, the gaze, the timeline, the marks, the map and the wristband tracks.
 - Street map (2026-11-25): the map panel has a "Street map" switch (beside "Follow", also in the "More" menu) that draws OpenStreetMap tiles behind the route. It is OFF until the person
-  switches it on (the choice is remembered in the settings file) and nothing in the program touches the network before: `map_tiles.py` (the only module that uses QtNetwork, imported only
+  switches it on (the choice is remembered in the settings file) and the program makes no network request of its own before (a file that you name on a network is another matter: "Network paths" in
+  `docs/DATA_POLICY.md`): `map_tiles.py` (the only module that uses QtNetwork, imported only
   when the switch is first turned on) asks tile.openstreetmap.org for the 256x256 pixel pictures of the view, at most 4 at a time, with a User-Agent that names the program, a disk
   cache of at most 150 MB in the program's cache folder and the newest 192 pictures in memory; a failed tile is asked again after 30 s and the failure is said once in the map's status line.
   The server learns which area is looked at and the IP address of the PC (the status line says so); the credit "(c) OpenStreetMap contributors" is drawn in the corner. The tile maths
@@ -185,7 +186,9 @@ OPEN_CAP_MS after the start (300,000 = 5 minutes), however much is still being r
 the earlier of the two limits can be reached. The plain sentence says which happened: "The video did not start: nothing was read from it for 15 seconds and no picture arrived ..." or "... no
 picture arrived within 5 minutes, although it was still being read ...". If both are true it is the first. Network paths: the shipped loaders refuse them (`data.load` calls
 `localpath.require_local` for the zip; the web program's cli, library and annotations do the same for their folders), but `localpath` states that a DRIVE LETTER connected to a share is the user's own
-choice and is not refused, so a slow share is possible; a slow local disk or a USB stick is the same case, which is why the policy counts progress and not time. Tests: `OpenTimeoutDefaults` (the values
+choice and is not refused, so a slow share is possible; a slow local disk or a USB stick is the same case, which is why the policy counts progress and not time. (Added 2026-11-28: for a recording the
+refusal comes too late. A normal start looks for the database around the zip, and `data.load` itself lists the zip's tables for the progress bar before it calls `require_local`, so the app has looked
+at the other computer by then (read from the code, not tried on a network): "Network paths" in `docs/DATA_POLICY.md`.) Tests: `OpenTimeoutDefaults` (the values
 the program runs with, the wording), `OpenTimeoutPolicy` (limits made small, 300 ms and 3 s, and a clock that the test advances by hand: not read for the idle time fails and not before, a slow but steady
 reader whose open takes 6 times the idle limit by the clock is not refused, a reader that stops fails after the idle time from its last read, a reader that never stops fails at the cap with its own
 sentence, both at once say the idle one, the device stamps reads and a read at the end of the video is no progress) and `OpenTimeoutPolicyWithARealSlowDisk` (a smoke test with the real clock, idle limit 0.5 s and cap 30 s: Qt really reading a source whose every read waits 100 ms for a permit is not
@@ -391,9 +394,11 @@ From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
 - The folder is read in the background ("Cancel" or Escape stops that). "Open study folder..." (Ctrl+O) picks another one, or the same one to read it again.
 - For a new study give an empty folder (no files and no day folder; a `_gazewake` folder may be there) and fill it with "Add data...".
 - A folder given by a network path (`\\server\share`, or a link to one) is refused; a drive letter that you connected to a network share yourself is accepted.
-- No existing data file of the study is changed or replaced. In the study folder the program writes only into `_gazewake` (saved time changes, prepared data, added weather tables) and the files (with
-  their folders) that "Add data" copies. An exported table goes where you choose. Marks and time shifts made in a viewer opened from here are saved in the annotations folder
-  (`--annotations-dir`, else the program's own folder).
+- The study screens' own work changes or replaces no existing data file of the study. In the study folder they write only into `_gazewake` (saved time changes, prepared data, added weather tables) and
+  the files (with their folders) that "Add data" copies. An exported table and the viewer's CSV file of the marks go where you choose, the study folder included as far as the place is not refused: a table
+  is never saved over a file that the study is read from, but no place is refused for the marks CSV, so it can replace a data file that you pick for it in the save dialog. Marks and time shifts
+  made in a viewer opened from here are saved in the annotations folder (`--annotations-dir`, else `annotations` in `GAZEWAKE_HOME`, else `%LOCALAPPDATA%\GazeWake\annotations`). What the program
+  reads, writes and sends is set out in `docs/DATA_POLICY.md`.
 - "Open participant" (double click or Enter; it needs exactly one eye-tracker export) first brings the prepared data of all participants up to date, then opens that participant in the viewer,
   one participant at a time. When the data cannot be prepared, a participant with saved time changes is not opened; any other one is opened with the GPS file and the older study database,
   as far as there are any.

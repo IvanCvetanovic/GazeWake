@@ -3,6 +3,7 @@
     python -m gazewake_qt                                              ask for the recording in a file dialog, then as below
     python -m gazewake_qt --zip RECORDING.zip                         open the window (a small window with a progress bar while the tables are read)
     python -m gazewake_qt --zip RECORDING.zip --selftest --out-dir D   headless self test: screenshots in D/shots, report in D/selftest.json, exit 0 or 1
+                                                                       (2 for a file that cannot be used, and for a --settings file that is there already)
     python -m gazewake_qt --zip RECORDING.zip --player pyav            use the PyAV player (default: auto = Qt Multimedia, else PyAV)
     python -m gazewake_qt --study FOLDER                               open a study folder in the study window: its participants, their data sources and timelines
 
@@ -28,6 +29,7 @@ def ask_for_zip(folder: str = "") -> str:
 def main(argv=None, *, on_started=None) -> int:
     """Returns the exit code: 0 after a normal run, 2 when the file cannot be used (the window that says why stays open until the person closes it) or no player can be made.
     With --study: 2 when the folder cannot be used and no other study folder was read before the program ended.
+    With --selftest: 0 when every check passed, 1 when one failed, and 2 also when the file named with --settings is there already.
     `on_started(launcher)` (optional, for tests) is called once the loading has been started (with --study it is given the study window)."""
     ap = argparse.ArgumentParser(prog="python -m gazewake_qt", description="GazeWake Qt prototype (native window, docking, themes).")
     ap.add_argument("--zip", default=None, metavar="FILE", help="an eye-tracker export (.zip); without it a file dialog asks for one")
@@ -35,14 +37,16 @@ def main(argv=None, *, on_started=None) -> int:
                     "Not together with --zip, --gpx, --db or --selftest; the clock times are those of the study's own settings (--tz is for --zip)")
     ap.add_argument("--theme", choices=("light", "dark", "system"), default=None, help="start with this theme (default: the saved choice, else 'system')")
     ap.add_argument("--player", choices=("auto", "pyav", "qtmm"), default="auto", help="the video player: qtmm (Qt Multimedia), pyav (PyAV) or auto (qtmm, else pyav)")
-    ap.add_argument("--settings", metavar="FILE", default=None, help="the settings file for the saved layout and theme (default: one in the user's config folder)")
+    ap.add_argument("--settings", metavar="FILE", default=None, help="the settings file for the saved layout and theme (default: one in the user's config folder). "
+                    "With --selftest it must be a file that is not there yet, else the self test refuses (default there: its own file in --out-dir, made anew)")
     ap.add_argument("--db", default=None, metavar="FILE", help="the Urban Heat database (urban_heat.sqlite) with the wristband (heart rate, temperature), air sensor and weather columns; without it the one in a database/build folder above the recording is used, if there is one")
     ap.add_argument("--gpx", default=None, metavar="FILE", help="the phone's GPS route of the walk (a .gpx file) to show on the map; without it the map offers the one file of a gps folder next to the recording")
     ap.add_argument("--annotations-dir", default=None, metavar="FOLDER", help="the folder of the hand marks and saved time shifts (the browser viewer's annotations folder; default: %%LOCALAPPDATA%%\\GazeWake\\annotations)")
     from gazewake import server
     ap.add_argument("--tz", default=None, metavar="ZONE", help=f"time zone of the clock times in the marks' CSV file (default: {server.DEFAULT_TZ}, as in the browser viewer); "
                     "--tz UTC needs no time zone rules from the PC; a PC without them shows UTC and says so")
-    ap.add_argument("--selftest", action="store_true", help="run headless (offscreen), check the behaviour, save screenshots, exit 0 (all ok) or 1")
+    ap.add_argument("--selftest", action="store_true",
+                    help="run headless (offscreen), check the behaviour, save screenshots, exit 0 (all ok), 1, or 2 (it did not run)")
     ap.add_argument("--out-dir", metavar="FOLDER", default=None, help="selftest: where the screenshots (in 'shots') and selftest.json go (default: a folder in the system temp folder)")
     ap.add_argument("--screen", metavar="SIZE", default=None, help="selftest: the virtual screen the windows are fitted to, for example 2560x1440 or 1366x768@1.5 (physical size, then the scale; "
                     "default: GAZEWAKE_QT_SCREEN, else 2560x1440)")

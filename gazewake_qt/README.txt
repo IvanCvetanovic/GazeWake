@@ -391,7 +391,7 @@ From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
 - The folder is read in the background ("Cancel" or Escape stops that). "Open study folder..." (Ctrl+O) picks another one, or the same one to read it again.
 - For a new study give an empty folder (no files and no day folder; a `_gazewake` folder may be there) and fill it with "Add data...".
 - A folder given by a network path (`\\server\share`, or a link to one) is refused; a drive letter that you connected to a network share yourself is accepted.
-- No existing data file is changed or replaced. In the study folder the program writes only into `_gazewake` (saved time changes, prepared data, added weather tables) and the files (with
+- No existing data file of the study is changed or replaced. In the study folder the program writes only into `_gazewake` (saved time changes, prepared data, added weather tables) and the files (with
   their folders) that "Add data" copies. An exported table goes where you choose. Marks and time shifts made in a viewer opened from here are saved in the annotations folder
   (`--annotations-dir`, else the program's own folder).
 - "Open participant" (double click or Enter; it needs exactly one eye-tracker export) first brings the prepared data of all participants up to date, then opens that participant in the viewer,
@@ -507,9 +507,9 @@ From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
 - How: for each participant alone, the first value of a minute is paired with the second value of the same minute (or of a later or earlier one), both are ranked (equal values share the
   average rank) and the ranks are correlated (Spearman rank correlation, -1 to +1). A participant needs at least 10 such minutes and two values that both change. Shown: the median of the
   participants' numbers, how many people it rests on and how many point the same way. Minutes of different people are never pooled into one number. Missing values are not filled in.
-- Offered: the number columns that have values, except `walk_min`, latitude and longitude, the air sensor's place, battery, status, motion and warm-up columns, the weather quality code
-  and some counts of data (`LEFT_OUT` and the `atmo_f_` columns, see `study_stats.py`). Running totals such as `gps_cum_dist_m` and `emp_min_worn` are offered, although they mostly
-  follow the time.
+- Offered: the number columns that have values, except `walk_min`, the two running totals `gps_cum_dist_m` and `emp_min_worn` (they mostly follow the time), latitude and longitude, the
+  air sensor's place, battery, status, motion and warm-up columns, the weather quality code and some counts of data (`LEFT_OUT` and the `atmo_f_` columns, see `study_stats.py`). The
+  exported table and `study.sqlite` keep every column.
 - "Overview": a coloured square of 2 to 20 chosen values (a dash: no number; click a cell to look closer). "Two values": a picture for each participant, or all together. "Over time": one
   participant, both values as lines with the walk shaded (the delay does not move them). "Table": the minutes behind the pair, with "Copy" and "Save as CSV...".
 - Filters: participants (all); "Walk minutes only" (on; on "Over time" the other minutes stay, drawn grey); "Leave out air-sensor warm-up" (off; drops air-sensor values of the first
@@ -520,8 +520,8 @@ From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
   and the video stops at the start of that minute (with a delay: the minute of the first value; from "Over time": the clicked one). A minute outside the recording shows its first or last picture
   and says so.
 - A banner "Out of date" appears when the program notices a changed time correction, added files or other data: press "Compare values..." again.
-- "Save as CSV..." writes the columns participant, time_local, the two values and, with a delay, time_local_second, and a notes file with the choices; the two kinds and the rules about places
-  are those of "Export table".
+- "Save as CSV..." writes the columns participant, time_local, the two values and, with a delay, time_local_second, and a notes file with the choices; the two kinds, the rules about places
+  and about files that are there already are those of "Export table". The apostrophe rule of "Export table" holds for these files and for "Copy".
 
 ### Export table
 
@@ -536,6 +536,11 @@ From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
   with gaze. One weather station fills all rows (`weather_primary`, else the first of `weather_stations` that has values, else the lowest number); temperature, humidity and pressure are those
   stamped at the start of the ten minutes, radiation, sunshine and wind those stamped at their end, so each of the ten minutes shows the same station values.
 - `<name>_notes.txt` beside the table: study folder name, export time, time zone, station, number of rows, participants, who or what is missing and why, and the time changes applied.
+- Text cells: a text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets an apostrophe in front, so that a spreadsheet does not run it. Numbers, negative ones too, are
+  written as they are.
+- Files that are there already: none is replaced without a yes. The app asks itself (the save dialog is told not to): one question names every one of the two files that is there, the
+  table and `<name>_notes.txt`, after `.csv` was added to a name that does not end in it, and before the data are prepared. "Do not replace" is what Enter and Escape do, and then nothing
+  is written. A file that appears later (while the question is on the screen or while the data are prepared and saved) is not replaced either: the export then fails and says so.
 - Refused places: the data folder, the study's database and weather folders, and any file that the study is read from (with day folders directly in the study folder: save outside it). When
   the table or the notes cannot be saved, neither is changed: a table already put in place is put back. If that fails too, or the program is killed while saving, only one of the two may be
   new. "Cancel" works until the saving starts.
@@ -567,8 +572,6 @@ From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
 - An eye export without a recording id cannot be linked to its participant in the viewer (no wristband, air-sensor or weather values there); the table still holds its eye values.
 - One wristband file for each data name in a participant folder, even when the dates differ: with two, no wristband table of that participant is used.
 - A GPS track without a time zone is read as UTC. If the phone wrote local time, its times are off, and near midnight "Add data" can suggest the wrong day (choose it in the row).
-- An existing `<name>_notes.txt` is replaced without asking, also when the table's name is new.
-- In CSV files a text that starts with `=`, `+`, `@`, a tab or a carriage return gets an apostrophe, so that a spreadsheet does not run it; a leading minus sign is not covered.
 - Closing the study window, "Add data" or "Fix time" while it works waits for the work to stop and does not respond meanwhile: at most about 30 s, about 180 s while "Add data" copies.
 - A program that is killed while it works can leave `~$gazewake-add-*.part` files, empty folders (an empty participant folder shows in the list) or part of an item in the study (check it, add it
   again), unpacked wristband tables in the PC's folder for temporary files (`gazewake-add-*`), and `.tmp` files beside `study.sqlite`, `corrections.json` or an export. Delete leftovers
@@ -620,9 +623,12 @@ GAZEWAKE_PLAYER replaces "auto"), `--settings FILE` (the .ini file for what the 
 and 2 when the file cannot be used (the window that says why stays open until it is closed) or no player can be made.
 
 Headless self test of the window (offscreen; needs `--zip`; writes pictures and a report into the folder; exit code 0 when every check passed, 1 when one failed, 2 when the file cannot be
-used or no player can be made):
+used, no player can be made or the file named with `--settings` is there already):
 
     <venv>\Scripts\python.exe -B -m gazewake_qt --zip FILE.zip --selftest --out-dir <folder>
+
+Without `--settings` the self test uses its own settings file `selftest-settings.ini` in that folder, and removes an earlier one first. A file given with `--settings` must not be there yet
+(nor a folder of that name), else the self test stops before it writes anything: it never deletes or changes a settings file that you name.
 
 Benchmarks (only made-up recordings; every path is given on the command line, nothing in the repository is written):
 
@@ -664,6 +670,8 @@ into the repository; each file skips what it cannot run when PySide6, PyAV or th
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_compare.py     the "Compare values" window and its pictures
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_moment.py      "Compare values..." from the study window and "Show this moment in the video"
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_handoff.py     what is said after "Open participant", and the time shifts that the viewer saved itself
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_saving.py      the question before a saved table replaces a file, a minus sign in "Compare values", remembered running totals
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_selftest.py       the self test and a settings file that was named with --settings
 
 The study tests make up their data while they run; those of the screens use Qt offscreen only.
 

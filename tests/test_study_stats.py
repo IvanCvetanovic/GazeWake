@@ -203,8 +203,8 @@ class Ranks(unittest.TestCase):
 
 
 # ================================================================================================================== which measurements there are
-EXPECTED_VARIABLES = """gps_speed_ms gps_dist_m gps_cum_dist_m gps_moving_frac gps_hacc_m emp_hr_bpm emp_hr_clean emp_steps emp_acc_std_g emp_met
-    emp_skin_temp_c emp_wear_pct emp_min_worn atmo_temp_c atmo_rh_pct atmo_pm1 atmo_pm25 atmo_pm10 atmo_co2_ppm atmo_tvoc_index atmo_pressure_hpa
+EXPECTED_VARIABLES = """gps_speed_ms gps_dist_m gps_moving_frac gps_hacc_m emp_hr_bpm emp_hr_clean emp_steps emp_acc_std_g emp_met
+    emp_skin_temp_c emp_wear_pct atmo_temp_c atmo_rh_pct atmo_pm1 atmo_pm25 atmo_pm10 atmo_co2_ppm atmo_tvoc_index atmo_pressure_hpa
     ref_tl_c ref_cglo_wm2 ref_so_s ref_ffam_ms neon_pupil_left_mm neon_pupil_right_mm neon_n_blinks neon_n_fixations neon_fixation_mean_ms gps_ele_mean_m
     gps_vacc_max_m gps_course_mean_deg emp_activity_counts emp_eda_scl_us emp_prv_rmssd_ms emp_resp_brpm emp_actigraphy_x emp_actigraphy_y
     emp_actigraphy_z emp_actigraphy_vm emp_acticounts_x emp_acticounts_y emp_acticounts_z atmo_aqs atmo_tvoc_ppm atmo_nox_index ref_rf_pct ref_p_hpa
@@ -224,9 +224,19 @@ class Variables(unittest.TestCase):
 
     def test_the_columns_left_out(self):
         left = {c.name for c in study_table.COLUMNS if c.kind != "text"} - set(EXPECTED_VARIABLES)
-        self.assertEqual(left, {"walk_min", "gps_lat", "gps_lon", "gps_n_fix", "atmo_lat", "atmo_lon", "atmo_alt_m", "atmo_pos_err_m", "atmo_battery_pct",
-                                "atmo_status_flags", "atmo_f_pm_on", "atmo_f_charging", "atmo_f_recently_charged", "atmo_warmup", "atmo_min_valid",
-                                "atmo_motion", "ref_tl_flag", "neon_n_seconds", "neon_n_worn_samples", "neon_n_events"})
+        self.assertEqual(left, {"walk_min", "gps_lat", "gps_lon", "gps_n_fix", "gps_cum_dist_m", "emp_min_worn", "atmo_lat", "atmo_lon", "atmo_alt_m",
+                                "atmo_pos_err_m", "atmo_battery_pct", "atmo_status_flags", "atmo_f_pm_on", "atmo_f_charging", "atmo_f_recently_charged",
+                                "atmo_warmup", "atmo_min_valid", "atmo_motion", "ref_tl_flag", "neon_n_seconds", "neon_n_worn_samples", "neon_n_events"})
+
+    def test_the_two_running_totals_are_not_compared_and_stay_in_the_table(self):
+        totals = ("gps_cum_dist_m", "emp_min_worn")
+        table = table_of(rows_of("P01", gps_cum_dist_m=[10.0, 20.0], emp_min_worn=[0.0, 1.0], gps_dist_m=[10.0, 10.0]))
+        self.assertTrue(set(totals) <= study_stats.LEFT_OUT)
+        self.assertEqual([c.name for c in study_stats.variables(table)], ["gps_dist_m"])
+        self.assertEqual(study_stats.default_overview(table), [])
+        self.assertTrue(set(totals) <= {c.name for c in study_table.COLUMNS}, "the exported table and the study database keep them")
+        self.assertEqual(len(study_table.COLUMNS), 90)
+        self.assertEqual([study_stats.value_of(table.rows[1], name) for name in totals], [20.0, 1.0])
 
     def test_one_finite_number_is_needed(self):
         table = table_of(rows_of("P01", **{"emp_hr_clean": [None, None], "emp_steps": [None, 0], "gps_speed_ms": [math.nan, math.inf],

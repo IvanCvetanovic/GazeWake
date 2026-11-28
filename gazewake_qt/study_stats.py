@@ -42,10 +42,10 @@ MAX_LAG_MIN = 30                        # the second value at most this many min
 # the measurements that are shown first
 DEFAULT_OVERVIEW = ("emp_hr_clean", "emp_eda_scl_us", "emp_skin_temp_c", "emp_steps", "gps_speed_ms", "atmo_temp_c", "atmo_rh_pct", "atmo_pm25",
                     "atmo_co2_ppm", "ref_tl_c", "neon_pupil_left_mm", "neon_n_blinks", "neon_n_fixations")
-# columns with numbers that are not compared: counters, positions, the state of a device and counts of how much data there is
-LEFT_OUT = frozenset({"walk_min", "gps_lat", "gps_lon", "gps_n_fix", "atmo_lat", "atmo_lon", "atmo_alt_m", "atmo_pos_err_m", "atmo_battery_pct",
-                      "atmo_status_flags", "atmo_warmup", "atmo_min_valid", "atmo_motion", "ref_tl_flag", "neon_n_seconds", "neon_n_worn_samples",
-                      "neon_n_events"})
+# columns with numbers that are not compared: counters and running totals, positions, the state of a device and counts of how much data there is
+LEFT_OUT = frozenset({"walk_min", "gps_lat", "gps_lon", "gps_n_fix", "gps_cum_dist_m", "emp_min_worn", "atmo_lat", "atmo_lon", "atmo_alt_m",
+                      "atmo_pos_err_m", "atmo_battery_pct", "atmo_status_flags", "atmo_warmup", "atmo_min_valid", "atmo_motion", "ref_tl_flag",
+                      "neon_n_seconds", "neon_n_worn_samples", "neon_n_events"})
 _LEFT_OUT_PREFIX = "atmo_f_"            # the single bits of the air sensor's status code
 _AIR_PREFIX = "atmo_"
 _NO_DIRECTION = 1e-12                   # a correlation closer to 0 than this is 0: it points neither way

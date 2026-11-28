@@ -304,10 +304,11 @@ def opened_without(label: str, failure: str, older_database: bool, gpx_path) -> 
 
 
 # ------------------------------------------------------------------------------------------------------------------ exporting
-def export_table(info, path, style: str, progress=None, cancelled=None, gate: Gate | None = None, ensure=None) -> tuple:
+def export_table(info, path, style: str, progress=None, cancelled=None, gate: Gate | None = None, ensure=None, replace=()) -> tuple:
     """Prepare the data of all participants, read the table back from the study database and save it (study_export.export_csv). Returns (table file, notes
     file). `gate` is committed just before the files are saved: from then on the job cannot be cancelled. StudyError(CHANGED_ELSEWHERE), and nothing saved,
-    when the saved time changes are not those of `info` any more."""
+    when the saved time changes are not those of `info` any more. `replace`: the files that the person agreed to replace; a file that is there when the table
+    is saved and is not among them is not replaced (StudyError)."""
     from . import study_db, study_export
 
     def require_current() -> None:
@@ -328,7 +329,7 @@ def export_table(info, path, style: str, progress=None, cancelled=None, gate: Ga
         raise StudyCancelled()
     if progress is not None:
         progress((1.0 + _PREPARE_SHARE) / 2.0, "Saving the table")
-    return study_export.export_csv(table, path, style, info)
+    return study_export.export_csv(table, path, style, info, replace)
 
 
 def default_export_name(root) -> str:

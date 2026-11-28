@@ -34,7 +34,7 @@ import synthetic  # noqa: E402
 from gazewake import annotations as notes_store  # noqa: E402
 from gazewake import session, urbanheat  # noqa: E402
 from gazewake_qt import study_corrections, study_db, study_export, study_scan, study_table  # noqa: E402
-from gazewake_qt.study_model import Column, Correction, StudyError, StudyTable, TableParticipant  # noqa: E402
+from gazewake_qt.study_model import Column, Correction, StudyError, StudyInfo, StudySettings, StudyTable, TableParticipant  # noqa: E402
 
 NS = 1_000_000_000
 D1, D2 = "2031-03-04", "2031-03-05"
@@ -1041,8 +1041,16 @@ class ExportCase(Case):
         self.out = self.tmp / "out"
         self.out.mkdir()
 
-    def export(self, table=None, name="t.csv", style="standard", info=None) -> tuple:
-        return study_export.export_csv(made_table() if table is None else table, self.out / name, style, info)
+    def export(self, table=None, name="t.csv", style="standard", info=None, replace=()) -> tuple:
+        return study_export.export_csv(made_table() if table is None else table, self.out / name, style, info, replace)
+
+    def both(self, name: str = "t") -> tuple:
+        """The names of the two files of an export, as the agreement to replace them."""
+        return str(self.out / f"{name}.csv"), str(self.out / f"{name}_notes.txt")
+
+    def contents(self) -> dict:
+        """{name: bytes} of the files in the folder of the exports (a folder in it: None)."""
+        return {name: (self.out / name).read_bytes() if (self.out / name).is_file() else None for name in sorted(os.listdir(self.out))}
 
 
 class TheExportedTable(ExportCase):
@@ -1062,14 +1070,27 @@ class TheExportedTable(ExportCase):
         self.assertEqual(Path(path).read_bytes(), b"\xef\xbb\xbf" + expected.encode("utf-8"))
 
     def test_text_that_a_spreadsheet_would_run_gets_an_apostrophe(self):
-        written = ["=1+1", "+x", "@y", "\tz", "\rw", "-5", "a=b", " =x", "'=y", "=a;b"]
+        written = ["=1+1", "+x", "@y", "\tz", "\rw", "-5", "a=b", " =x", "'=y", "=a;b", "-1+1", "-", "a-b", " -x", "'-y", "-a,b;c"]
+        guarded = ["'=1+1", "'+x", "'@y", "'\tz", "'\rw", "'-5", "a=b", " =x", "'=y", "'=a;b", "'-1+1", "'-", "a-b", " -x", "'-y", "'-a,b;c"]
         for style, between, encoding in (("standard", ",", "utf-8"), ("excel", ";", "utf-8-sig")):
             with self.subTest(style):
-                path, _ = self.export(small_table([(text, -1, -2.0) for text in written]), style=style)
+                path, _ = self.export(small_table([(text, -1, -2.0) for text in written]), name=f"{style}.csv", style=style)
                 with open(path, encoding=encoding, newline="") as f:
                     cells = list(csv.reader(f, delimiter=between))[1:]
-                self.assertEqual([c[0] for c in cells], ["'=1+1", "'+x", "'@y", "'\tz", "'\rw", "-5", "a=b", " =x", "'=y", "'=a;b"])
+                self.assertEqual([c[0] for c in cells], guarded)
                 self.assertEqual({(c[1], c[2]) for c in cells}, {("-1", "-2,0" if style == "excel" else "-2.0")})     # numbers stay numbers
+
+    def test_a_negative_number_is_never_given_an_apostrophe(self):
+        columns = [Column("rho", "real", "", "Correlation"), Column("delay", "int", "min", "Delay"), Column("lat", "real", "deg", "Latitude"),
+                   Column("temp", "real", "degC", "Temperature"), Column("note", "text", "", "Note")]
+        rows = [{"rho": -0.4, "delay": -30, "lat": -12.5, "temp": -1e-07, "note": "-0.4"},
+                {"rho": -1.0, "delay": -1, "lat": -0.0, "temp": -273.15, "note": "-1+1"}]
+        table = StudyTable(columns=columns, rows=rows)
+        for style, expected in (("standard", b"rho,delay,lat,temp,note\n-0.4,-30,-12.5,-1e-07,'-0.4\n-1.0,-1,-0.0,-273.15,'-1+1\n"),
+                                ("excel", b"\xef\xbb\xbfrho;delay;lat;temp;note\r\n-0,4;-30;-12,5;-1e-07;'-0.4\r\n-1,0;-1;-0,0;-273,15;'-1+1\r\n")):
+            with self.subTest(style):
+                path, _ = self.export(table, name=f"{style}.csv", style=style)
+                self.assertEqual(Path(path).read_bytes(), expected)
 
     def test_the_whole_table_reads_back(self):
         table = made_table()
@@ -1099,12 +1120,133 @@ class TheExportedTable(ExportCase):
                 self.assertEqual(paths, (str(self.out / made), str(self.out / (made[:-4] + "_notes.txt"))))
                 self.assertTrue(all(os.path.isfile(p) for p in paths))
 
-    def test_an_earlier_export_is_replaced_and_nothing_else_stays(self):
+    def test_an_earlier_export_is_replaced_when_that_was_agreed_to_and_nothing_else_stays(self):
         self.export(small_table([("old", 1, 1.0)]))
-        path, notes = self.export(small_table([("new", 2, 2.0)]))
+        path, notes = self.export(small_table([("new", 2, 2.0)]), replace=self.both())
         self.assertEqual(Path(path).read_bytes(), b"name,count,value\nnew,2,2.0\n")
         self.assertEqual(sorted(os.listdir(self.out)), ["t.csv", "t_notes.txt"])
         self.assertIn("Rows: 1", Path(notes).read_text(encoding="utf-8"))
+
+
+class FilesThatAreThereAlready(ExportCase):
+    """None of them is replaced unless the caller names it in `replace`."""
+
+    NEW = [("new", 2, 2.0)]
+
+    def put(self, *names) -> dict:
+        for name in names:
+            (self.out / name).write_bytes(f"made up: {name}\n".encode("ascii"))
+        return self.contents()
+
+    def kept(self, replace=(), name: str = "t.csv") -> str:
+        """The export is refused and nothing at all is changed in the folder; what was said."""
+        before = self.contents()
+        text = self.refused(lambda: self.export(small_table(self.NEW), name=name, replace=replace), "already there", "not agreed to", "Nothing was changed")
+        self.assertEqual(self.contents(), before)
+        self.assertNotIn(str(self.out), text)
+        return text
+
+    def test_by_default_no_file_is_replaced_and_the_files_are_named(self):
+        for there, named, not_named in ((("t_notes.txt",), ("t_notes.txt",), "t.csv "), (("t.csv",), ("t.csv",), "t_notes.txt"),
+                                        (("t.csv", "t_notes.txt"), ("t.csv", "t_notes.txt"), ".tmp")):
+            with self.subTest(there=there):
+                self.put(*there)
+                text = self.kept()
+                for name in named:
+                    self.assertIn(name, text)
+                self.assertNotIn(not_named, text)
+                for name in there:
+                    (self.out / name).unlink()
+
+    def test_the_ending_is_added_before_the_files_are_looked_at(self):
+        self.put("t.csv")
+        for name in ("t", "T"):
+            if name == "T" and os.name != "nt":
+                continue
+            with self.subTest(name):
+                self.assertIn(".csv", self.kept(name=name))
+                self.assertIn(".csv", self.kept(replace=(str(self.out / name),), name=name))     # a yes to the shorter name is none to this file
+
+    def test_only_the_files_that_were_agreed_to_are_replaced(self):
+        table, notes = self.both()
+        self.put("t.csv", "t_notes.txt", "other.csv")
+        self.assertIn("t_notes.txt", self.kept(replace=(table,)))
+        self.assertIn("t.csv", self.kept(replace=(notes,)))
+        self.kept(replace=(str(self.out / "other.csv"), str(self.out / "t"), str(self.tmp / "t.csv"), str(self.tmp / "t_notes.txt")))
+        self.export(small_table(self.NEW), replace=(table, notes, str(self.out / "other.csv")))
+        self.assertEqual(self.contents()["t.csv"], b"name,count,value\nnew,2,2.0\n")
+        self.assertEqual(self.contents()["other.csv"], b"made up: other.csv\n")
+        self.assertEqual(sorted(os.listdir(self.out)), ["other.csv", "t.csv", "t_notes.txt"])
+
+    def test_an_agreed_file_and_a_new_one(self):
+        self.put("t_notes.txt")
+        self.export(small_table(self.NEW), replace=(self.both()[1],))
+        self.assertEqual(sorted(os.listdir(self.out)), ["t.csv", "t_notes.txt"])
+        self.assertIn("Rows: 1", (self.out / "t_notes.txt").read_text(encoding="utf-8"))
+
+    def test_the_agreement_names_a_file_as_the_system_compares_names(self):
+        self.put("t.csv", "t_notes.txt")
+        table, notes = self.both()
+        spellings = [(os.path.relpath(table), os.path.relpath(notes))] if os.path.splitdrive(str(self.out))[0] == os.path.splitdrive(os.getcwd())[0] else []
+        spellings.append((str(self.out / ".." / "out" / "t.csv"), Path(notes)))
+        if os.name == "nt":
+            spellings.append((table.upper(), notes.replace("\\", "/")))
+        for replace in spellings:
+            with self.subTest(replace=replace):
+                self.export(small_table(self.NEW), replace=replace)
+        self.assertTrue(study_export.same_file_name(table, Path(table)))
+        self.assertFalse(study_export.same_file_name(table, notes) or study_export.same_file_name(table, table[:-4]))
+        self.assertEqual(study_export.same_file_name(table.upper(), table.replace(os.sep, "/")), os.name == "nt")
+
+    def appears(self, name: str):
+        """A file of this name is made after export_csv has looked (while it prepares the notes), by somebody else."""
+        real = study_export._notes_bytes
+
+        def meanwhile(*args):
+            (self.out / name).write_bytes(b"appeared meanwhile\n")
+            return real(*args)
+        return mock.patch.object(study_export, "_notes_bytes", meanwhile)
+
+    def test_a_file_that_appears_while_the_export_is_saved_is_not_replaced(self):
+        for name in ("t.csv", "t_notes.txt"):
+            with self.subTest(name):
+                with self.appears(name):
+                    self.refused(lambda: self.export(small_table(self.NEW)), name, "already there", "Nothing was changed")
+                self.assertEqual(self.contents(), {name: b"appeared meanwhile\n"})             # and the other file is not left behind
+                (self.out / name).unlink()
+
+    def test_the_table_that_was_agreed_to_is_put_back_when_the_notes_appear_meanwhile(self):
+        old = self.put("t.csv")
+        with self.appears("t_notes.txt"):
+            self.refused(lambda: self.export(small_table(self.NEW), replace=(self.both()[0],)), "t_notes.txt", "already there")
+        self.assertEqual(self.contents(), {**old, "t_notes.txt": b"appeared meanwhile\n"})
+
+    def test_giving_a_new_file_its_name_replaces_nothing(self):
+        self.put("source.tmp", "target.csv")
+        before = self.contents()
+        with self.assertRaises(FileExistsError):
+            study_export._give_name(str(self.out / "source.tmp"), str(self.out / "target.csv"))
+        self.assertEqual(self.contents(), before)
+
+    def test_what_is_in_the_way_is_told_before_anything_is_saved(self):
+        info = StudyInfo(str(self.root), str(self.root / "Study_Data"), StudySettings())
+        (self.root / "Study_Data").mkdir(parents=True)
+        table, notes = self.both()
+        way = study_export.files_in_the_way
+        self.assertEqual(way(self.out / "t"), [])
+        self.put("t_notes.txt")
+        self.assertEqual(way(self.out / "t", info), [notes])
+        self.put("t.csv")
+        self.assertEqual((way(self.out / "t", info), way(table), way(self.out / "t_notes.txt")), ([table, notes], [table, notes], []))
+        self.write(self.root / "Study_Data" / "t.csv")                                             # a place that is refused: nothing to ask about
+        self.assertEqual(way(self.root / "Study_Data" / "t.csv", info), [])
+        (self.out / "f.csv").mkdir()                                                               # nor where a folder is in the way
+        self.put("f_notes.txt")
+        self.assertEqual(way(self.out / "f"), [])
+        for unusable in ("", None, "bad\0name", self.tmp / "missing" / "t.csv"):
+            self.assertEqual(way(unusable, info), [], unusable)
+        with mock.patch("os.path.lexists", side_effect=AssertionError), mock.patch("os.path.isdir", side_effect=AssertionError):
+            self.assertEqual(way(r"\\server\share\t.csv", info), [])                                  # a network path is not even looked at
 
 
 class TheNotes(ExportCase):
@@ -1237,9 +1379,6 @@ class WhereAnExportMayGo(ExportCase):
 
 
 class AnExportThatFails(ExportCase):
-    def contents(self) -> dict:
-        return {name: (self.out / name).read_bytes() for name in sorted(os.listdir(self.out))}
-
     @unittest.skipUnless(os.name == "nt", "only Windows keeps an open file from being replaced")
     def test_a_file_that_is_open_in_another_program(self):
         self.export(small_table([("old", 1, 1.0)]))
@@ -1247,7 +1386,8 @@ class AnExportThatFails(ExportCase):
         for name in ("t.csv", "t_notes.txt"):
             with self.subTest(open=name):
                 with open(self.out / name, "rb"):
-                    text = self.refused(lambda: self.export(small_table([("new", 2, 2.0)])), "open in another program", name, "Nothing was changed")
+                    text = self.refused(lambda: self.export(small_table([("new", 2, 2.0)]), replace=self.both()), "open in another program", name,
+                                        "Nothing was changed")
                 self.assertNotIn("Error", text)
                 self.assertEqual(self.contents(), old)                               # neither file changed, no temporary file left
 
@@ -1259,7 +1399,7 @@ class AnExportThatFails(ExportCase):
             with self.subTest(protected=name):
                 os.chmod(self.out / name, stat.S_IREAD)
                 try:
-                    self.refused(lambda: self.export(small_table([("new", 2, 2.0)])), "protected", name)
+                    self.refused(lambda: self.export(small_table([("new", 2, 2.0)]), replace=self.both()), "protected", name)
                     self.assertEqual(self.contents(), old)
                 finally:
                     os.chmod(self.out / name, stat.S_IREAD | stat.S_IWRITE)
@@ -1268,35 +1408,54 @@ class AnExportThatFails(ExportCase):
         self.export(small_table([("old", 1, 1.0)]))
         old = self.contents()
         with mock.patch.object(study_export.shutil, "copyfile", side_effect=PermissionError("secret")):
-            text = self.refused(lambda: self.export(small_table([("new", 2, 2.0)])), "open in another program", "t.csv", "Nothing was changed")
+            text = self.refused(lambda: self.export(small_table([("new", 2, 2.0)]), replace=self.both()), "open in another program", "t.csv",
+                                "Nothing was changed")
         self.assertNotIn("secret", text)
         self.assertEqual(self.contents(), old)
 
-    def test_the_second_file_cannot_be_put_in_place(self):
-        real = study_corrections.replace_file
+    def notes_fail(self, where, name: str):
+        real = getattr(where, name)
 
         def fail_for_notes(source, target):
             if target.endswith("_notes.txt"):
                 raise PermissionError("secret")
             real(source, target)
+        return mock.patch.object(where, name, fail_for_notes)
 
-        with mock.patch.object(study_export.study_corrections, "replace_file", fail_for_notes):
+    def test_the_second_file_cannot_be_put_in_place(self):
+        with self.notes_fail(study_export, "_give_name"):                            # two new files
             self.refused(self.export, "open in another program", "t_notes.txt")
         self.assertEqual(self.contents(), {})                                        # the table of the first step is taken away again
+        self.export(small_table([("old", 1, 1.0)]))
+        old = self.contents()
+        with self.notes_fail(study_export.study_corrections, "replace_file"):        # two files that are to be replaced
+            self.refused(lambda: self.export(replace=self.both()), "open in another program", "t_notes.txt")
+        self.assertEqual(self.contents(), old)                                       # the table of the first step is put back
+        os.remove(self.out / "t.csv")
+        with self.notes_fail(study_export.study_corrections, "replace_file"):        # a new table beside notes that are to be replaced
+            self.refused(lambda: self.export(replace=self.both()), "open in another program", "t_notes.txt")
+        self.assertEqual(self.contents(), {"t_notes.txt": old["t_notes.txt"]})
 
     def test_a_disk_that_is_full(self):
         self.export(small_table([("old", 1, 1.0)]))
         old = self.contents()
+
+        def again():
+            return self.export(replace=self.both())
         for target in ("os.fsync", "os.replace"):
             with self.subTest(target), mock.patch(target, side_effect=OSError(28, "secret")):
-                text = self.refused(self.export, "could not be saved", "Nothing was changed")
+                text = self.refused(again, "could not be saved", "Nothing was changed")
                 self.assertNotIn("secret", text)
                 self.assertEqual(self.contents(), old)
         with mock.patch.object(study_export.tempfile, "mkstemp", side_effect=PermissionError("secret")):
-            self.refused(self.export, "could not be saved")
+            self.refused(again, "could not be saved")
         with mock.patch("os.fsync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            self.export()
+            again()
         self.assertEqual(self.contents(), old)
+        for where, name in ((study_export.os, "fsync"), (study_export, "_give_name")):    # the same for files that are new
+            with self.subTest(new=name), mock.patch.object(where, name, side_effect=OSError(28, "secret")):
+                self.refused(lambda: self.export(name="n.csv"), "could not be saved", "Nothing was changed")
+                self.assertEqual(self.contents(), old)
 
 
 # ================================================================================================================== rules of the modules

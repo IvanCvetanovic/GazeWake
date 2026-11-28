@@ -10,7 +10,8 @@ are worked out person by person by study_stats and drawn by study_charts. Nothin
 `table` is a study_model.StudyTable (study_db.load_table). `names` is {column: (name, unit)} as study_db.track_names gives it; without a name the viewer's rule
 is applied to the column's own description. `info` (study_scan.scan_study) is needed for "Save as CSV...": it says which folders nothing may be saved in.
 `background=False` works the overview out at once instead of on a worker thread (for tests); `choose_save(parent, start) -> path or ""` replaces the save
-dialog. `working` is True while an overview is on its way.
+dialog and `ask_replace(parent, files) -> bool` the question whether files that are there already may be replaced. `working` is True while an overview is on
+its way.
 
 Tabs: "Overview" (a coloured square of the chosen values), "Two values" (each participant on its own, or all together), "Over time" (one participant),
 "Table" (the minutes behind the pair, to copy or save). One row of filters above the tabs applies to all of them; the picture over time shows every minute at
@@ -52,7 +53,7 @@ from .study_timeline import LocalClock, day_text
 from .ui_memory import UiMemory, keep_columns, keep_window
 
 __all__ = ["CompareWindow", "PairModel", "PairRow", "screen_variables", "summary_texts", "pair_rows", "pair_export_table", "CAVEAT", "EXPLANATION",
-           "OUT_OF_DATE", "SHARED_NOTE", "MIN_SIZE", "SMALLEST", "MAX_VALUES", "OVERVIEW", "TWO_VALUES", "OVER_TIME", "TABLE"]
+           "OUT_OF_DATE", "NOT_REPLACED", "SHARED_NOTE", "MIN_SIZE", "SMALLEST", "MAX_VALUES", "OVERVIEW", "TWO_VALUES", "OVER_TIME", "TABLE"]
 
 CAVEAT = ("These numbers describe how values moved together in these walks. Minutes next to each other are alike, and moving together does not show that one "
           "thing causes another.")
@@ -60,6 +61,7 @@ EXPLANATION = ("A rank correlation runs from +1 (when one value was higher, the 
                "other lower); the median is the middle one of the people's numbers.")
 OUT_OF_DATE = ("[!] Out of date: a time change was saved or taken back after these numbers were worked out. Press \"Compare values...\" in the study window to "
                "work them out again.")
+NOT_REPLACED = ("Nothing was saved, so no file was replaced. To save these minutes, press \"Save as CSV...\" again and choose another name.")
 NOBODY = "Nobody is chosen. Choose at least one participant above."
 TOO_FEW_VALUES = "Choose at least two values in the list on the left."
 SAME_VALUE = "Choose two different values."
@@ -415,7 +417,7 @@ class CompareWindow(QWidget):
     moment_requested = Signal(str, object)             # participant, start of the minute (whole seconds since 1970 UTC)
 
     def __init__(self, table: StudyTable, thememgr, parent: QWidget | None = None, *, names: dict | None = None, info=None, background: bool = True,
-                 choose_save=None, ui_memory=None):
+                 choose_save=None, ui_memory=None, ask_replace=None):
         super().__init__(parent, Qt.WindowType.Window)
         self.ui_memory = ui_memory if ui_memory is not None else getattr(parent, "ui_memory", None) or UiMemory()
         self.window_keeper = self.column_keeper = None  # what keeps the window's place and the table's column widths (None without a settings file)
@@ -424,6 +426,7 @@ class CompareWindow(QWidget):
         self._closed_groups = {g for g in self.ui_memory.get_data("compare/closed_groups", [], list) if isinstance(g, str)}
         self.thememgr, self._background = thememgr, background
         self._choose_save = choose_save if choose_save is not None else study_exportui.choose_save
+        self._ask_replace = ask_replace if ask_replace is not None else study_exportui.ask_replace
         self.table, self.info = StudyTable(), None
         self.variables: list = []                      # Variable, in the order of the lists
         self.by_column: dict = {}
@@ -783,6 +786,8 @@ class CompareWindow(QWidget):
             return None
         ticked = set(kept)
         found = [v.column for v in self.variables if v.column in ticked][:MAX_VALUES]
+        if ticked and ticked <= study_stats.LEFT_OUT:                         # nothing but values that are not offered (any more): the usual ones
+            return None
         return None if len(found) < 2 <= len(ticked) else set(found)          # fewer than two of them are here: the usual ones
 
     def _remembered_pair(self):
@@ -802,7 +807,7 @@ class CompareWindow(QWidget):
     def _keep_values(self) -> None:
         """Keep the ticked values of the overview. Ticks of measurements that this table has none of stay as they were, unless everything was unticked."""
         before = self.ui_memory.get_data("compare/overview", [], list)
-        absent = [c for c in before if isinstance(c, str) and c not in self.by_column]
+        absent = [c for c in before if isinstance(c, str) and c not in self.by_column and c not in study_stats.LEFT_OUT]      # those are never offered
         self.ui_memory.put_data("compare/overview", absent[:MAX_KEPT] + self._values if self._values else [])
 
     def _group_folded(self, folded: bool, item) -> None:
@@ -1377,7 +1382,8 @@ class CompareWindow(QWidget):
         return True
 
     def save_table(self, *_args) -> bool:
-        """"Save as CSV...": ask for a name, then write the minutes of the "Table" tab and the notes beside them (study_export.export_csv)."""
+        """"Save as CSV...": ask for a name (and whether to replace files that are there already), then write the minutes of the "Table" tab and the notes
+        beside them (study_export.export_csv)."""
         if self.info is None or not self._table_ready():
             return False
         data, info, style = self._data, self.info, self.kind_box.currentData()
@@ -1389,12 +1395,16 @@ class CompareWindow(QWidget):
         if not path:
             return False
         self.ui_memory.remember_folder("compare_csv", path)
+        replace = study_exportui.agree_to_replace(self, path, info, self._ask_replace)
+        if replace is None:
+            self._tell(NOT_REPLACED)
+            return False
         if data != self._data or not self._still_current():
             self._tell("Nothing was saved, because the numbers changed while the name was chosen. Please press \"Save as CSV...\" again.")
             return False
         from . import study_export
         try:
-            saved, notes = study_export.export_csv(table, path, style, info)
+            saved, notes = study_export.export_csv(table, path, style, info, replace)
         except StudyError as e:
             self._tell(f"[!] The table could not be saved. {e}")
             return False

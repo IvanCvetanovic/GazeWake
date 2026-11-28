@@ -1,22 +1,28 @@
 """The combined table of a study as a CSV file for a spreadsheet or a statistics program, with a text file beside it that says where the numbers come from.
 No Qt, standard library and gazewake only.
 
-    export_csv(table, path, style, info=None)    -> (path of the table, path of the notes)                        StudyError
+    export_csv(table, path, style, info=None, replace=())    -> (path of the table, path of the notes)            StudyError
+    files_in_the_way(path, info=None)                        -> [those of its two files that are there now]: for the question before it
+    same_file_name(a, b)                                     -> are two paths the same file name?
 
 STYLES        "standard"  UTF-8, values separated by commas, decimal point, lines ending LF (for R, Python and other programs)
               "excel"     UTF-8 with the byte order mark, semicolons, decimal comma, lines ending CR LF (for Excel set to German or another language with a
                           decimal comma)
 VALUES        the first line holds the column names; a missing value is an empty cell; a number is written so that it reads back exactly; a text that a
-              spreadsheet would run as a formula (it starts with =, +, @, a tab or a carriage return) gets an apostrophe in front
+              spreadsheet would run as a formula (it starts with =, +, -, @, a tab or a carriage return) gets an apostrophe in front, a number never
 THE NOTES     <name>_notes.txt beside the table: the study, the time of the export, the people and days, the notes of the table and the time corrections
 THE RULES     nothing is saved among the files of the study (its data folder, its older database folder, its weather folder, or in place of any file that
               is read). Both files are made under temporary names first and put in place when both are complete; when one cannot be saved, neither is changed.
+REPLACING     a file that is there is replaced only when `replace` names it, by which the caller says that the person agreed to replace that very file.
+              Otherwise StudyError, which names the file, and nothing is written; also when the file appears while the export is being saved.
 
-`path` may leave out ".csv". `info` (study_scan.scan_study) says which folders and files are protected and names the study; always give it.
+`path` may leave out ".csv". `info` (study_scan.scan_study) says which folders and files are protected and names the study; always give it. `replace`
+holds paths; one counts for a file of the export when it is the same name (same_file_name: on Windows capitals and the kind of slash do not matter).
 """
 from __future__ import annotations
 
 import contextlib
+import errno
 import math
 import os
 import shutil
@@ -29,11 +35,12 @@ from . import study_checks as checks
 from . import study_corrections, study_table
 from .study_model import StudyError, StudyInfo, StudyTable
 
-__all__ = ["export_csv", "STYLES"]
+__all__ = ["export_csv", "files_in_the_way", "same_file_name", "STYLES"]
 
 # style -> (between two values, decimal sign, end of a line, bytes at the start of the file)
 STYLES = {"standard": (",", ".", "\n", b""), "excel": (";", ",", "\r\n", b"\xef\xbb\xbf")}
-_FORMULA_START = ("=", "+", "@", "\t", "\r")
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")       # of a text only: a number, also a negative one, is never looked at
+_NAME_TRIES = 6                                          # to give a new file its name while another program holds it for a moment
 
 
 def _now() -> int:
@@ -177,6 +184,38 @@ def _refuse(targets: tuple, info: StudyInfo) -> None:
             raise StudyError(f"The file {os.path.basename(path)} is one of the files that the study is read from, so it is not replaced. Choose another name.")
 
 
+def _files(path, info: StudyInfo | None) -> tuple:
+    """(the table, the notes) of an export to `path`; StudyError when the name cannot be used or the place is refused."""
+    table_path = _target(path)
+    paths = (table_path, table_path[:-len(".csv")] + "_notes.txt")
+    if info is not None:
+        _refuse(paths, info)
+    return paths
+
+
+# ------------------------------------------------------------------------------------------------------------------ what is there already
+def _key(path) -> str:
+    """One spelling of a file name for comparing, as the system compares names."""
+    return os.path.normcase(os.path.abspath(os.fsdecode(path)))
+
+
+def same_file_name(a, b) -> bool:
+    """Are the paths `a` and `b` the same file name? The names are compared, not what links lead to."""
+    return _key(a) == _key(b)
+
+
+def files_in_the_way(path, info: StudyInfo | None = None) -> list:
+    """The files that are there now and that export_csv(table, path, style, info) would have to replace, the table first: what the person has to agree to.
+    [] also when nothing can be saved at `path` anyway (a name or a place that is refused, a folder of that name): export_csv then says why."""
+    try:
+        paths = _files(path, info)
+    except (StudyError, OSError, ValueError):
+        return []
+    if any(os.path.isdir(p) for p in paths):
+        return []
+    return [p for p in paths if os.path.lexists(p)]
+
+
 # ------------------------------------------------------------------------------------------------------------------ saving
 def _cannot_save() -> StudyError:
     return StudyError("The export could not be saved. Check that you may write in the chosen folder and that the drive is not full. Nothing was changed.")
@@ -187,6 +226,12 @@ def _blocked(path: str) -> StudyError:
                       "protected against changes: close it there and try again, or choose another name. Nothing was changed.")
 
 
+def _not_agreed(paths: list) -> StudyError:
+    names = " and ".join(os.path.basename(p) for p in paths)
+    what = f"The files {names} are already there, and replacing them" if len(paths) > 1 else f"The file {names} is already there, and replacing it"
+    return StudyError(f"{what} was not agreed to. Save again, or choose another name. Nothing was changed.")
+
+
 def _temporary(path: str, temporaries: list) -> str:
     handle, name = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".", suffix=".tmp")
     temporaries.append(name)
@@ -194,11 +239,53 @@ def _temporary(path: str, temporaries: list) -> str:
     return name
 
 
-def _save_pair(first: tuple, second: tuple) -> None:
-    """Save two files [(path, bytes), ...] so that either both are replaced or neither is."""
-    for path, _ in (first, second):
-        if os.path.isdir(path):
-            raise StudyError(f"{os.path.basename(path)} is a folder, so no file of that name can be saved. Choose another name.")
+def _give_name(source: str, target: str) -> None:
+    """Give the file `source` the name `target` without ever replacing anything: FileExistsError when something of that name is there."""
+    if os.name == "nt":
+        for attempt in range(_NAME_TRIES):
+            try:
+                os.rename(source, target)                                    # on Windows it fails when the target exists
+                return
+            except PermissionError:                                          # a virus scanner may hold the new file for a moment
+                if os.path.lexists(target):
+                    raise FileExistsError(errno.EEXIST, "the name is taken") from None
+                if attempt == _NAME_TRIES - 1:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+    try:
+        os.link(source, target)                                              # fails when the target exists; the caller removes `source`
+        return
+    except FileExistsError:
+        raise
+    except OSError:                                                          # a drive that knows no second names: the target is made as a new file only
+        pass
+    with open(source, "rb") as stream:
+        out = open(target, "xb")
+        try:
+            with out:
+                shutil.copyfileobj(stream, out)
+                out.flush()
+                os.fsync(out.fileno())
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(target)                                            # made just now by this function
+            raise
+
+
+def _put(source: str, target: str, agreed: set) -> None:
+    """A finished temporary file gets its name. It replaces a file only when `agreed` (names as _key gives them) holds the target; otherwise it never
+    does, also not a file that has appeared since export_csv looked: StudyError."""
+    if _key(target) in agreed:
+        study_corrections.replace_file(source, target)
+        return
+    try:
+        _give_name(source, target)
+    except FileExistsError:
+        raise _not_agreed([target]) from None
+
+
+def _save_pair(first: tuple, second: tuple, agreed: set) -> None:
+    """Save two files [(path, bytes), ...] so that either both are put in place or neither is. A file is replaced only where `agreed` says so."""
     temporaries: list = []
     try:
         ready = []
@@ -210,15 +297,15 @@ def _save_pair(first: tuple, second: tuple) -> None:
                 os.fsync(f.fileno())
             ready.append((name, path))
         (new_first, path_first), (new_second, path_second) = ready
-        old_first = _temporary(path_first, temporaries) if os.path.exists(path_first) else None
+        old_first = _temporary(path_first, temporaries) if _key(path_first) in agreed and os.path.exists(path_first) else None
         try:
             if old_first is not None:                                        # kept aside until the second file is in place too
                 shutil.copyfile(path_first, old_first)                       # the content alone: a protected file's copy could not be removed again
-            study_corrections.replace_file(new_first, path_first)
+            _put(new_first, path_first, agreed)
         except PermissionError:
             raise _blocked(path_first) from None
         try:
-            study_corrections.replace_file(new_second, path_second)
+            _put(new_second, path_second, agreed)
         except BaseException as failure:
             with contextlib.suppress(OSError):                               # put the first file back as it was
                 if old_first is None:
@@ -236,14 +323,19 @@ def _save_pair(first: tuple, second: tuple) -> None:
                 os.remove(name)
 
 
-def export_csv(table: StudyTable, path, style: str, info: StudyInfo | None = None) -> tuple:
-    """Save the table as CSV in the style "standard" or "excel", and the notes beside it. Returns (path of the table, path of the notes). StudyError, a plain
-    sentence, for a place that may not be used or a file that cannot be saved; then no file was changed."""
+def export_csv(table: StudyTable, path, style: str, info: StudyInfo | None = None, replace=()) -> tuple:
+    """Save the table as CSV in the style "standard" or "excel", and the notes beside it. Returns (path of the table, path of the notes). `replace`: the paths
+    of the files that the person agreed to replace; no other file that is there is replaced. StudyError, a plain sentence, for a place that may not be used,
+    for a file that is there and not named in `replace`, and for a file that cannot be saved; then no file was changed."""
     if style not in STYLES:
         raise StudyError('The kind of table must be "standard" or "excel".')
-    table_path = _target(path)
-    notes_path = table_path[:-len(".csv")] + "_notes.txt"
-    if info is not None:
-        _refuse((table_path, notes_path), info)
-    _save_pair((table_path, _table_bytes(table, style)), (notes_path, _notes_bytes(table, info, os.path.basename(table_path))))
+    table_path, notes_path = paths = _files(path, info)
+    for p in paths:
+        if os.path.isdir(p):
+            raise StudyError(f"{os.path.basename(p)} is a folder, so no file of that name can be saved. Choose another name.")
+    agreed = {_key(p) for p in replace}
+    in_the_way = [p for p in paths if os.path.lexists(p) and _key(p) not in agreed]
+    if in_the_way:
+        raise _not_agreed(in_the_way)
+    _save_pair((table_path, _table_bytes(table, style)), (notes_path, _notes_bytes(table, info, os.path.basename(table_path))), agreed)
     return table_path, notes_path

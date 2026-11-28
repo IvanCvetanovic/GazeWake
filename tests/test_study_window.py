@@ -2391,17 +2391,19 @@ if HAVE_QT:
                 start = study_exportui.start_path(os.path.join("somewhere", "Walk study"))
             self.assertEqual(start, os.path.join(str(folder), "Walk study per minute.csv"))
             self.assertTrue(study_exportui.documents_folder())
-            seen = []
+            seen, asks = [], []
 
             def accepted(dialog):
                 seen.append((dialog.acceptMode(), dialog.defaultSuffix(), dialog.nameFilters(), os.path.normcase(dialog.directory().absolutePath()),
                              [os.path.basename(f) for f in dialog.selectedFiles()]))
+                asks.append(dialog.testOption(study_exportui.QFileDialog.Option.DontConfirmOverwrite))
                 return QDialog.DialogCode.Accepted
             with mock.patch.object(study_exportui.QFileDialog, "exec", new=accepted):
                 chosen = study_exportui.choose_save(None, start)
             self.assertEqual(os.path.normcase(os.path.normpath(chosen)), os.path.normcase(start))
             self.assertEqual(seen, [(study_exportui.QFileDialog.AcceptMode.AcceptSave, "csv", ["CSV table (*.csv)"], os.path.normcase(str(folder)),
                                      ["Walk study per minute.csv"])])
+            self.assertEqual(asks, [True], "the save dialog asks nothing about replacing: the app does, about the files that are really written")
             with mock.patch.object(study_exportui.QFileDialog, "exec", new=lambda _d: QDialog.DialogCode.Rejected):
                 self.assertEqual(study_exportui.choose_save(None, start), "")
 

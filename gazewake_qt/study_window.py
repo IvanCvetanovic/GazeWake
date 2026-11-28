@@ -74,10 +74,10 @@ from .study_timeline import LocalClock, StudyTimeline, day_text
 from .ui_memory import UiMemory, keep_columns, keep_splitter, keep_window
 
 __all__ = ["StudyWindow", "StudyScanner", "StudyJob", "ParticipantList", "STATUS_SYMBOLS", "STATUS_WORDS", "SEVERITY_SYMBOLS", "SEVERITY_WORDS", "SETTINGS_KEY",
-           "findings_html", "ADJUSTED_ROLE", "ADJUSTED_WORD", "OPEN_AGAIN", "STOPPED_OPENING", "STALE_TEXT", "TOO_LATE", "EXPORT_CANCELLED", "COMPARE_CANCELLED",
-           "NOT_SHOWN", "NOT_COMPARED", "OUTDATED_OUTSIDE", "OUTDATED_DATA", "ADD_OPEN", "STALE_ADDED", "STOPPED_ADDING", "OUTDATED_ADDING", "OUTDATED_ADDED",
-           "ADD_BROKE_OFF", "ADD_LEFT_BEHIND", "NEW_FOLDER_TEXT", "NEW_FOLDER_SAID", "UNREAD_TEXT", "STILL_EMPTY", "DROP_REFUSED", "DROP_NEEDS_FOLDER",
-           "DROP_BUSY"]
+           "findings_html", "ADJUSTED_ROLE", "ADJUSTED_WORD", "OPEN_AGAIN", "STOPPED_OPENING", "STALE_TEXT", "TOO_LATE", "EXPORT_CANCELLED",
+           "EXPORT_NOT_REPLACED", "COMPARE_CANCELLED", "NOT_SHOWN", "NOT_COMPARED", "OUTDATED_OUTSIDE", "OUTDATED_DATA", "ADD_OPEN", "STALE_ADDED",
+           "STOPPED_ADDING", "OUTDATED_ADDING", "OUTDATED_ADDED", "ADD_BROKE_OFF", "ADD_LEFT_BEHIND", "NEW_FOLDER_TEXT", "NEW_FOLDER_SAID",
+           "UNREAD_TEXT", "STILL_EMPTY", "DROP_REFUSED", "DROP_NEEDS_FOLDER", "DROP_BUSY"]
 
 SETTINGS_KEY = "study/folder"                          # the folder that was read last, in the settings file of the program
 WINDOW_MEMORY, SPLIT_MEMORY, COLUMNS_MEMORY = "study/window", "study/split", "study/columns"      # what the person arranges (ui_memory.py)
@@ -117,6 +117,8 @@ STALE_TEXT = ("A time change was saved or taken back, and the study folder has n
               "compared or exported: choose \"Open study folder...\" and pick the study folder again.")
 TOO_LATE = "The files are being saved at this moment, so this can no longer be stopped. It takes only a moment."
 EXPORT_CANCELLED = "Exporting the table was cancelled. No table was saved."
+EXPORT_NOT_REPLACED = ("The table was not exported and nothing was written, so no file was replaced. To export it, press \"Export table...\" again and choose "
+                       "another name.")
 COMPARE_CANCELLED = "Comparing the values was cancelled."
 NOT_COMPARED = "The values were not compared."
 NOT_SHOWN = "The moment was not shown."
@@ -548,6 +550,11 @@ def _ask_export_file(parent: QWidget, start: str) -> str:
     return choose_save(parent, start)
 
 
+def _ask_replace(parent: QWidget, files) -> bool:
+    from .study_exportui import ask_replace
+    return ask_replace(parent, files)
+
+
 def _show_notice(window, text: str) -> None:
     """What the person has to know about the participant just opened, in a box on the viewer window, because the study window may lie behind it. The box is
     not waited for."""
@@ -630,10 +637,12 @@ class StudyWindow(QWidget):
     `studyLoaded(StudyInfo)` after a folder was read, `studyFailed(sentence)` when it cannot be used. For tests: `scan(folder, progress=, cancelled=)` replaces
     study_scan.scan_study (the "Fix time" dialog does not use it), `launcher_factory` replaces window.Launcher (the same arguments),
     `choose_folder(parent, start) -> path or ""` replaces the folder dialog, `prepare(info, participant, progress=, cancelled=) -> study_jobs.Prepared`,
-    `export(info, path, style, progress=, cancelled=, gate=) -> (table file, notes file)` and `compare(info, progress=, cancelled=) -> study_jobs.Comparison`
+    `export(info, path, style, progress=, cancelled=, gate=, replace=) -> (table file, notes file)` (`replace` only when the person agreed to replace
+    files) and `compare(info, progress=, cancelled=) -> study_jobs.Comparison`
     replace the three jobs of study_jobs,
     `fix_dialog(info, participant, parent)` makes the "Fix time" dialog, `add_dialog(folder, info or None, parent, paths)` the "Add data" dialog, and
-    `choose_style(parent, excel) -> "excel", "standard" or None` and `choose_save(parent, start) -> path or ""` replace the two questions of the export.
+    `choose_style(parent, excel) -> "excel", "standard" or None`, `choose_save(parent, start) -> path or ""` and `ask_replace(parent, files) -> bool` (replace
+    these files that are there already?) replace the questions of the export.
     `notice(viewer window, sentence)` replaces the box on the viewer that repeats a sentence marked "[?]" or "[!]" after opening.
     `annotations_dir` is the program's `--annotations-dir` (the folder of the marks and saved time shifts) for the viewers that this window opens."""
 
@@ -642,7 +651,7 @@ class StudyWindow(QWidget):
 
     def __init__(self, thememgr, settings_path=None, player_kind: str = "auto", folder=None, parent: QWidget | None = None, *, scan=None, launcher_factory=None,
                  choose_folder=None, annotations_dir=None, prepare=None, export=None, fix_dialog=None, choose_style=None, choose_save=None, notice=None,
-                 compare=None, add_dialog=None):
+                 compare=None, add_dialog=None, ask_replace=None):
         super().__init__(parent, Qt.WindowType.Window)
         self.thememgr, self.settings_path, self.player_kind = thememgr, settings_path, player_kind
         self.annotations_dir = annotations_dir
@@ -666,6 +675,7 @@ class StudyWindow(QWidget):
         self._fix_factory = fix_dialog if fix_dialog is not None else _default_fix_dialog
         self._choose_style = choose_style if choose_style is not None else _ask_export_style
         self._choose_save = choose_save if choose_save is not None else _ask_export_file
+        self._ask_replace = ask_replace if ask_replace is not None else _ask_replace
         self.job: StudyJob | None = None                    # the preparation or export that runs now
         self._jobs: list = []                               # every job whose worker may still run
         self._gate = None                                   # of an export: whether it can still be stopped
@@ -1697,8 +1707,8 @@ class StudyWindow(QWidget):
 
     # ------------------------------------------------------------------------------------------------------------------------------ export
     def export_table(self) -> bool:
-        """The button "Export table...": ask for which program and where to, then prepare the data and save the table on a worker thread. False when nothing
-        was started."""
+        """The button "Export table...": ask for which program and where to (and whether to replace files that are there already), then prepare the data and
+        save the table on a worker thread. False when nothing was started."""
         if self._blocked() or not self.info.participants:
             return False
         from . import study_exportui
@@ -1716,6 +1726,10 @@ class StudyWindow(QWidget):
             if not path:
                 return False
             self.ui_memory.remember_folder(EXPORT_FOLDER, path)
+            replace = study_exportui.agree_to_replace(self, path, info, self._ask_replace)     # asked now, not after the long preparation
+            if replace is None:
+                self.say(EXPORT_NOT_REPLACED)
+                return False
         finally:
             self._asking = False
             self._update_buttons()
@@ -1724,9 +1738,10 @@ class StudyWindow(QWidget):
             return False
         export = self._export if self._export is not None else study_jobs.export_table
         gate = study_jobs.Gate()
+        agreed = {"replace": replace} if replace else {}
         self.say("")
-        self._start_job(functools.partial(export, info, path, style, gate=gate), self._exported, self._export_failed, study_jobs.EXPORTING, EXPORT_CANCELLED,
-                        gate)
+        self._start_job(functools.partial(export, info, path, style, gate=gate, **agreed), self._exported, self._export_failed, study_jobs.EXPORTING,
+                        EXPORT_CANCELLED, gate)
         return True
 
     def _exported(self, result) -> None:

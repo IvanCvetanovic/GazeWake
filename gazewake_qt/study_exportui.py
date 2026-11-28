@@ -1,8 +1,10 @@
-"""The two questions before the table of a study is exported: for which program (the dialog `ExportDialog`) and under which name (the save dialog of Qt).
-Nothing is written here; the study window does the export on a worker thread (study_jobs.export_table).
+"""The questions before the table of a study is saved: for which program (the dialog `ExportDialog`), under which name (the save dialog of Qt) and, when a
+file that would be replaced is there, whether to replace it (`ask_replace`: the app's own question; the save dialog is told not to ask one). Nothing is
+written here; the study window does the export on a worker thread (study_jobs.export_table), "Compare values" saves its table itself.
 
     style = ask_style(parent, excel_preferred(), memory)         -> "excel", "standard" or None (cancelled)
     path = choose_save(parent, start_path(study_root, folder))   -> a file name, or "" (cancelled)
+    replace = agree_to_replace(parent, path, info, ask_replace)  -> the files that may be replaced (for study_export.export_csv), or None (the person said no)
 
 With a `memory` (ui_memory.UiMemory) the dialog comes with the size that the person gave it the last time. Which kind was chosen and where the table was
 saved is remembered by the study window.
@@ -12,13 +14,14 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QEvent, QLocale, QStandardPaths, Qt
-from PySide6.QtWidgets import QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QPushButton, QRadioButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QRadioButton, QVBoxLayout, QWidget
 
 from . import icons, theme
 from .study_jobs import default_export_name
 from .ui_memory import keep_window
 
-__all__ = ["ExportDialog", "ask_style", "choose_save", "excel_preferred", "start_path", "documents_folder", "EXCEL_CHOICE", "STANDARD_CHOICE", "EXPORT_INTRO"]
+__all__ = ["ExportDialog", "ask_style", "choose_save", "ask_replace", "agree_to_replace", "excel_preferred", "start_path", "documents_folder", "EXCEL_CHOICE",
+           "STANDARD_CHOICE", "EXPORT_INTRO"]
 
 EXCEL_CHOICE = "For Excel on this computer (semicolons, decimal comma)"
 STANDARD_CHOICE = "For R, Python and others (commas, decimal point)"
@@ -115,12 +118,13 @@ def ask_style(parent: QWidget | None, excel: bool, memory=None) -> str | None:
 
 
 def choose_save(parent: QWidget | None, start: str) -> str:
-    """Qt's save dialog, starting at `start`; "" when the person closed it. A name typed without an ending gets ".csv" before the dialog asks whether an
-    existing file may be replaced."""
+    """Qt's save dialog, starting at `start`; "" when the person closed it. The dialog does not ask whether a file may be replaced: the name that arrives here
+    can differ from the one that a dialog looked at (".csv" is added to a name without an ending), so agree_to_replace asks about every file itself."""
     dialog = QFileDialog(parent, "Save the table", os.path.dirname(start), FILE_FILTER)
     try:
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setFileMode(QFileDialog.FileMode.AnyFile)
+        dialog.setOption(QFileDialog.Option.DontConfirmOverwrite, True)      # one question, the app's own, about the files that are really written
         dialog.setDefaultSuffix("csv")
         dialog.selectFile(os.path.basename(start))
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -129,3 +133,36 @@ def choose_save(parent: QWidget | None, start: str) -> str:
         return chosen[0] if chosen else ""
     finally:
         dialog.deleteLater()
+
+
+def ask_replace(parent: QWidget | None, files) -> bool:
+    """One question about files that are there already, which are named: replace them? "Do not replace" is what Enter and Escape do."""
+    one = len(files) == 1
+    names = "\n".join(os.path.basename(f) for f in files)
+    box = QMessageBox(parent)
+    box.setWindowTitle("GazeWake - replace a file?" if one else "GazeWake - replace files?")
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setTextFormat(Qt.TextFormat.PlainText)               # a file name is the person's own words
+    box.setText(f"{'This file is' if one else 'These files are'} already in the folder that you chose:\n\n{names}\n\nReplace {'it' if one else 'them'}?")
+    replace = box.addButton("Replace", QMessageBox.ButtonRole.DestructiveRole)
+    keep = box.addButton("Do not replace", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(keep)
+    box.setEscapeButton(keep)
+    box.exec()
+    try:
+        chosen = box.clickedButton() is replace
+        box.deleteLater()
+    except RuntimeError:                                     # the windows were closed and deleted while the question was on the screen
+        return False
+    return chosen
+
+
+def agree_to_replace(parent: QWidget | None, path: str, info, ask) -> tuple | None:
+    """Before a table is saved under `path`, the name that the save dialog gave: the files that study_export.export_csv may replace. Every file of the export
+    that is there (the table, the notes) is asked about, all in one question `ask(parent, files) -> bool`. None when the person said no: then nothing is to be
+    saved. A file that is not there now is not among them, so one that appears later is not replaced."""
+    from . import study_export
+    there = study_export.files_in_the_way(path, info)
+    if there and not ask(parent, there):
+        return None
+    return tuple(there)

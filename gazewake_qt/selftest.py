@@ -1,6 +1,7 @@
 """The self test of the Qt prototype (`python -m gazewake_qt --zip FILE --selftest`): runs headless (the offscreen platform), builds the main window with a recording,
 checks the behaviour that the prototype claims, measures the speed of the timeline, saves screenshots and writes `selftest.json`. Exit code 0 when every check
-passed, 1 when one failed. Screenshots go to `<out_dir>/shots` (made-up or any recording you give it; nothing is written elsewhere).
+passed, 1 when one failed, 2 when the file named with --settings is there already (nothing is written then). Screenshots go to `<out_dir>/shots` (made-up or any
+recording you give it); apart from the output folder only a settings file named with --settings, which must be a new one, is written.
 
 What it asserts (each is a line of the report):
   * the picture on screen is the frame of the table for the playhead time (and equals an independent sequential decode of that frame);
@@ -286,10 +287,18 @@ def check_marks(rep, win, app, shot_dir=None, shots: bool = True, log=print) -> 
 
 
 def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool = True, player_kind: str = "auto", gpx_path=None, screen: str | None = None) -> int:
-    """Run the whole self test with the video player `player_kind` ("auto", "pyav" or "qtmm"). Returns 0 when every check passed. `gpx_path`: a GPS route file for
-    the map checks (without it only the empty map is checked). `screen`: the virtual screen that the windows (and so the screenshots) are fitted to, as "2560x1440" or
-    "1366x768@1.5" (default: the environment variable GAZEWAKE_QT_SCREEN, else appearance.SELFTEST_SCREEN, a big one, because the self test opens windows of 1480 x 940);
-    ignored when the caller gives its own `app` (the screen of that process was chosen already)."""
+    """Run the whole self test with the video player `player_kind` ("auto", "pyav" or "qtmm"). Returns 0 when every check passed, 1 when one failed.
+    `gpx_path`: a GPS route file for the map checks (without it only the empty map is checked). `screen`: the virtual screen that the windows (and so the
+    screenshots) are fitted to, as "2560x1440" or "1366x768@1.5" (default: the environment variable GAZEWAKE_QT_SCREEN, else appearance.SELFTEST_SCREEN, a big
+    one, because the self test opens windows of 1480 x 940); ignored when the caller gives its own `app` (the screen of that process was chosen already).
+    `settings_path`: a settings file for the self test to write, which must not be there yet: when something of that name is there (a file, a folder), nothing
+    is written, the reason is printed and 2 is returned. Without it the self test uses its own file, selftest-settings.ini in `out_dir`, which it removes and
+    makes anew."""
+    named = Path(settings_path) if settings_path else None                    # as it will be used: a Path drops a separator at the end of a name
+    if named is not None and os.path.lexists(named):                          # a file that the person named is never deleted or changed
+        print(f"--settings: {settings_path} is there already. The self test never deletes or changes a settings file that you name. "
+              "Name a file that is not there yet, or leave out --settings (the self test then makes its own file in its output folder).", file=sys.stderr)
+        return 2
     from . import appearance
     if app is None:
         appearance.prepare_offscreen(appearance.selftest_screen(screen))                                    # the self test names its screen itself
@@ -311,9 +320,12 @@ def run(zip_path, out_dir, settings_path=None, log=print, app=None, shots: bool 
     rep = Report(log)
     app = app or appearance.make_app()
     app.setQuitOnLastWindowClosed(False)
-    settings_path = Path(settings_path) if settings_path else out / "selftest-settings.ini"
-    if settings_path.exists():
-        settings_path.unlink()
+    if named is not None:
+        settings_path = named                                                 # not there yet (see above)
+    else:
+        settings_path = out / "selftest-settings.ini"                         # the self test's own file: made anew
+        if settings_path.exists():
+            settings_path.unlink()
     tm = appearance.ThemeManager(app, "light")
     rec = data.load(zip_path)
     log(f"recording: {rec.n_frames} frames, {rec.duration_ms / 1000:.1f} s, {rec.width}x{rec.height}, {len(rec.tracks)} tracks, "

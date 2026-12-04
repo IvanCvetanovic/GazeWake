@@ -56,7 +56,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
 
 from . import icons, screens, theme
 from .study_jobs import NO_MEMORY
-from .study_model import StudyError
+from .study_model import DEFAULT_ZONE, StudyError
 from .study_timeline import day_text
 from .ui_memory import UiMemory, keep_columns, keep_window
 
@@ -492,7 +492,7 @@ class AddDataDialog(QDialog):
         self._left_out: set = set()                         # item indexes whose tick was taken away
         self._added: set = set()                            # item indexes that were added by this dialog
         self._boxes: list = []                              # for each row: (participant box or None, day box or None)
-        self._tz = "Europe/Vienna"
+        self._tz = getattr(getattr(info, "settings", None), "local_tz", DEFAULT_ZONE)    # the study's zone; later that of the settings that were read
         self._state = _IDLE
         self._run: _Run | None = None
         self._runs: list = []                               # every run whose worker may still work

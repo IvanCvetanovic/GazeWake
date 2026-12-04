@@ -185,10 +185,9 @@ OPEN_TIMEOUT_MS (15,000: every read that hands bytes to Qt resets it, `ZipMember
 OPEN_CAP_MS after the start (300,000 = 5 minutes), however much is still being read (a decoder that reads for ever). The check runs in a GUI-thread timer (`_check_open`), which sleeps until
 the earlier of the two limits can be reached. The plain sentence says which happened: "The video did not start: nothing was read from it for 15 seconds and no picture arrived ..." or "... no
 picture arrived within 5 minutes, although it was still being read ...". If both are true it is the first. Network paths: the shipped loaders refuse them (`data.load` calls
-`localpath.require_local` for the zip; the web program's cli, library and annotations do the same for their folders), but `localpath` states that a DRIVE LETTER connected to a share is the user's own
-choice and is not refused, so a slow share is possible; a slow local disk or a USB stick is the same case, which is why the policy counts progress and not time. (Added 2026-11-28: for a recording the
-refusal comes too late. A normal start looks for the database around the zip, and `data.load` itself lists the zip's tables for the progress bar before it calls `require_local`, so the app has looked
-at the other computer by then (read from the code, not tried on a network): "Network paths" in `docs/DATA_POLICY.md`.) Tests: `OpenTimeoutDefaults` (the values
+`data.require_local_zip` first, which judges the path text before anything is asked of the disk; the web program's cli, library and annotations do the same for their folders), but `localpath` states that a DRIVE LETTER connected to a share is the user's own
+choice and is not refused, so a slow share is possible; a slow local disk or a USB stick is the same case, which is why the policy counts progress and not time. (Changed 2026-12-04: a recording zip on a network is judged by the text of its path before the app looks for a database around it, remembers its folder or opens the zip;
+`tests\test_qt_network_zip.py` watches every way to the disk with a made-up host name; not tried on a real network: "Network paths" in `docs/DATA_POLICY.md`.) Tests: `OpenTimeoutDefaults` (the values
 the program runs with, the wording), `OpenTimeoutPolicy` (limits made small, 300 ms and 3 s, and a clock that the test advances by hand: not read for the idle time fails and not before, a slow but steady
 reader whose open takes 6 times the idle limit by the clock is not refused, a reader that stops fails after the idle time from its last read, a reader that never stops fails at the cap with its own
 sentence, both at once say the idle one, the device stamps reads and a read at the end of the video is no progress) and `OpenTimeoutPolicyWithARealSlowDisk` (a smoke test with the real clock, idle limit 0.5 s and cap 30 s: Qt really reading a source whose every read waits 100 ms for a permit is not
@@ -379,7 +378,7 @@ contains the PySide6 meta package, PySide6_Pdf and PySide6_WebEngine; none of th
 
 ## Study folders
 
-The study window shows a whole study (several days, several participants): a check of the data, time corrections, adding new downloads, a comparison of values and one combined table. What it
+The study window shows a whole study (several days, several participants): a check of the data, time corrections, adding new downloads, the time zones of the study, a comparison of values and one combined table. What it
 remembers is listed under "What the study windows remember" below.
 
 ### Starting with a study folder
@@ -392,9 +391,9 @@ From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
   `--settings` and `--annotations-dir` apply. `--tz` does not change the study's clock times, which are those of its settings (below); an unknown zone name given to `--tz` still ends the
   program (exit code 2). For `<venv>` see "Make the environment".
 - The folder is read in the background ("Cancel" or Escape stops that). "Open study folder..." (Ctrl+O) picks another one, or the same one to read it again.
-- For a new study give an empty folder (no files and no day folder; a `_gazewake` folder may be there) and fill it with "Add data...".
+- For a new study give an empty folder (no files and no day folder; a `_gazewake` folder may be there) and fill it with "Add data...". "Time zones..." can be used on such a folder first (it is on while "Add data..." is), so a study in another zone is read with its zone from the first file.
 - A folder given by a network path (`\\server\share`, or a link to one) is refused; a drive letter that you connected to a network share yourself is accepted.
-- The study screens' own work changes or replaces no existing data file of the study. In the study folder they write only into `_gazewake` (saved time changes, prepared data, added weather tables) and
+- The study screens' own work changes or replaces no existing data file of the study. In the study folder they write only into `_gazewake` (saved time changes, the time zones, prepared data, added weather tables) and
   the files (with their folders) that "Add data" copies. An exported table and the viewer's CSV file of the marks go where you choose, the study folder included as far as the place is not refused: a table
   is never saved over a file that the study is read from, but no place is refused for the marks CSV, so it can replace a data file that you pick for it in the save dialog. Marks and time shifts
   made in a viewer opened from here are saved in the annotations folder (`--annotations-dir`, else `annotations` in `GAZEWAKE_HOME`, else `%LOCALAPPDATA%\GazeWake\annotations`). What the program
@@ -407,7 +406,7 @@ From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
 
     study folder\                  the folder given to --study
         _gazewake\                 the program's own notes and optional extras
-            settings.json          optional, written by you
+            settings.json          optional; written by you or by "Time zones..."
             weather\*.csv          weather-station tables
             corrections.json       saved time changes ("Fix time")
             study.sqlite           prepared data of all participants
@@ -451,9 +450,9 @@ From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
   holds `.zip`, `.gpx` or `.csv` files but is neither a day, participant nor air-sensor folder where one is expected is reported as not used.
 - `_gazewake\settings.json` (optional, one JSON object): `local_tz` (clock of the day folders and the screens, default "Europe/Vienna"), `air_tz` (clock of the air sensor, the same default),
   `pad_min` (minutes shown and exported before and after the walk, 5), `wrist_label_offset_s` (-60), `air_warmup_min` (90), `weather_stations` (list of station numbers, order of preference),
-  `weather_primary` (the preferred station). Other names in it are ignored without a message. Without this file, an older database program's `database\config\settings.json` (other names:
+  `weather_primary` (the preferred station). Other names in it are ignored without a message, and kept when "Time zones..." writes the file. "Time zones..." writes both zones into it; its first save writes ALL settings in force, so the older program's file named below is not read any more for that study (it is left as it was; the dialog says so), and a file that cannot be used, or holds text that cannot be written down again, is never replaced. Without this file, an older database program's `database\config\settings.json` (other names:
   `_LEGACY_KEYS` in `study_scan.py`) is used if found in the study folder, the data folder or up to three folders above the latter. A settings file that cannot be used stops the reading.
-  For a study recorded in another zone than the default, set both `local_tz` and `air_tz`.
+  For a study recorded in another zone than the default, use "Time zones..." or set both `local_tz` and `air_tz` by hand.
 - An older program's database (`database\build\urban_heat.sqlite`; looked for near the exports and in folders above them, also above the study folder) is only read: for the descriptions
   of columns, and for the viewer when the data cannot be prepared.
 
@@ -567,8 +566,8 @@ From the repository folder (the one that holds `gazewake` and `gazewake_qt`):
 - Time shifts that the viewer saved itself for a recording (the map panel's route shift, the browser viewer's "Alignment" tab) are still added in the viewer on top of the study's times, also
   of corrected ones. The program says so on opening and does not remove them by itself (set the route shift to 0 in the viewer; remove others in the browser viewer). The data check, "Compare
   values" and the exported table do not use them.
-- The folder is not watched. New files and changed settings count after the folder is read again ("Open study folder..." and the same folder; it also happens after changes through "Fix time"
-  or "Add data"). "Open participant", "Compare values", "Export table" and "Show this moment" notice another size or time of change of a file found at the last reading and prepare the data
+- The folder is not watched. New files and changed settings count after the folder is read again ("Open study folder..." and the same folder; it also happens after changes through "Fix time",
+  "Time zones" or "Add data"). "Open participant", "Compare values", "Export table" and "Show this moment" notice another size or time of change of a file found at the last reading and prepare the data
   again, but do not search for new files.
 - A participant without a usable GPS walk is not in the prepared data: not in "Compare values" or the table, and the viewer shows no wristband, air-sensor or weather values for them.
 - The data check reads only `info.json` of an eye export (and the frame times if it gives no length). The tables are read when the data are prepared: a missing `gaze.csv`, one row without a
@@ -609,7 +608,7 @@ The same holds for the study window, "Compare values" and the study dialogs (`ui
 - "Compare values": size, place and maximised state, the tab, the first and the second value, the ticked values of the overview and its folded groups, "Each participant" or "All
   together", the highlighted participant, the participant shown over time, the kind of table on the "Table" tab, its sorting and column widths, and the folder of "Save as CSV...".
   The first table that can be compared gets these; ticks of measurements it has none of are kept for a later one.
-- "Export table...": the kind of table, the size of that question and the folder of the save dialog. "Fix time...": the size of the dialog. "Add data...": the size of the dialog,
+- "Export table...": the kind of table, the size of that question and the folder of the save dialog. "Fix time...": the size of the dialog. "Time zones...": the size of the dialog. "Add data...": the size of the dialog,
   the widths of its columns (all but "File") and where "Choose files..." and "Choose folder..." were used last.
 - Not remembered, on purpose: the filters that decide which minutes the numbers come from (participants, walk minutes only, warm-up, delay) start at their defaults, so that nobody
   reads numbers of a part of the data without having chosen it; the zoom and place of a timeline; anything typed or chosen but not confirmed (the reason, device and shift in "Fix
@@ -671,6 +670,9 @@ into the repository; each file skips what it cannot run when PySide6, PyAV or th
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_adddialog.py   the "Add data" dialog
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_addwindow.py   "Add data..." in the study window: drops, what is locked or out of date, a new study, reading again
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_fix.py         the "Fix time" dialog
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_timezone_settings.py   zone names, the settings file, the safe write, a file that cannot be written down again, which file is read, what follows
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_timezone_dialog.py   the "Time zones" dialog: its keys, wheel, hint and size, and its place in the study window
+    <venv>\Scripts\python.exe -I -B -X utf8 tests\test_qt_network_zip.py   a recording zip on a network is refused before the disk is asked (load, find_database, the loader, the start, the file dialog, the self test)
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_window.py      the study window, its timeline and the --study option
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_compare.py     the "Compare values" window and its pictures
     <venv>\Scripts\python.exe -I -B -X utf8 tests\test_study_moment.py      "Compare values..." from the study window and "Show this moment in the video"

@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-__all__ = ["SOURCES", "SOURCE_NAMES", "SEVERITIES", "StudySettings", "Span", "SourceInfo", "Finding", "ParticipantInfo", "StudyInfo", "StudyError", "ReaderError",
+__all__ = ["DEFAULT_ZONE", "SOURCES", "SOURCE_NAMES", "SEVERITIES", "StudySettings", "Span", "SourceInfo", "Finding", "ParticipantInfo", "StudyInfo", "StudyError", "ReaderError",
            "EyeInfo", "GpsData", "WristData", "AirData", "WeatherData", "CORRECTABLE", "MAX_SHIFT_S", "Correction", "offsets_for", "EyeTables", "Column",
            "TableParticipant", "StudyTable"]
 
+DEFAULT_ZONE = "Europe/Vienna"                                            # the time zone of a study whose settings name none (the one place that spells it out)
 CORRECTABLE = ("gps", "wrist", "air")                                     # the sources whose clock can be corrected (never the eye tracker: video and gaze are the reference)
 MAX_SHIFT_S = 86400                                                       # no correction moves a source by more than a day
 
@@ -32,8 +33,8 @@ class ReaderError(Exception):
 @dataclass(frozen=True)
 class StudySettings:
     """How the files of a study are to be read. Defaults suit the study layout described in docs; a study can override them (see study_scan.load_settings)."""
-    local_tz: str = "Europe/Vienna"                  # the clock of the people (day folders, screen times)
-    air_tz: str = "Europe/Vienna"                    # the zone of the air sensor's local time stamps
+    local_tz: str = DEFAULT_ZONE                     # the clock of the people (day folders, screen times)
+    air_tz: str = DEFAULT_ZONE                       # the zone of the air sensor's local time stamps
     pad_min: int = 5                                 # minutes of context before and after the walk
     wrist_label_offset_s: int = -60                  # a wristband row's time stamp is the END of its minute: add this to get the start
     air_warmup_min: int = 90                         # an air-sensor temperature is flagged "warming up" for this many minutes after it starts reporting
@@ -205,5 +206,5 @@ class StudyTable:
     corrections: list = field(default_factory=list)  # the Correction records that were applied
     weather_station: int | None = None               # the station whose values are in the ref_ columns
     notes: list = field(default_factory=list)        # plain sentences: who is not in the table and why, tables that were missing ...
-    local_tz: str = "Europe/Vienna"
+    local_tz: str = DEFAULT_ZONE                     # the zone of the study it was made from: study_table, study_db and the comparison set it, the default is for a table made by hand
     pad_min: int = 5

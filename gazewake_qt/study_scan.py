@@ -1,8 +1,9 @@
 """A study folder: where its files are (the layout rules), how they are to be read (the settings) and the scan that reads every participant and says what it
-found. Everything is only read; nothing is ever written. No Qt, standard library only.
+found. Everything is only read; nothing is ever written (the settings are written by study_settings.py, on the person's request). No Qt, standard library only.
 
     info = scan_study(folder, progress=None, cancelled=None, preview=())  -> study_model.StudyInfo   StudyError: the folder cannot be used
     settings = load_settings(chosen, data_folder)                 -> study_model.StudySettings
+    found = read_settings(chosen, data_folder)                    -> SettingsRead: the same settings, and which file each value comes from
 
 TIME CORRECTIONS (study_corrections) in force are added to the GPS, wristband and air-sensor times while the files are read, never to the eye tracker's, so
 that everything the scan says is about the corrected data. Every participant concerned gets a note for each correction, and a correction that concerns nobody
@@ -40,8 +41,8 @@ from . import study_checks as checks
 from . import study_corrections, study_readers
 from .study_model import SOURCES, Finding, ParticipantInfo, ReaderError, SourceInfo, StudyError, StudyInfo, StudySettings, offsets_for
 
-__all__ = ["scan_study", "load_settings", "StudyCancelled", "find_data_folder", "is_left_out", "day_of_folder", "participant_of_folder", "source_of_folder",
-           "is_air_folder"]
+__all__ = ["scan_study", "load_settings", "read_settings", "SettingsRead", "StudyCancelled", "find_data_folder", "is_left_out", "day_of_folder",
+           "participant_of_folder", "source_of_folder", "is_air_folder"]
 
 PREFERRED_NAME_END = "data"                                  # of several folders with day folders, the one named "...data" (Data, Study_Data) is taken
 OWN_FOLDER = "_gazewake"                                     # of the chosen folder: settings.json and weather/*.csv
@@ -284,17 +285,28 @@ def _setting(name: str, key: str, value, where: str, older: bool):
     return result
 
 
-def load_settings(chosen, data_folder) -> StudySettings:
+@dataclass(frozen=True)
+class SettingsRead:
+    """The settings of a study and where they come from."""
+    settings: StudySettings
+    source: str                                              # the file that was used: "own" (_gazewake/settings.json), "older" (the older program's) or "default" (none)
+    origin: dict                                             # setting name -> "own", "older" or "default": where that value comes from (a name that the file leaves out: "default")
+    own: dict | None                                         # what the study's own file holds, as it was read (the names that this program does not know too); None without that file
+
+
+def read_settings(chosen, data_folder) -> SettingsRead:
     """The settings of a study: those of <chosen>/_gazewake/settings.json; else those of an older database program (database/config/settings.json next to the
     chosen folder, the data folder or up to three folders above it); else the defaults. StudyError for a file that cannot be used."""
     root, data_folder = _checked_root(chosen), _checked_root(data_folder)
     values: dict = {}
+    source, own_values = "default", None
     where = f"{OWN_FOLDER}/settings.json"
     own, linked = _plain_path(root, OWN_FOLDER, "settings.json")
     if linked:
         raise StudyError(f"The settings file {where} is a link to another place, which is not followed. Put the file itself there.")
     if own is not None:
-        for key, value in _read_settings(own, where).items():
+        source, own_values = "own", _read_settings(own, where)
+        for key, value in own_values.items():
             if key in StudySettings.__dataclass_fields__:
                 values[key] = _setting(key, key, value, where, older=False)
     else:
@@ -303,6 +315,7 @@ def load_settings(chosen, data_folder) -> StudySettings:
             older, _ = _plain_path(folder, "database", "config", "settings.json")
             if older is None or not os.path.isfile(older):
                 continue
+            source = "older"
             for key, value in _read_settings(older, where).items():
                 name = _LEGACY_KEYS.get(key)
                 if name is not None and value is not None:
@@ -313,9 +326,14 @@ def load_settings(chosen, data_folder) -> StudySettings:
         try:
             timeutil.validate_tz(zone)
         except timeutil.TimeZoneError as e:
-            source = f"The setting {name} of the study cannot be used. " if name in values else ""
-            raise StudyError(f"{source}{e}") from None
-    return settings
+            source_text = f"The setting {name} of the study cannot be used. " if name in values else ""
+            raise StudyError(f"{source_text}{e}") from None
+    return SettingsRead(settings, source, {name: (source if name in values else "default") for name in StudySettings.__dataclass_fields__}, own_values)
+
+
+def load_settings(chosen, data_folder) -> StudySettings:
+    """The settings of a study (see read_settings). StudyError for a file that cannot be used."""
+    return read_settings(chosen, data_folder).settings
 
 
 # ------------------------------------------------------------------------------------------------------------------ what is where (nothing is read yet)

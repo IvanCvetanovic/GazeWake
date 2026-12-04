@@ -35,6 +35,7 @@ from .route_geometry import RouteData, clean_route, overlap_state
 from .scale import TrackData, gaze_speed
 
 __all__ = ["Recording", "LoadedRecording", "load", "load_all", "find_database", "find_recordings", "apply_saved_shifts", "set_annotations_dir", "LoadError", "LoadCancelled", "TZ", "IMU_MAX_ROWS"]
+__all__ += ["require_local_zip", "NETWORK_ZIP_SENTENCE", "NETWORK_LINK_SENTENCE"]                            # a zip on a network is refused before the file system is asked (see require_local_zip)
 __all__ += ["GpxResult", "attach_gpx", "adopt_gpx", "RouteData"]                   # the GPS route (see attach_gpx)
 __all__ += ["resolve_time_zone", "TimeZoneProblem", "NO_ZONE_RULES_SENTENCE"]      # the zone of the clock times (--tz)
 __all__ += ["RouteState", "route_state", "adopt_route_state", "route_shift_s", "set_route_shift", "follow_saved_shift", "saved_shifts", "route_speed_track", "MAX_ROUTE_SHIFT_S"]     # its time shift (see set_route_shift)
@@ -282,14 +283,40 @@ def apply_saved_shifts(session, annotations_dir=None) -> list:
 
 
 MAX_DB_LEVELS = 8                       # how many folders above the zip are looked at for the database
+NETWORK_ZIP_SENTENCE = ("The recording is on a network, and GazeWake only opens recordings that are on this PC (Windows would contact the other computer, and recordings "
+                        "are personal data), so copy the zip file to a drive in this PC and open that copy.")
+NETWORK_LINK_SENTENCE = ("The recording is a link to a place on a network, and GazeWake only opens recordings that are on this PC (Windows would contact the other computer, and "
+                         "recordings are personal data), so copy the zip file itself to a drive in this PC and open that copy.")
+
+
+def require_local_zip(zip_path) -> None:
+    """LoadError (one plain sentence) when the zip is on a network, or is a link to a file on a network. The text of the path is judged first and the file system is not
+    asked for a network path: not for the zip, not for a folder above it (Windows would contact the other computer and may send the user's sign-in). A link is read
+    only as a link (`localpath.link_points_to_network`: one lstat on a path that is local by its text). A drive letter that is a share the user connected is not refused."""
+    if localpath.is_network_path(zip_path):
+        raise LoadError(NETWORK_ZIP_SENTENCE)
+    text = str(zip_path)
+    try:
+        full = os.path.abspath(text)                                                 # (text only, no disk: it matters for a relative path while the program runs in a folder on a network)
+    except (OSError, ValueError):
+        full = text
+    if localpath.is_network_path(full):
+        raise LoadError(NETWORK_ZIP_SENTENCE)
+    if localpath.link_points_to_network(text):                                       # (a local text, a link that leads to a network: the old two-line wording of localpath is not shown)
+        raise LoadError(NETWORK_LINK_SENTENCE)
 
 
 def find_database(zip_path) -> str | None:
     """The Urban Heat database that belongs to a recording, found the way the browser viewer finds it (`library.find_db`: `<folder>/database/build/urban_heat.sqlite` or the same one
-    level up), but starting from the zip: the folder of the zip and up to MAX_DB_LEVELS folders above it, the nearest one wins. None when there is none (or the folders cannot be read)."""
+    level up), but starting from the zip: the folder of the zip and up to MAX_DB_LEVELS folders above it, the nearest one wins. None when there is none (or the folders cannot be read),
+    and None for a zip on a network, without asking the file system anything (the text of the path decides: see `require_local_zip`)."""
+    if localpath.is_network_path(zip_path):
+        return None
     try:
         folder = os.path.dirname(os.path.abspath(str(zip_path)))
     except (OSError, ValueError):
+        return None
+    if localpath.is_network_path(folder):                                            # a relative path while the program's own folder is on a network
         return None
     for _ in range(MAX_DB_LEVELS):
         try:
@@ -325,7 +352,11 @@ def load(zip_path, *, label: str | None = None, signals=(), imu: bool = True, pr
     bar stands at the start of that step until it is done). The movement (IMU) table is the exception: it is parsed in pieces (IMU_PIECE_CELLS numbers each) and a report
     is made after every piece, with the REAL share of its bytes that is parsed (text "Reading the movement (IMU) table - 37 %"). `cancelled()` (optional) is asked
     between the steps and before each piece of the IMU table, so a cancel in that table is answered within one piece; when it answers True `LoadCancelled` is raised (the
-    table of the gaze and the eye states is read to its end first)."""
+    table of the gaze and the eye states is read to its end first).
+
+    A zip on a network (or a link to one) is refused first of all with a LoadError, before the first step is reported, before `cancelled` is asked and before anything is
+    asked of the file system: the listing of the tables below, for the bar, would open the zip (see `require_local_zip`)."""
+    require_local_zip(zip_path)
     watch = progress is not None or cancelled is not None
     sizes = _table_sizes(str(zip_path)) if watch else {}
     gaze_work = sizes.get("gaze.csv", 0) + sizes.get("3d_eye_states.csv", 0) + sizes.get("world_timestamps.csv", 0)
@@ -347,11 +378,8 @@ def load(zip_path, *, label: str | None = None, signals=(), imu: bool = True, pr
     step(0, "Reading the gaze and eye-state tables", 0)
     gpx_refused = _gpx_on_network(gpx_path)                                          # a GPS file on a network is not read (the web program refuses it at start)
     try:
-        localpath.require_local(str(zip_path), "The zip file")
         entry = library.make_entry(zip_path, label=label, db_path=None if db_path is None else str(db_path), signals=tuple(str(s) for s in signals))
         session = Session.open(entry.zip_path, tz=TZ if tz is None else tz, label=entry.label, rid=entry.rid, db_path=entry.db_path, signals=entry.signals, gpx_path=None if gpx_refused else gpx_path)
-    except localpath.NetworkPathError as e:
-        raise LoadError(str(e)) from None
     except (NeonError, timeutil.TimeZoneError, library.LibraryError) as e:
         raise LoadError(str(e)) from None
     neon = session.neon

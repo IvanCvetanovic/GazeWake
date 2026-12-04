@@ -161,6 +161,7 @@ def main(argv=None) -> int:
     case = args.case
     zip_path, scratch = args.zip, ""
     if case == "cut_zip":
+        data.require_local_zip(args.zip)                                 # a zip on a network is refused before it is copied (LoadError, as data.load says it)
         scratch = tempfile.mkdtemp(prefix="gw_cut_")
         zip_path = os.path.join(scratch, "cut.zip")
         shutil.copy(args.zip, zip_path)

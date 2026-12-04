@@ -1,8 +1,9 @@
 """The study window: a study folder opened in the desktop app. A list of every participant with one status mark per data source, and for the selected participant the
 data-check timeline (study_timeline.py), the problems in plain words and the buttons that open the participant in the viewer, fix the clock of a device, compare
-the values of all participants and export their table; and "Add data...", which copies new downloads into the study folder. Nothing that exists in a study is
-ever changed or replaced: what is written into the study folder are GazeWake's own notes in its folder _gazewake (the saved time changes and the prepared data
-of all participants, added weather tables) and the new files that the person adds; an exported table goes where the person chooses.
+the values of all participants and export their table; "Add data...", which copies new downloads into the study folder; and "Time zones...", where the two time
+zones of the study are chosen. Nothing that exists in a study is ever changed or replaced: what is written into the study folder are GazeWake's own notes in its
+folder _gazewake (the saved time changes, the time zones that were chosen, the prepared data of all participants, added weather tables) and the new files that the
+person adds; an exported table goes where the person chooses.
 
     window = StudyWindow(thememgr, settings_path="settings.ini", folder="D:/walk-study")     # a separate top-level window; the folder is read on a worker thread
     window.show()
@@ -20,6 +21,11 @@ exported until the folder has been read again (the window reads it when the dial
 succeeds). A viewer that still loads is stopped, and a participant who is open in the viewer has to be opened again to show the change. A change saved outside
 this window (a second GazeWake window) is noticed when one of these buttons or "Show this moment in the video" is used: nothing is opened, shown or saved then,
 and the folder is read again.
+
+TIME ZONES opens study_zonedialog.ZoneDialog for the study that is shown, or for the chosen folder that holds no data yet (a new study in another zone needs its zone
+before its first files are added). The choice is saved in _gazewake/settings.json (study_settings.py). After it was saved, the study shown is out of date in the way
+that a saved time change makes it (nothing can be opened, fixed, added, compared or exported until the folder has been read again, which the window does when the
+dialog closes), and a comparison is marked so. A dialog that saved nothing, or was cancelled, leaves everything as it was.
 
 COMPARE VALUES opens the "Compare values" window (study_compare.py), one for each study window, with the table of all participants as it has just been prepared;
 pressing the button again brings it up to date. It is marked "Out of date" at once when a time change is saved or taken back (here or elsewhere) or the data of
@@ -76,7 +82,8 @@ from .ui_memory import UiMemory, keep_columns, keep_splitter, keep_window
 __all__ = ["StudyWindow", "StudyScanner", "StudyJob", "ParticipantList", "STATUS_SYMBOLS", "STATUS_WORDS", "SEVERITY_SYMBOLS", "SEVERITY_WORDS", "SETTINGS_KEY",
            "findings_html", "ADJUSTED_ROLE", "ADJUSTED_WORD", "OPEN_AGAIN", "STOPPED_OPENING", "STALE_TEXT", "TOO_LATE", "EXPORT_CANCELLED",
            "EXPORT_NOT_REPLACED", "COMPARE_CANCELLED", "NOT_SHOWN", "NOT_COMPARED", "OUTDATED_OUTSIDE", "OUTDATED_DATA", "ADD_OPEN", "STALE_ADDED",
-           "STOPPED_ADDING", "OUTDATED_ADDING", "OUTDATED_ADDED", "ADD_BROKE_OFF", "ADD_LEFT_BEHIND", "NEW_FOLDER_TEXT", "NEW_FOLDER_SAID",
+           "STOPPED_ADDING", "OUTDATED_ADDING", "OUTDATED_ADDED", "ADD_BROKE_OFF", "ADD_LEFT_BEHIND", "ZONES_OPEN", "STALE_ZONES", "STOPPED_ZONES", "OUTDATED_ZONES",
+           "ZONES_SAVED", "NEW_FOLDER_TEXT", "NEW_FOLDER_SAID",
            "UNREAD_TEXT", "STILL_EMPTY", "DROP_REFUSED", "DROP_NEEDS_FOLDER", "DROP_BUSY"]
 
 SETTINGS_KEY = "study/folder"                          # the folder that was read last, in the settings file of the program
@@ -131,6 +138,13 @@ OUTDATED_ADDING = ("[!] Out of date: adding files to the study was begun after t
 OUTDATED_ADDED = ("[!] Out of date: files were added to the study after these numbers were worked out. Press \"Compare values...\" in the study window to work "
                   "them out again.")
 ADD_OPEN = "Close the \"Add data\" window first."
+ZONES_OPEN = "Close the \"Time zones\" window first."
+STALE_ZONES = ("The time zones of the study were changed, and the study folder has not been read again since. Until it has, nothing can be opened, fixed, added, "
+               "compared or exported: choose \"Open study folder...\" and pick the study folder again.")
+STOPPED_ZONES = "The participant that was being opened was stopped, because it would have shown the earlier time zones. Open it again."
+OUTDATED_ZONES = ("[!] Out of date: the time zones of the study were changed after these numbers were worked out. Press \"Compare values...\" in the study "
+                  "window to work them out again.")
+ZONES_SAVED = "The time zones were saved."
 STALE_ADDED = ("Files were added to the study folder, and it has not been read again since. Until it has, nothing can be opened, fixed, added, compared or "
                "exported: choose \"Open study folder...\" and pick the study folder again.")
 STOPPED_ADDING = "The participant that was being opened was stopped, because adding files to the study had begun. Open it again."
@@ -527,6 +541,11 @@ def _default_add_dialog(folder: str, info, parent: QWidget, paths):
     return AddDataDialog(folder, info, parent, paths)                          # it takes the look (thememgr) from the study window
 
 
+def _default_zone_dialog(folder: str, data_folder: str, parent: QWidget):
+    from .study_zonedialog import ZoneDialog
+    return ZoneDialog(folder, data_folder, parent)                             # it takes the look (thememgr) and the memory (ui_memory) from the study window
+
+
 def _added_words(reports) -> str:
     """What the copies of one "Add data" dialog did, from what its `added` brought (study_add.Report, or None for a copy that broke off)."""
     if not reports or any(r is None for r in reports):
@@ -640,7 +659,8 @@ class StudyWindow(QWidget):
     `export(info, path, style, progress=, cancelled=, gate=, replace=) -> (table file, notes file)` (`replace` only when the person agreed to replace
     files) and `compare(info, progress=, cancelled=) -> study_jobs.Comparison`
     replace the three jobs of study_jobs,
-    `fix_dialog(info, participant, parent)` makes the "Fix time" dialog, `add_dialog(folder, info or None, parent, paths)` the "Add data" dialog, and
+    `fix_dialog(info, participant, parent)` makes the "Fix time" dialog, `add_dialog(folder, info or None, parent, paths)` the "Add data" dialog,
+    `zone_dialog(folder, data_folder, parent)` the "Time zones" dialog, and
     `choose_style(parent, excel) -> "excel", "standard" or None`, `choose_save(parent, start) -> path or ""` and `ask_replace(parent, files) -> bool` (replace
     these files that are there already?) replace the questions of the export.
     `notice(viewer window, sentence)` replaces the box on the viewer that repeats a sentence marked "[?]" or "[!]" after opening.
@@ -651,7 +671,7 @@ class StudyWindow(QWidget):
 
     def __init__(self, thememgr, settings_path=None, player_kind: str = "auto", folder=None, parent: QWidget | None = None, *, scan=None, launcher_factory=None,
                  choose_folder=None, annotations_dir=None, prepare=None, export=None, fix_dialog=None, choose_style=None, choose_save=None, notice=None,
-                 compare=None, add_dialog=None, ask_replace=None):
+                 compare=None, add_dialog=None, ask_replace=None, zone_dialog=None):
         super().__init__(parent, Qt.WindowType.Window)
         self.thememgr, self.settings_path, self.player_kind = thememgr, settings_path, player_kind
         self.annotations_dir = annotations_dir
@@ -690,6 +710,10 @@ class StudyWindow(QWidget):
         self.stale = False                                  # the study was changed and the folder has not been read since
         self._stale_why = STALE_TEXT                        # ... and what is said about that
         self._add_factory = add_dialog if add_dialog is not None else _default_add_dialog
+        self._zone_factory = zone_dialog if zone_dialog is not None else _default_zone_dialog
+        self.zone_dialog = None                             # the "Time zones" dialog that is open ...
+        self._zone_folder = ""                              # ... its study folder
+        self._zones_saved = self._zones_stopped_viewer = False         # ... whether it saved the zones, and whether that stopped a viewer that still loaded
         self.add_dialog = None                              # the "Add data" dialog that is open ...
         self._add_folder = ""                               # ... its study folder
         self._add_reports: list = []                        # ... what its `added` brought
@@ -734,6 +758,9 @@ class StudyWindow(QWidget):
         self.add_btn = _Button("Add data...")                       # about the study folder too
         self.add_btn.clicked.connect(self._add_pressed)
         top.addWidget(self.add_btn)
+        self.zone_btn = _Button("Time zones...")                    # about the study folder too: the clocks that its files are read with
+        self.zone_btn.clicked.connect(self._zones_pressed)
+        top.addWidget(self.zone_btn)
         self.compare_btn = _Button("Compare values...")             # about everyone, so it stands with the study folder (and the row below has no room left)
         self.compare_btn.clicked.connect(self.compare_values)
         top.addWidget(self.compare_btn)
@@ -850,7 +877,7 @@ class StudyWindow(QWidget):
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
 
-        order = (self.open_btn, self.add_btn, self.compare_btn, self.cancel_btn, self.list, self.participant_btn, self.walk_btn, self.day_btn, self.fix_btn,
+        order = (self.open_btn, self.add_btn, self.zone_btn, self.compare_btn, self.cancel_btn, self.list, self.participant_btn, self.walk_btn, self.day_btn, self.fix_btn,
                  self.export_btn, self.timeline, self.findings)
         for a, b in zip(order, order[1:]):
             QWidget.setTabOrder(a, b)
@@ -979,6 +1006,9 @@ class StudyWindow(QWidget):
         if self.add_dialog is not None:
             self.say(ADD_OPEN)
             return
+        if self.zone_dialog is not None:
+            self.say(ZONES_OPEN)
+            return
         start = self.info.root if self.info is not None else self.new_folder or self.saved_folder() or self.ui_memory.folder(STUDY_CHOOSER)
         chosen = self._choose_folder(self, start)
         if chosen:
@@ -991,6 +1021,9 @@ class StudyWindow(QWidget):
         on their way into the folder."""
         if self.add_dialog is not None:
             self.say(ADD_OPEN)
+            return
+        if self.zone_dialog is not None:
+            self.say(ZONES_OPEN)
             return
         stopped = self._job_stopped_words if self.job is not None else ""
         if not self.cancel_job():
@@ -1211,6 +1244,8 @@ class StudyWindow(QWidget):
             return self._stale_why
         if self.fix_dialog is not None:
             return "Close the \"Fix time\" window first."
+        if self.zone_dialog is not None:
+            return ZONES_OPEN
         if self._asking:
             return "Answer the question about the export first."
         return ""
@@ -1233,6 +1268,9 @@ class StudyWindow(QWidget):
         self.compare_btn.setToolTip(_tip([why or ("See which values of all participants went together in the walks, in a window of its own. The study's files "
                                                    "are never changed." if anyone else "There are no participants whose values could be compared.")]))
         cannot = self._add_blocked()
+        self.zone_btn.setEnabled(not cannot)
+        self.zone_btn.setToolTip(_tip([cannot or "Choose the time zones of this study: the clock of the people and the zone of the air sensor. The study folder is then "
+                                                 "read again. The data files are never changed."]))
         self.add_btn.setEnabled(not cannot)
         self.add_btn.setToolTip(_tip([cannot or ("Start a new study in this folder: copy downloaded files into it. Your downloads are not changed."
                                                  if self.info is None else "Copy new downloads into the study folder. Your downloads are not changed, and "
@@ -1705,6 +1743,65 @@ class StudyWindow(QWidget):
         self._pending_note = note
         self.say(f"Reading the study folder again, so that your change is used. {note}".rstrip())
 
+    # ------------------------------------------------------------------------------------------------------------------------------ time zones
+    def _zones_pressed(self, _checked: bool = False) -> None:
+        self.time_zones()
+
+    def time_zones(self) -> bool:
+        """The button "Time zones...": open the dialog for the study that is shown, or for the chosen folder that holds no data yet. False when it was not opened."""
+        if self._add_blocked():
+            return False
+        info = self.info
+        folder = info.root if info is not None else self.new_folder
+        try:
+            dialog = self._zone_factory(folder, info.data_folder if info is not None else folder, self)
+        except Exception as e:                               # noqa: BLE001 - said, not lost
+            traceback.print_exc()
+            self.say(f"[!] The \"Time zones\" window could not be opened ({type(e).__name__}).")
+            return False
+        self.zone_dialog, self._zone_folder = dialog, folder
+        self._zones_saved = self._zones_stopped_viewer = False
+        dialog.changed.connect(self._zones_changed)
+        dialog.finished.connect(functools.partial(self._zones_finished, dialog))
+        self._update_buttons()
+        dialog.open()
+        return True
+
+    def _zones_changed(self) -> None:
+        """The zones were saved: what was read before was read with the earlier ones, so it is out of date from this moment (a folder that holds no data yet shows
+        nothing that depends on them)."""
+        if self.zone_dialog is None:
+            return
+        self._zones_saved = True
+        if self.info is not None:
+            self.stale, self._stale_why = True, STALE_ZONES
+            if self.comparison is not None:
+                self.comparison.mark_out_of_date(OUTDATED_ZONES)
+            if self.scanner is not None:                     # a reading under way may not know the change
+                self.scanner.cancel()
+                self._scan_done()
+            self._zones_stopped_viewer = self._stop_loading_viewer(STOPPED_ZONES)
+        self._update_buttons()
+
+    def _zones_finished(self, dialog, _result: int = 0) -> None:
+        """The dialog was closed. When it saved the zones, the folder is read again: only now, one reading at a time."""
+        if dialog is not self.zone_dialog:
+            return
+        self.zone_dialog = None
+        dialog.deleteLater()
+        if not self._zones_saved:
+            self._update_buttons()
+            return
+        if self._closing:                                    # nothing is read now: should the window be shown again, it says why everything waits
+            self._update_busy()
+            if self.info is not None:
+                self.say(STALE_ZONES)
+            return
+        note = STOPPED_ZONES if self._zones_stopped_viewer else OPEN_AGAIN if self.viewer_is_open() else ""
+        self.open_folder(self._zone_folder)
+        self._pending_note = f"{ZONES_SAVED} {note}".strip()
+        self.say(f"{ZONES_SAVED} Reading the study folder again, so that they are used. {note}".rstrip())
+
     # ------------------------------------------------------------------------------------------------------------------------------ export
     def export_table(self) -> bool:
         """The button "Export table...": ask for which program and where to (and whether to replace files that are there already), then prepare the data and
@@ -1883,13 +1980,15 @@ class StudyWindow(QWidget):
         super().showEvent(ev)
 
     def closeEvent(self, ev) -> None:
-        """Closes the "Add data" and "Fix time" dialogs and the "Compare values" window, stops a job and a reading, and waits for the job and for a copy. An
+        """Closes the "Add data", "Fix time" and "Time zones" dialogs and the "Compare values" window, stops a job and a reading, and waits for the job and for a copy. An
         open viewer is left as it is: the program ends when its last window is closed."""
         self._closing = True
         if self.add_dialog is not None:
             self.add_dialog.reject()                         # it stops its work and waits for it; an unfinished file is removed
         if self.fix_dialog is not None:
             self.fix_dialog.reject()
+        if self.zone_dialog is not None:
+            self.zone_dialog.reject()
         self.end_jobs()
         self.cancel_scan()
         self.close_comparison()

@@ -33,7 +33,8 @@ def main(argv=None, *, on_started=None) -> int:
     `on_started(launcher)` (optional, for tests) is called once the loading has been started (with --study it is given the study window)."""
     ap = argparse.ArgumentParser(prog="python -m gazewake_qt", description="GazeWake Qt prototype (native window, docking, themes).")
     ap.add_argument("--zip", default=None, metavar="FILE", help="an eye-tracker export (.zip); without it a file dialog asks for one")
-    ap.add_argument("--study", default=None, metavar="FOLDER", help="a study folder (day folders with one folder per participant) to open in the study window; it is only read. "
+    ap.add_argument("--study", default=None, metavar="FOLDER", help="a study folder (day folders with one folder per participant) to open in the study window; the program writes its own files into the folder _gazewake in it, "
+                    "and Add data copies new files into the study, but no data file that is there is changed or replaced. "
                     "Not together with --zip, --gpx, --db or --selftest; the clock times are those of the study's own settings (--tz is for --zip)")
     ap.add_argument("--theme", choices=("light", "dark", "system"), default=None, help="start with this theme (default: the saved choice, else 'system')")
     ap.add_argument("--player", choices=("auto", "pyav", "qtmm"), default="auto", help="the video player: qtmm (Qt Multimedia), pyav (PyAV) or auto (qtmm, else pyav)")
@@ -67,7 +68,7 @@ def main(argv=None, *, on_started=None) -> int:
     from . import appearance
     if args.selftest:
         appearance.prepare_offscreen()
-    from gazewake import library
+    from gazewake import library, localpath
     from . import data, player_factory
     data.set_annotations_dir(args.annotations_dir)                  # the saved time shifts are looked for there (the marks use the same folder: see window.MainWindow)
     try:
@@ -82,7 +83,7 @@ def main(argv=None, *, on_started=None) -> int:
         return 2
     if args.selftest:
         try:
-            data.load(args.zip)                                     # a file that cannot be used is said before anything is written
+            data.load(args.zip)                                     # a file that cannot be used (a zip on a network among them: nothing is asked of the disk) is said before anything is written
         except data.LoadError as e:
             print(f"This file cannot be used: {e}", file=sys.stderr)
             return 2
@@ -107,12 +108,12 @@ def main(argv=None, *, on_started=None) -> int:
         memory = UiMemory.for_path(settings_path)
         folder = memory.folder("recording")                         # where a recording was picked the last time
         zip_path = ask_for_zip(folder) if folder else ask_for_zip()
-        if zip_path:
+        if zip_path and not localpath.is_network_path(zip_path):   # (a zip on a network is refused by the loader below; its folder is never kept for the next start)
             memory.remember_folder("recording", zip_path)
     if not zip_path:
         return 0                                                    # the person closed the file dialog: nothing to open
     try:
-        db_path = library.find_db(None, args.db) if args.db else data.find_database(zip_path)      # --db, else the database that lies above the recording (as the browser viewer finds it)
+        db_path = library.find_db(None, args.db) if args.db else data.find_database(zip_path)      # --db, else the database that lies above the recording (as the browser viewer finds it; none for a zip on a network: nothing is asked of its folders)
     except library.LibraryError as e:
         print(f"--db: {e}", file=sys.stderr)
         return 2

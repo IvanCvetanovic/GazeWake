@@ -963,6 +963,10 @@ def main(argv: list | None = None) -> int:
     if len(args) != 1:
         print("usage: python -m gazewake_qt.mp4_info FILE.mp4 | FILE.zip")
         return 2
+    from gazewake import localpath
+    if localpath.is_network_path(args[0]):                                  # judged from the text, before anything is asked of the disk
+        print("The file is on a network, so it was not opened. Copy it to a drive in this PC and open that copy.")
+        return 2
     try:
         if args[0].lower().endswith(".zip"):
             from gazewake import zipmember

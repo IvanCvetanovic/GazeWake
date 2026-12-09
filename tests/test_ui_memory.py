@@ -1419,7 +1419,7 @@ class DamagedAndNone(QtCase):
 
 # ---------------------------------------------------------------------------------------------------------------------------------- today's settings files
 class SettingsFilesOfToday(QtCase):
-    """A settings file in the key layout of the program before it remembered anything by itself (commit 3eeffe0), written here key by key."""
+    """A settings file in the key layout of the program before it remembered anything by itself (commit 35165fc), written here key by key."""
 
     def todays_file(self, ini):
         from PySide6.QtCore import QByteArray

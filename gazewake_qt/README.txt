@@ -77,7 +77,7 @@ Fixed on 2026-11-23: the regression test of failure 1 of the Qt Multimedia playe
 
 was racy: its injected late pause of Qt could fire after the player's newer play or seek, so it failed on the fixed player when run alone (9 of 10 runs in software mode by the
 independent check, 2 of 3 again on 2026-11-23) and passed in the whole file. The injection now models what Qt does (see "Tests"); the fixed player passes it 20 of 20 alone in each decoding
-mode, and the old player of commit eba8b8b~1 fails it 10 of 10 in each, by the real fault (hundreds of seeks, no picture in 8 s). Also new: a real open-GOP clip (`open_gop_like`) and an
+mode, and the old player of commit 8a821a1~1 fails it 10 of 10 in each, by the real fault (hundreds of seeks, no picture in 8 s). Also new: a real open-GOP clip (`open_gop_like`) and an
 H.265 clip (`hevc_like`) in the tests.
 
 Fixed in the decoder leftovers round (2026-11-23, see "Videos that are cut short, the open timeout, Qt's own verdict and sound"): a cut-short video answers its missing pictures at once and
@@ -119,7 +119,7 @@ touched. Two behaviour changes the owner has not yet accepted: the open timeout 
 Tests: `tests/test_qt_close_real.py` runs `gazewake_qt/close_probe.py` as a child process with the real platform plugin (no window is shown: a QGuiApplication, and the main window made
 with WA_DontShowOnScreen), 25 s hard limit per child, killed by process id on overrun (a timeout FAILS), skipped with the reason printed when only the offscreen platform is available.
 `tests/test_qt_player_failures.py` holds the failure cases (offscreen, in-process, bounded waits; the cut-zip close runs in a child with a 40 s limit). Run the first one against the
-committed code of eba8b8b with GAZEWAKE_QT_PACKAGE_ROOT pointing at a copy of that package: it fails within its limits (22 child timeouts in 13 tests) and does not hang. On the fixed
+committed code of 8a821a1 with GAZEWAKE_QT_PACKAGE_ROOT pointing at a copy of that package: it fails within its limits (22 child timeouts in 13 tests) and does not hang. On the fixed
 code it made 1,910 consecutive open-to-close cycles (independent check) and 14 of 14 tests passed on an idle PC (30.8 s, run by the owner of the session on 2026-11-23).
 Weak spots found by the independent check: the Qt-error path was covered by few tests (ignoring Qt's verdict in memory passed 15 of 16 of them, because they shrank the open timeout): fixed, see
 "Videos that are cut short ...". Not yet fixed: the "closing the window stops the decoder thread" checks look at the converter QThread only since `selftest.player_threads` was added; the two `close()`
@@ -175,7 +175,7 @@ its CONTENT (the number written in it, the nearest oracle picture, the pixel dif
 newest wins, the one in progress is finished, one `settled`), a lost request during play, playing to the cut, a request before anything has opened, the zip cut after it was loaded, the reason, a
 cut that leaves nothing, the index cut away, and a whole video that must not be touched. The open-GOP clip is refused by design in a process that already decodes on the graphics card, so
 `CutShortInSoftware` cuts it (and neon_like, cloud_like, cloud_like_b once more) in a CHILD process that decodes by software (`GAZEWAKE_QT_SOFTWARE=1` is read by `setUpModule`; the test
-`CutShortVideosBySoftware` starts it with a hard limit of 300 s and kills it by process id on overrun). Run against the committed package of f481b62 (a copy made with `git archive`, with the new
+`CutShortVideosBySoftware` starts it with a hard limit of 300 s and kills it by process id on overrun). Run against the committed package of eedb4a5 (a copy made with `git archive`, with the new
 test file and the new recipe laid over it): most of these fail (the final run: 15 of the 20 tests of `CutShortVideos`, 14 of them by behaviour and 1 by the missing `unavailable_reason`, and 6 of the 7 in the child);
 the five that pass there are the whole-video control, the index-cut-away test (kept behaviour), the two order-of-answers tests (burst, lost request last: the committed
 player does answer those, after its seeks) and the cut that leaves nothing.
@@ -295,7 +295,7 @@ timeout fails the open but cannot abort a blocked read). The audio decisions (so
 
 Mutants of round 5 (in memory, `tests/test_qt_player_failures.py`): sound apart never refused: 1 of the 4 tests of `SoundThatLiesApartFromThePictures` fails (the cut one; the whole-file ones pass);
 the rule for a lying sample switched off: 3 of the 4 tests of `DamagedSoundIndex` fail; the controller passing no reason: 2 of the 4 tests of `TheReasonReachesTheWindow` fail; the bit depth not refused:
-the refusal test of `TenBitVideo` fails (1 of 2). Against a copy of the committed package (HEAD 4266d0f, with the new test files and `qt_clips.py` laid over it): 24 tests of the new player classes
+the refusal test of `TenBitVideo` fails (1 of 2). Against a copy of the committed package (HEAD cc73f59, with the new test files and `qt_clips.py` laid over it): 24 tests of the new player classes
 ran, 6 failed and 6 errored (the controls pass: whole files, the interleaved cut, 8 bit, the controller doubles), and `tests/test_mp4_info.py` of that time (129 tests) had 10 failures and 27 errors
 (most of them for names that did not exist yet).
 

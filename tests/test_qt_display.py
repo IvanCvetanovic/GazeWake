@@ -31,7 +31,7 @@ What the tests prove, and what they cannot:
     of the big pieces (blank first stretch, text late, a gap at a boundary, jitter). Pieces are made small by patching data.IMU_CHUNK_BYTES, and a piece is held with an Event.
   * `ProbeLeavesNothingBehind`: a probe run removes the folder it made.
 
-Mutation proof: set GAZEWAKE_QT_PACKAGE_ROOT to a folder that holds a copy of the committed package (`git archive HEAD gazewake_qt`; 4266d0f has the window fitting but not the real
+Mutation proof: set GAZEWAKE_QT_PACKAGE_ROOT to a folder that holds a copy of the committed package (`git archive HEAD gazewake_qt`; cc73f59 has the window fitting but not the real
 need of the rows) and run `WindowOnRealScaledScreens WindowOnAGridOfScreens`: the probe children use that copy too (it uses only what the committed code has), and the cells of
 1920 x 1080 at 125 % and 1600 x 900 at 100 % fail with "N pixels cut off". A timeout of a child is a failure, never a skip.
 Run (the virtual environment of the spike):   <venv>/Scripts/python.exe -I -B -X utf8 tests/test_qt_display.py
@@ -1447,7 +1447,7 @@ class WindowOnAGridOfScreens(unittest.TestCase):
     in steps of 64 and every height from 480 to 1440 in steps of 40 (scale 1; every other step at the scales 1.25, 1.5 and 2, because an area is in logical pixels and a
     layout does not depend on the scale), and for the named laptop screens. A cell whose window cannot be as small as the area (its own minimum size is bigger) is the documented
     corner, not a pass: it is counted and listed. Everything else must have the window inside the area, every timeline row in view, a usable video and an uncut playback bar.
-    THESE TESTS FAIL ON THE COMMITTED CODE of 4266d0f (see the top of this file)."""
+    THESE TESTS FAIL ON THE COMMITTED CODE of cc73f59 (see the top of this file)."""
 
     def setUp(self):
         if not HAVE_QT:

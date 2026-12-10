@@ -461,7 +461,9 @@ def windows_signatures(paths: list[Path], scratch: Path) -> list[Signature]:
         except (OSError, subprocess.SubprocessError) as e:
             raise BuildError(f"Windows PowerShell could not be run for the signature check ({e.__class__.__name__}).") from None
         if r.returncode != 0 or not answer.is_file():
-            raise BuildError("Windows PowerShell could not check the signatures (it may be locked down on this PC). The installer is not built.")
+            said = " ".join((r.stderr or b"").decode("utf-8", "replace").split())[:400]
+            raise BuildError("Windows PowerShell could not check the signatures (it may be locked down on this PC). The installer is not built."
+                             + (f" PowerShell said: {said}" if said else f" PowerShell exited with {r.returncode} and said nothing."))
         return parse_signatures(answer.read_text(encoding="utf-8"), [str(p) for p in paths])
 
 

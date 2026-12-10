@@ -142,7 +142,8 @@ def powershell(script: str, env_extra: dict | None = None, timeout: int = 180):
         return None
     with tempfile.TemporaryDirectory(prefix="gw_ps_", ignore_cleanup_errors=True) as tmp:
         out = Path(tmp) / "out.json"
-        env = dict(os.environ, GW_OUT=str(out), **(env_extra or {}))
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}        # see powershell_env in make_windows_app.py: PowerShell 7 module folders break Windows PowerShell 5.1
+        env.update(GW_OUT=str(out), **(env_extra or {}))
         try:
             r = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, stdin=subprocess.DEVNULL, env=env, timeout=timeout)
         except (OSError, subprocess.SubprocessError):

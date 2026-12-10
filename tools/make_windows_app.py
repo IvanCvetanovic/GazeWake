@@ -442,6 +442,15 @@ def powershell_exe(env: dict | None = None) -> str | None:
     return windows_tool(*POWERSHELL_PARTS, env=env)
 
 
+def powershell_env(**extra: str) -> dict:
+    """The environment for Windows PowerShell: ours without PSModulePath. A caller that runs PowerShell 7 (the hosted runners of GitHub do) hands down the module folders of PowerShell 7,
+    which Windows PowerShell 5.1 cannot load ("the module Microsoft.PowerShell.Security could not be loaded"); and a PSModulePath that somebody pointed at a folder of their own would let that
+    folder stand in for the module that answers the signature question. Without the variable, Windows PowerShell uses the module folders of Windows itself."""
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    env.update(extra)
+    return env
+
+
 def windows_signatures(paths: list[Path], scratch: Path) -> list[Signature]:
     """Ask Windows (Get-AuthenticodeSignature in Windows PowerShell, which every Windows 11 PC has) about the signature of each file. The two small files of the check (the list and the
     answer) are made in a short-lived folder inside `scratch` (the scratch folder of the build), which is removed straight after."""
@@ -455,7 +464,7 @@ def windows_signatures(paths: list[Path], scratch: Path) -> list[Signature]:
     with tempfile.TemporaryDirectory(prefix="gw_sig_", dir=scratch, ignore_cleanup_errors=True) as tmp:
         listing, answer = Path(tmp) / "list.txt", Path(tmp) / "answer.json"
         listing.write_text("\n".join(str(p) for p in paths) + "\n", encoding="utf-8")
-        env = dict(os.environ, GW_SIGLIST=str(listing), GW_SIGOUT=str(answer))
+        env = powershell_env(GW_SIGLIST=str(listing), GW_SIGOUT=str(answer))
         try:
             r = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", POWERSHELL_SCRIPT], capture_output=True, stdin=subprocess.DEVNULL, env=env, timeout=600)
         except (OSError, subprocess.SubprocessError) as e:

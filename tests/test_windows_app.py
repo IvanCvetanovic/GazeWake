@@ -522,6 +522,42 @@ class Signatures(unittest.TestCase):
         self.assertEqual(len(mwa.signature_problems(sigs, ())), 1)
 
     @unittest.skipUnless(os.name == "nt", "the signature check needs Windows")
+    def test_windows_powershell_gets_no_module_path_of_the_caller(self):
+        """On a hosted runner PSModulePath holds the module folders of PowerShell 7, which Windows PowerShell 5.1 cannot load: it must not be handed down (found by the first run on GitHub)."""
+        win = fake_windows(self)
+        with tempfile.TemporaryDirectory(prefix="gw_psmod_", ignore_cleanup_errors=True) as tmp:
+            seen = {}
+
+            def fake_run(cmd, **kw):
+                seen["env"] = dict(kw["env"])
+                raise OSError("stop here")
+
+            env_in = {"SystemRoot": str(win), "PSModulePath": "C:/Program Files/PowerShell/7/Modules", "psmodulepath": "x"}
+            with mock.patch.dict(os.environ, env_in), mock.patch.object(subprocess, "run", fake_run), self.assertRaises(mwa.BuildError):
+                mwa.windows_signatures([Path("a.dll")], Path(tmp) / "work")
+            self.assertNotIn("PSMODULEPATH", {k.upper() for k in seen["env"]})
+            self.assertIn("GW_SIGLIST", seen["env"])
+            self.assertEqual(mwa.powershell_env(GW_X="1")["GW_X"], "1")
+            with mock.patch.dict(os.environ, {"PSModulePath": "x"}):
+                self.assertNotIn("PSMODULEPATH", {k.upper() for k in mwa.powershell_env()})
+                self.assertIn("PATH", {k.upper() for k in mwa.powershell_env()})
+
+    @unittest.skipUnless(os.name == "nt", "the signature check needs Windows")
+    def test_the_verifier_gives_windows_powershell_no_module_path_either(self):
+        win = fake_windows(self)
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["env"] = dict(kw["env"])
+            raise OSError("stop here")
+
+        with mock.patch.dict(os.environ, {"SystemRoot": str(win), "PSModulePath": "C:/pwsh7/Modules"}), mock.patch.object(subprocess, "run", fake_run):
+            self.assertIsNone(verify.powershell("1", {"GW_EXTRA": "1"}))
+        self.assertNotIn("PSMODULEPATH", {k.upper() for k in seen["env"]})
+        self.assertIn("GW_OUT", seen["env"])
+        self.assertEqual(seen["env"]["GW_EXTRA"], "1")
+
+    @unittest.skipUnless(os.name == "nt", "the signature check needs Windows")
     def test_the_signature_check_keeps_its_two_files_in_the_scratch_folder_and_removes_them(self):
         win = fake_windows(self)
         with tempfile.TemporaryDirectory(prefix="gw_sigscratch_", ignore_cleanup_errors=True) as tmp:

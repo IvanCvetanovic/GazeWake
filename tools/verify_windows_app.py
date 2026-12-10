@@ -20,7 +20,7 @@ What it does, in this order, and prints PASS or FAIL for every line:
   6. checks that the install folder is still byte for byte what was installed (no cache, nothing written), uninstalls silently, and checks that the program folder, the
      Start-menu folder, the desktop shortcut and the uninstall entry are gone and that the scratch notes folder was kept.
 A block by Windows (Smart App Control or an application-control policy stops Setup.exe or unins000.exe from starting) is recorded as BLOCKED with the Code Integrity events (3077, 3033)
-when Windows lets this user read them, and is retried after --retry-wait-minutes at most --retries times (default 0: you decide). Smart App Control is never switched off. A
+when Windows lets this user read them, and is retried after --retry-wait-minutes at most --retries times (default 0: you decide). This tool never switches Smart App Control off or on; if you switch it off by hand for a test, say so next to the result. A
 program that is started here has a timeout and is stopped by its process number (never by its name, so other Python programs on the PC are not touched). The programs of Windows that
 are used (PowerShell, the one that stops a process) are started by their full path in the Windows folder, never found through PATH or the current folder. At the end a process whose
 program file lies in the scratch folder is stopped; this check itself and the programs that started it never are.

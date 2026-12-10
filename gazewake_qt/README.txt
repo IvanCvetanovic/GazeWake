@@ -10,7 +10,7 @@ The dated "Status" sections below were written before the study window existed, 
 Round 4 (2026-11-24) added marks, the map, the window fitting and the decoder leftovers; every Qt test file passes on made-up recordings and the public samples (long 46, spike 144, marks 81, map 92,
 display 56, player failures 61 with 7 skipped, mp4 82 with 4 skipped, close on the real platform 14, decoder 88 with the public samples). The Qt Multimedia player was also run headless (no window, no
 frame saved) on four of the owner's own recordings (Pupil Cloud exports, H.264 Main 1600x1200, about 30 fps, sound track): 344 pictures per recording judged against PyAV pixels, none wrong; one run
-used the real Windows platform plugin and ended normally. A window with the Qt Multimedia player has not yet been shown on a real desktop with one of those recordings.
+used the real Windows platform plugin and ended normally. A window with the Qt Multimedia player has not yet been shown on a real desktop with one of those recordings. This file is a dated build log: where an older section below says that something was never run on the owner's own recordings, this status (the newer one) wins.
 
 ### Status 2026-11-23
 

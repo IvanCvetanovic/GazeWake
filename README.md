@@ -17,7 +17,7 @@
 GazeWake was built for a research group that records walks (eye tracker, wristband, phone GPS, air sensors) and is meant to be useful for similar studies. It is free and licensed under the [MIT licence](LICENSE).
 
 <p align="center">
-  <img src="assets/app-viewer.svg" width="900" alt="A drawing of the GazeWake viewer with no data in it: a side bar on the left; a bar along the top with the name of the recording and three buttons; the scene video with a circle for the gaze point and the map of a route below it; the timeline with two signal lines, lanes for fixations, saccades, blinks, recording events and notes, and a red playhead; and the playback bar at the bottom. Numbers 1 to 6 mark the parts that are listed under How it looks.">
+  <img src="assets/app-viewer.svg" width="900" alt="A drawing of the GazeWake viewer with no data in it: a side bar on the left; a bar along the top with the name of the recording and three buttons; the scene video with a circle for the gaze point and the map of a route next to it; the timeline with two signal lines, lanes for fixations, saccades, blinks, recording events and notes, and a red playhead; and the playback bar at the bottom. Numbers 1 to 6 mark the parts that are listed under How it looks.">
 </p>
 
 ## Contents
@@ -59,7 +59,7 @@ Only the eye tracker's own streams (video, gaze, events) share one exact clock; 
 
 ## Install and start
 
-**Windows app, no Python needed.** Download `GazeWake-<version>-Setup.exe` from the [releases page](../../releases) (its SHA-256 is on the release page) and double-click it. It installs for you only, without administrator rights, with a Start-menu entry and a desktop shortcut; a small GazeWake window shows that it runs and has a Stop button. The installer is not signed with a certificate: Windows may show "Windows protected your PC" (*More info*, *Run anyway*), and Smart App Control or an application-control policy may refuse it with no way to override (other security software may also hold an unsigned installer for a few minutes). In that case use the zip below, which is also the way for the Live sensors and for face programs that need Python packages. Details: [docs/WINDOWS_APP.md](docs/WINDOWS_APP.md).
+**Windows app, no Python needed.** Download `GazeWake-<version>-Setup.exe` from the [releases page](../../releases) (its SHA-256 is on the release page) and double-click it. It installs for you only, without administrator rights, with a Start-menu entry and a desktop shortcut; a small GazeWake window shows that it runs and has a Stop button. The installer is not signed with a certificate: Windows may show "Windows protected your PC" (*More info*, *Run anyway*), and Smart App Control or an application-control policy may refuse it with no way to override (other security software may also hold an unsigned installer for a few minutes). In that case use the zip below, which is also the way for the Live sensors and for face programs that need Python packages. What was tried: the file of the release was installed, started, closed and uninstalled once on the PC where it was built, with Smart App Control switched off for the test (49 automatic checks, none failed); with Smart App Control on, that PC had refused the file earlier, and it has not been tried on a second PC, on a PC with no Python at all, or as a copy downloaded with a browser. Details: [docs/WINDOWS_APP.md](docs/WINDOWS_APP.md).
 
 **Zip, with your own Python:**
 
@@ -68,6 +68,8 @@ Only the eye tracker's own streams (video, gaze, events) share one exact clock; 
 3. **Choose your recordings.** The first time, GazeWake asks for the folder with your recording zips and remembers it. Do not unpack the zips.
 
 You need Windows 11 and a web browser (Microsoft Edge is the one that was tested). Without a GPS track, database or signals file you still get the video, the gaze and the eye-movement lanes. Useful options are `--data-root "FOLDER"` (the folder with the recordings), `--zip "FILE"` (one recording), `--choose-folder` and `--no-browser`; `--help` lists them all.
+
+**Desktop app (experimental).** The folder `gazewake_qt` holds a second front end, a native window made with PySide6: video with the gaze, marks, a GPS map, wristband tracks and a window for a whole study folder. It is not in the release zip or in the installer. It runs only from a clone of this repository (`python -m gazewake_qt`), in a Python environment of its own with PySide6 installed (pinned for Python 3.14; steps in [gazewake_qt/README.txt](gazewake_qt/README.txt)), and it has been tried on one PC only. It reads a recording in place, but it also writes (for example it copies the files that a person adds to a study folder). *Privacy in plain words* and *Status* below are about the browser viewer; what the desktop app reads, writes and sends, and what was checked on what, is in [docs/DATA_POLICY.md](docs/DATA_POLICY.md) and in `gazewake_qt/README.txt`.
 
 ## Privacy in plain words
 

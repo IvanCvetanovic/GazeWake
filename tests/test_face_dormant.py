@@ -9,8 +9,8 @@ folder called face_camera with a table in it lies next to a recording.
 EVERYTHING HERE IS MADE UP. The recordings are written by tests/synthetic.py and the table by tests/face_oracle.py (through tests/face_io_world.py): no real recording, no face, no engine.
 HOW THE COMPARISON IS BUILT: it reuses the probe of tests/test_dormant_phase4.py (see tests/test_voice_dormant.py, whose method this follows): a fresh process asks a real server about 100 requests
 and writes the answers to a file; the parent compares the files. The only difference between the two worlds is a file `features.txt` that names `face`. THE SESSION REFACTOR (add_tracks and
-remove_tracks of gazewake/session.py) is judged by the same comparison against the program as it was before it (a one-off run against `git archive 335683c gazewake` with the probe's --root,
-described in the report of the phase: it is not a test, because it would stop meaning anything the day that commit is out of reach).
+remove_tracks of gazewake/session.py) is judged by the same comparison against the program as it was before it (a one-off run against `git archive` of the program as it was before that refactor (that commit is not in the history of this repository) with the probe's --root,
+described in the report of the phase: it is not a test, because the program as it was then is not in this repository, so nothing here can repeat it).
 
 THE CHECKS CAN FAIL. Every judgement goes through a judge function; the tests assert that they find nothing in the real tree AND that they find the right thing in copies of the package with one
 deliberate fault each (a printed line at import, a line on the console, a folder made, a folder listed or a file read at import, a thread, a socket, an exit hook, a leaked name, the runner imported

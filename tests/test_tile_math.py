@@ -85,7 +85,7 @@ class TileMathTests(unittest.TestCase):
             self.assertGreaterEqual(k[2], 0)
 
     def test_the_url_names_the_zoom_the_column_and_the_row_and_asks_for_no_more(self):
-        self.assertEqual(tm.tile_url(16, 35748, 22716), "https://tile.openstreetmap.org/16/35748/22716.png")
+        self.assertEqual(tm.tile_url(16, 3, 7), "https://tile.openstreetmap.org/16/3/7.png")
         self.assertTrue(tm.USER_AGENT.startswith("GazeWake"))
         self.assertIn("OpenStreetMap contributors", tm.ATTRIBUTION)
 

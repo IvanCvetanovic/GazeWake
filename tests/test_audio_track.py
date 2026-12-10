@@ -1462,7 +1462,7 @@ class Big(Base):
                 self.assertLess(built, 8.0, "the index of 2 hours took too long")
                 t0 = time.perf_counter()
                 self.assertIs(at.open_index(member), idx)
-                self.assertLess(time.perf_counter() - t0, 0.05)
+                self.assertLess(time.perf_counter() - t0, 1.0)             # a cache hit, not a second build (the line above checks that it is the same object); wide so that a busy PC does not fail it
                 self.assertEqual(idx.n_au, n)
                 self.assertLessEqual(idx.nbytes, 12 * n if not irregular else 20 * n)          # 12 bytes a frame (4 size + 8 offset), 8 more with a table of times
                 self.assertEqual(idx.au(n - 1), (truth.offsets[-1], 20))

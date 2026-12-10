@@ -7,6 +7,8 @@
 # (Which wheel holds which module was read from the RECORD files of the installed wheels.)
 # av (PyAV) is only needed for the PyAV player, the benchmarks and the tests (the oracle and the clip maker); a program that plays with Qt Multimedia does not need it.
 # numpy and Pillow are NOT used: PyAV frames reach Qt as plain bytes (see gazewake_qt/player.py and gazewake_qt/player_qt.py).
+# These packages are installed by the person who runs the desktop app. They are not in this repository, in the release zip or in the Windows installer,
+# and each has its own licence (see THIRD_PARTY.md, and the package's own licence).
 PySide6_Essentials==6.12.0
 PySide6_Addons==6.12.0
 shiboken6==6.12.0

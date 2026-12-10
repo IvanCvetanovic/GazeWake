@@ -380,7 +380,7 @@ class Opening(unittest.TestCase):
         self.assertEqual(env.opens, [env.entries[1].rid])
 
     def test_different_recordings_open_independently(self):
-        env = Env(n=3, open_delay=0.4)
+        env = Env(n=3, open_delay=1.0)
         self.addCleanup(env.close)
         t0 = time.time()
         threads = [threading.Thread(target=env.get, args=(f"api/rec/{e.rid}/world",)) for e in env.entries]
@@ -389,7 +389,7 @@ class Opening(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(sorted(env.opens), sorted(e.rid for e in env.entries))
-        self.assertLess(time.time() - t0, 0.9)                                                # in parallel (0.4 s), not one after the other (1.2 s)
+        self.assertLess(time.time() - t0, 2.0)                                                # in parallel (about 1 s), not one after the other (about 3 s)
 
     def test_a_recording_that_cannot_be_opened_is_a_plain_500_and_is_tried_again(self):
         where, wearer = {}, str(uuid.uuid4())

@@ -161,6 +161,20 @@ class Rules(unittest.TestCase):
         self.assertEqual(rules("small.csv", "t,x\n1,2\n3,4\n"), [])
         self.assertEqual(rules("notes.md", table), [])                                          # a document may quote a table; only data files are judged by rows
 
+    def test_a_table_under_a_name_that_dresses_it_up_is_judged_like_the_table(self):
+        table = "t,x,y\n" + "".join(f"{i},{i * 0.5},{i * 0.25}\n" for i in range(60))
+        row = ", ".join(str(i * 7 % 101) for i in range(50))
+        for name in ("export.csv.bak", "export.csv.1", "export.csv~", "export.csv.old", "dir/export.tsv.txt", "walk.CSV.Bak"):
+            with self.subTest(name):
+                self.assertIn("table of 61 lines", rules(name, table)[0], name)
+        self.assertTrue(rules("big.csv.bak", "a,b\n" + "x" * 25_000 + "\n"))                  # few lines but big
+        self.assertTrue(rules("series.csv.bak", row))                                          # a row of many numbers, in a name that is not data-like by itself
+        self.assertEqual(rules("small.csv.bak", "t,x\n1,2\n3,4\n"), [])                       # a small example stays allowed
+        self.assertEqual(rules("notes.md", table), [])                                          # unchanged: a document may quote a table
+        self.assertEqual(rules("export.csv.md", table), [])                                     # the last extension is a document, not a dress-up
+        self.assertEqual(rules("report.bak", table), [])                                        # a backup of something that is not a table
+        self.assertEqual(rules("series.csv.bak", row + "  synthetic-ok"), [])                   # the marker exempts the line rule as before
+
     def test_a_row_of_many_numbers_in_a_data_file(self):
         row = ", ".join(str(i * 7 % 101) for i in range(50))
         self.assertIn("row of 40 or more numbers", rules("series.json", "[" + row + "]")[0])

@@ -6,7 +6,7 @@
 
 The page /?rid=...&e2e=1 (gazewake/web/selftest/e2e.js) checks layout, the gaze overlay against the gaze table, frame stepping, playback, the
 hottest-minute button, tracks, lanes, map, annotations (one is added and removed again), both CSV exports and the absence of script errors, and posts
-the result back. --real is for personal data: nothing but check names, pass/fail, counts, durations and sizes is printed; screenshots are refused;
+the result back. --real is for personal data: nothing but check names, pass/fail, counts, durations and sizes is printed; screenshots are refused (for --real, and for any --zip);
 the recording's label, its ids and paths are never printed. The recording is only READ (the annotation test writes into a throw-away folder).
 Exit code 0 = every check passed.
 """
@@ -175,8 +175,8 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--edge", default=next((p for p in EDGE_CANDIDATES if os.path.exists(p)), None))
     a = ap.parse_args()
-    if a.real and a.screenshot:
-        sys.exit("--real refuses screenshots: pictures of real video must not be made.")
+    if (a.real or a.zip) and a.screenshot:
+        sys.exit("--real and --zip refuse screenshots: pictures of a real recording must not be made.")
     if not a.edge:
         sys.exit("Microsoft Edge was not found; give its path with --edge")
     work = tempfile.mkdtemp(prefix="gazewake_e2e_")

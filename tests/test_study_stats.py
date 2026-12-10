@@ -571,11 +571,11 @@ class Overview(unittest.TestCase):
 
     def test_fast_enough_when_a_device_misses_minutes(self):
         for lag, took in self.speed("devices"):
-            self.assertLess(took, 1.0, lag)
+            self.assertLess(took, 5.0, lag)    # a guard against work that grows with the square of the minutes, not a benchmark: the limit is wide on purpose (a busy PC once took 1.1 s against the earlier limit of 1 s)
 
     def test_fast_enough_when_every_value_has_holes_of_its_own(self):
         for lag, took in self.speed("everywhere"):
-            self.assertLess(took, 1.0, lag)
+            self.assertLess(took, 5.0, lag)    # the same wide limit as above
 
 
 # ================================================================================================================== the names of the viewer

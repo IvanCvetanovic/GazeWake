@@ -17,7 +17,8 @@ Rules (a line containing the marker "synthetic-ok" is exempt from the text rules
   3. no file larger than 300 KB (vendored JavaScript libraries below a folder called vendor/ may be up to 2 MB);
   4. only text files (a binary file is refused: pictures must be generated and reviewed by a person first);
   5. files that hold secrets (.env, private keys, .netrc ...) and the Mac's .DS_Store;
-  6. tables of numbers: a .csv / .tsv / .dat / .ndjson / .jsonl file of more than 50 lines or 20 KB, and a line with 40 or more numbers in a row in a
+  6. tables of numbers: a .csv / .tsv / .dat / .ndjson / .jsonl file (also under a name that dresses it up: walk.csv.bak, walk.csv.1, walk.csv.txt) of more
+     than 50 lines or 20 KB, and a line with 40 or more numbers in a row in a
      data-like file (.csv .tsv .json .geojson .txt .dat .xml .log .ndjson .jsonl) - exports of real data look like that, code and documents do not;
   7. text that carries binary data: a run of 200 or more base64 characters (an image or a file pasted into text, a data: URI);
   8. text patterns that look like identifiers of real recordings or real people: Empatica participant ids (dddd-d-d-dddddddd), UUIDs (recording /
@@ -139,6 +140,18 @@ def hidden_type(low: str) -> str | None:
     return None
 
 
+def table_like(low: str) -> bool:
+    """True for a table file, also when the name dresses it up: walk.csv.bak, walk.csv.1, walk.csv~, walk.csv.txt (a data-like last extension - .txt .json .xml .log - or a backup-like one counts as dress; `low` must already be lower case)."""
+    segs = low.rsplit("/", 1)[-1].split(".")[1:]
+    if not segs:
+        return False
+    if "." + segs[-1].rstrip("~") in TABLE_EXT:
+        return True
+    if segs[-1] in BACKUP_EXT or segs[-1].isdigit() or segs[-1].endswith("~") or "." + segs[-1] in DATA_LIKE_EXT:
+        return any("." + seg in TABLE_EXT for seg in segs[:-1])
+    return False
+
+
 def check_file(name: str, blob_reader, size: int | None = None, blocklist=()) -> list[str]:
     """Problems of one file. `name` uses forward slashes; `blob_reader()` returns its bytes (called only when the name and size are acceptable).
     `blocklist` is the list that load_blocklist() returns (rule 9); the default, nothing, applies the public rules only."""
@@ -166,9 +179,10 @@ def check_file(name: str, blob_reader, size: int | None = None, blocklist=()) ->
     if b"\0" in blob[:4096]:
         return [f"{name}: binary file - only text files are allowed (images for the README must be synthetic: ask first)"]
     lines = blob.decode("utf-8", "replace").splitlines()
-    if ext in TABLE_EXT and (len(lines) > MAX_TABLE_LINES or len(blob) > MAX_TABLE_BYTES):
+    table = table_like(low)
+    if table and (len(lines) > MAX_TABLE_LINES or len(blob) > MAX_TABLE_BYTES):
         return [f"{name}: a table of {len(lines)} lines - exports of real data look like this (allowed: {MAX_TABLE_LINES} lines); make test tables at run time"]
-    data_like = ext in DATA_LIKE_EXT
+    data_like = ext in DATA_LIKE_EXT or table
     problems = []
     for lineno, raw in enumerate(lines, 1):
         exempt = MARKER in raw

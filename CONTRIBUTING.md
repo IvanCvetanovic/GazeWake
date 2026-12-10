@@ -53,7 +53,7 @@ python -I -B -X utf8 tools/run_tests.py --browser       # also the tests that st
 - The whole run without a browser takes a good while: some files run for minutes (`tests/test_face_engine.py` alone takes about five minutes). Use `--timeout SECONDS` if a slow PC needs more than the default 600 seconds per file.
 - `--browser` needs Microsoft Edge and starts a headless Edge. Run only one browser suite at a time and keep enough free memory (a few GB). Some of them need a made-up video: set `GAZEWAKE_TEST_CLIP` to a clip made by `tools/make_synthetic_video.py` (keep that clip out of the repository; the commit hook refuses video files).
 - Run the tests on Python 3.11 if you can, as well as on the newest Python you use: 3.11 is the oldest supported version.
-- A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the tests without a browser. It was written without ever being run: if it fails for a reason that has nothing to do with your change, please say so in the pull request.
+- A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the tests without a browser. It first ran on 2026-12-10 (Python 3.11 and 3.15 on a hosted Windows machine, all test files passed that need no browser); the desktop app's Qt tests skip there because nothing installs PySide6. If it fails for a reason that has nothing to do with your change, please say so in the pull request.
 - Write a test for what you change. A test that cannot fail proves nothing: take expectations from a hand calculation or from an independent second implementation (several features have a small "oracle" in `tests/`), and where it makes sense show that the check fails on a deliberately broken copy.
 
 ## Building the Windows app

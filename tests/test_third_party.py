@@ -798,9 +798,10 @@ class PublicDocuments(unittest.TestCase):
         for needle in ("synthetic", "core.hooksPath", "tools/run_tests.py", "--browser", "standard library", "SECURITY.md", "CODE_OF_CONDUCT.md", "THIRD_PARTY.md"):
             self.assertIn(needle, text, needle)
 
-    def test_the_workflow_is_marked_untested_and_uses_only_the_two_official_actions(self):
+    def test_the_workflow_says_what_it_proves_and_uses_only_the_two_official_actions(self):
         text = self.text(".github/workflows/tests.yml")
-        self.assertIn("untested", text.lower())
+        self.assertIn("ran for the first time", text)                      # the status line: when it ran and with what result
+        self.assertIn("untested", text.lower())                            # and the honest list of what a green run does not cover
         for needle in ("windows-latest", '"3.11"', "3.x", "tools/run_tests.py", "tests/test_stdlib_guard.py", "permissions:", "contents: read", "timeout-minutes:"):
             self.assertIn(needle, text, needle)
         runs = [ln.split("#", 1)[0] for ln in text.splitlines() if "run_tests.py" in ln.split("#", 1)[0]]

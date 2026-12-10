@@ -1,16 +1,19 @@
-# UNTESTED: this workflow has never run. It was written in a session without network access, so it could not be run: the runner, the
-# action versions and the time the tests need on a hosted machine are all unchecked. If it fails for a reason that has nothing to do with the
-# change that was pushed, fix the workflow, and do not read a green run as proof of more than it ran: the tests without a browser, on made-up data.
+# Status: this workflow ran for the first time on 2026-12-10 (started by hand with workflow_dispatch) on windows-latest, with Python 3.11.9 and 3.15.3
+# (what "3.x" gave that day): 121 of 122 test files passed, none failed, and the 122nd, the browser suite, is skipped on purpose. The first two runs failed for a reason
+# that only a hosted runner showed (PowerShell 7 hands its module folders to Windows PowerShell, which cannot load them; see powershell_env in
+# tools/make_windows_app.py). A run takes 35 to 40 minutes. Do not read a green run as proof of more than it ran: the tests without a browser, on made-up data.
+# What stays UNTESTED here is everything that needs a real screen, a real device, Microsoft Edge, or the packages of the desktop app. If it fails for a reason that
+# has nothing to do with the change that was pushed, fix the workflow.
 #
 # What it runs (Windows only, like the program): tools/run_tests.py (every test file that needs no browser, each in its own process) and the
 # standard-library-only guard on its own first, so that a stray import is reported quickly. The browser suite (tools/run_tests.py --browser,
 # which needs Microsoft Edge and a made-up clip) stays on a developer's PC. Nothing is installed on the runner, so the parts of the desktop app's
 # tests that need PySide6 or PyAV (in tests/test_qt_*.py, tests/test_study_*.py, tests/test_ui_memory*.py and tests/test_mp4_info.py) are meant to skip there, as their own
-# headers say (not tried on a runner), and a green run says nothing about them. tests/test_face_engine.py alone takes about five minutes on a
-# developer's PC, hence the generous time limits.
+# headers say (they skipped on the runner: for example 105 of the 144 tests of tests/test_qt_spike.py and all 14 of tests/test_qt_close_real.py), and a green run
+# says nothing about them. tests/test_face_engine.py alone takes about five minutes, hence the generous time limits.
 #
-# Only the two official actions are used, pinned by major version. The majors were written down from memory (no network), so check that
-# they exist and are current when the workflow is first run.
+# Only the two official actions are used, pinned by major version: checkout@v7 and setup-python@v7 were the current ones on 2026-12-10 (both run on Node 24; the third
+# run showed no warning). Look the current majors up again before changing them.
 name: tests
 
 on:
